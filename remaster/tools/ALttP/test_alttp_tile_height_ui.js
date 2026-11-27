@@ -98,8 +98,9 @@ async function main() {
     assert(element('worldHeightSidebar').children.includes(element('heightViewControls')));
     const markup=fs.readFileSync(require.resolve('./alttp_tile_height_ui.js'),'utf8');
     const sidebarMarkup=markup.split('controls.innerHTML = `')[1].split('</details>')[0];
-    for(const id of ['worldHeight','heightOpacity','worldWeights','worldCalculatedHeights','worldHeightArrows','heightRun','heightRunPrevious','heightCancel','heightActivity','heightAnchor','heightReference'])
+    for(const id of ['worldHeight','heightOpacity','worldWeights','worldCalculatedHeights','worldHeightArrows','heightAlgorithm','heightRun','heightRunPrevious','heightCancel','heightActivity','heightAnchor','heightReference'])
         assert(sidebarMarkup.includes(`id="${id}"`),`${id} must be inside the sidebar disclosure`);
+    assert(sidebarMarkup.indexOf('id="heightAlgorithm"') < sidebarMarkup.indexOf('id="heightRun"'));
     assert(!sidebarMarkup.includes('id="heightOffset"'));
     for(const id of ['worldHeight','worldWeights','worldCalculatedHeights','worldHeightArrows'])
         assert.match(sidebarMarkup,new RegExp(`<input id="${id}" type="checkbox"><span>[^<]+</span></label>`));
@@ -125,6 +126,8 @@ async function main() {
     assert.deepEqual(input.bounds, {x0: 100, y0: 200, width: 3, height: 2});
     assert.equal(input.grid.byteLength, 3 * 2 * 8);
     assert.deepEqual(input.reference, {x: 101, y: 201, world: 'light', height: 7.5});
+    assert.equal(input.algorithm,'directional');
+    assert.equal(input.tiles[0].placedId,'bg');
     await first.finish();
     assert.match(element('heightStatus').textContent, /light calculated/);
     assert.match(element('heightPlacement').textContent, /raw height 7.5/);
@@ -478,6 +481,21 @@ async function main() {
     assert.equal(JSON.stringify(offsets),authored);
     assert.match(element('heightStatus').textContent,/Calculated layer saved/);
     assert(calculated.cells);
+    const baselineCalculation = structuredClone(calculated);
+    const sameArea = workers.at(-1).message.input.bounds;
+    element('heightAlgorithm').value='ground-anchored';
+    await previous();
+    assert.equal(element('heightAlgorithm').disabled,true);
+    assert.equal(workers.at(-1).message.input.algorithm,'ground-anchored');
+    assert.deepEqual(workers.at(-1).message.input.bounds,sameArea);
+    await workers.at(-1).finish();
+    assert.equal(element('heightAlgorithm').disabled,false);
+    assert.match(element('heightStatus').textContent,/Ground-anchored walls.*Preview only — saved heights unchanged/);
+    assert.deepEqual(calculated,baselineCalculation);
+    assert.equal(JSON.stringify(offsets),authored);
+    element('heightAlgorithm').value='directional';
+    await previous();await workers.at(-1).finish();
+    assert.match(element('heightStatus').textContent,/Current directional walk.*Calculated layer saved/);
     // A new UI instance restores both worlds without running the worker.
     const restoredElements=new Map();
     const restoredElement=id=>{

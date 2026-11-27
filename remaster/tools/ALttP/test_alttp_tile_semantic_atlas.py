@@ -284,9 +284,35 @@ class TileSemanticAtlasTests(unittest.TestCase):
             self.assertEqual(cache.cell('light', 9, 497)['catalog_content_id'], 'high')
             self.assertEqual(cache.cell('light', 9, 497)['placement_count'], 5)
             self.assertIsNone(cache.cell('dark', 0, 0)['catalog_content_id'])
-            store = AnnotationStore(root / 'annotations.json', ROM_SHA256)
+            profile = root / 'preview.toml'
+            profile.write_text(f'''schema_version = 41
+[game]
+rom_sha256 = "{ROM_SHA256}"
+[[assets]]
+tile_hash = "bg"
+height = {[3]*64}
+occlusion = {[255]*64}
+[[tile_contexts]]
+tile_hash = "bg"
+name = "Wall"
+height = {[-6]*64}
+[[tile_contexts]]
+tile_hash = "bg"
+name = "Other"
+[[context_bindings]]
+area = 320
+background = 1
+x = 9
+y = 497
+tile_hash = "bg"
+context = "Wall"
+''')
+            store = AnnotationStore(root / 'annotations.json', ROM_SHA256, profile=profile)
             store.save('high', dict(role='wall', normals=['north']))
-            server = ThreadingHTTPServer(('127.0.0.1', 0), make_handler(catalog, store, None, root, cache))
+            class EmptyRooms:
+                def rooms(self, key): return []
+                def loaded_rooms(self, key): return []
+            server = ThreadingHTTPServer(('127.0.0.1', 0), make_handler(catalog, store, EmptyRooms(), root, cache))
             thread = threading.Thread(target=server.serve_forever, daemon=True)
             thread.start()
             url = f'http://127.0.0.1:{server.server_port}'
@@ -296,11 +322,24 @@ class TileSemanticAtlasTests(unittest.TestCase):
                 self.assertEqual((cell['pixel_x'], cell['pixel_y']), (72, 3976))
                 self.assertEqual(cell['annotation']['normals'], ['north'])
                 self.assertEqual((cell['map16_id'], cell['area_id'], cell['flip_x'], cell['flip_y']), (42, 56, False, False))
+                with urllib.request.urlopen(url + '/api/tile/high?world=light&x=9&y=497') as response:
+                    data = json.load(response)
+                self.assertEqual(data['content_id'], 'high')  # semantic edit target
+                self.assertEqual(data['layers']['content_id'], 'bg')  # exact placed ID
+                self.assertEqual(data['layers']['indices'], list(range(16))*4)
+                self.assertEqual(data['layers']['context'], 'Wall')
+                self.assertEqual(data['layers']['fields'], {'height': [-6]*64, 'occlusion': [255]*64})
+                with urllib.request.urlopen(url + '/api/tile/high?world=dark&x=9&y=497') as response:
+                    self.assertEqual(json.load(response)['layers']['fields']['height'], [3]*64)
+                with urllib.request.urlopen(url + '/api/tile/high') as response:
+                    data = json.load(response)['layers']
+                self.assertEqual(data['fields'], {})  # never silently borrow from an alias
+                self.assertEqual(data['aliases'], ['bg'])
                 with urllib.request.urlopen(url + '/api/world') as response:
                     self.assertEqual(json.load(response)['format'], WORLD_FORMAT)
                 with urllib.request.urlopen(url + '/world/light.bin') as response:
                     self.assertEqual(response.read(), raw)
-                for path in ('/api/world/cell?world=light&x=512&y=0', '/api/world/cell?world=bogus&x=0&y=0', '/api/world/cell?world=light&x=no&y=0'):
+                for path in ('/api/world/cell?world=light&x=512&y=0', '/api/world/cell?world=bogus&x=0&y=0', '/api/world/cell?world=light&x=no&y=0', '/api/tile/high?world=light&x=0&y=0'):
                     with self.assertRaises(urllib.error.HTTPError) as error:
                         urllib.request.urlopen(url + path)
                     self.assertEqual(error.exception.code, 400)
@@ -379,6 +418,86 @@ assert.equal(annotation().role,'floor');assert.equal(annotation().water,true);
 changeRole('other');assert(!('water' in annotation()));
 '''
         subprocess.run([shutil.which('node'), '-e', script], check=True, capture_output=True, text=True)
+
+    def test_open_profile_switches_live_http_server(self):
+        from alttp_tile_height_weights import HeightWeightStore
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            database = root / 'atlas.sqlite'
+            make_database(database)
+            catalog = TileCatalog(database)
+            first, second, bad = (root / name for name in ('first.toml', 'second profile.toml', 'bad.toml'))
+            first.write_text(f'schema_version = 34\n[game]\nrom_sha256 = "{ROM_SHA256}"\n')
+            second.write_bytes(first.read_bytes())
+            bad.write_text(first.read_text().replace(ROM_SHA256, '0' * 64))
+            store = AnnotationStore(root / 'annotations.json', ROM_SHA256, profile=first)
+            store.refresh()
+            weights = HeightWeightStore(store, catalog, root / 'custom-weights.json')
+            server = ThreadingHTTPServer(('127.0.0.1', 0), make_handler(catalog, store, None, root, height_weights=weights))
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            url = f'http://127.0.0.1:{server.server_port}'
+
+            def request(path, method='GET', headers=None, data=None):
+                with urllib.request.urlopen(urllib.request.Request(url + path, data=data, method=method,
+                                                                    headers=headers or {})) as response:
+                    return json.load(response)
+
+            def choose(path, origin=url):
+                with mock.patch('alttp_tile_semantic_atlas.choose_profile', return_value=path) as picker:
+                    result = request('/api/profile/open', 'POST', {'Origin': origin})
+                    picker.assert_called_once_with(first)
+                    return result
+
+            try:
+                initial = request('/api/catalog')
+                original = first.read_bytes()
+                self.assertEqual(initial['profile_path'], str(first))
+                self.assertEqual(request('/api/weights')['path'], str(root / 'custom-weights.json'))
+                self.assertEqual(choose(None), {'cancelled': True})
+                with mock.patch('alttp_tile_semantic_atlas.choose_profile') as picker:
+                    with self.assertRaises(urllib.error.HTTPError) as error:
+                        request('/api/profile/open', 'POST', {'Origin': 'http://example.test'})
+                    self.assertEqual(error.exception.code, 403)
+                    error.exception.close()
+                    picker.assert_not_called()
+                with self.assertRaises(urllib.error.HTTPError) as error:
+                    choose(bad)
+                self.assertEqual(error.exception.code, 400)
+                self.assertIn('ROM fingerprint', json.load(error.exception)['error'])
+                error.exception.close()
+                bad.write_text('[not valid TOML')
+                with self.assertRaises(urllib.error.HTTPError) as error:
+                    choose(bad)
+                self.assertEqual(error.exception.code, 400)
+                error.exception.close()
+                self.assertEqual(request('/api/catalog'), initial)
+                self.assertFalse(store.path.exists())
+
+                opened = choose(second)
+                refreshed = request('/api/catalog')
+                self.assertEqual(opened['profile_path'], str(second))
+                self.assertEqual(refreshed['profile_path'], str(second))
+                self.assertEqual(refreshed['profile_status'], 'from Open Profile')
+                self.assertEqual(refreshed['revision'], opened['revision'])
+                self.assertNotEqual(refreshed['revision'], initial['revision'])  # Identical TOML, different target.
+                self.assertEqual(request('/api/height-offsets')['path'], str(second))
+                self.assertEqual(request('/api/weights')['path'], str(second) + '.height-weights.json')
+                self.assertEqual(request('/api/calculated-heights')['path'], str(second) + '.calculated-heights.bin')
+                data = json.dumps({'role': 'floor'}).encode()
+                with self.assertRaises(urllib.error.HTTPError) as error:
+                    request('/api/annotation/bg', 'PUT', {'If-Match': initial['revision']}, data)
+                self.assertEqual(error.exception.code, 409)
+                error.exception.close()
+                self.assertEqual(second.read_bytes(), original)
+                request('/api/annotation/bg', 'PUT', {'If-Match': opened['revision']}, data)
+                self.assertEqual(first.read_bytes(), original)
+                self.assertEqual(tomllib.loads(second.read_text())['assets'][0]['tile_role'], 'floor')
+            finally:
+                server.shutdown()
+                server.server_close()
+                thread.join()
 
     def test_explicit_profile_overrides_marker(self):
         with tempfile.TemporaryDirectory() as directory:

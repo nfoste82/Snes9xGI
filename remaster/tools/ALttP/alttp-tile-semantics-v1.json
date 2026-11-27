@@ -4148,7 +4148,7 @@
     "v1:4bpp:2fd949479cbccda8": {
       "role": "wall",
       "normals": [
-        "south"
+        "north"
       ],
       "context_dependent": false,
       "note": ""
@@ -10819,6 +10819,14 @@
       "context_dependent": false,
       "note": "",
       "water": false
+    },
+    "v1:4bpp:81df86484474ab68": {
+      "role": "wall",
+      "normals": [
+        "north"
+      ],
+      "context_dependent": false,
+      "note": ""
     },
     "v1:4bpp:81e49ba9fa4c2575": {
       "role": "floor",

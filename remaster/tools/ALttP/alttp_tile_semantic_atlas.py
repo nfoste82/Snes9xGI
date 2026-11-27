@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import sqlite3
 import subprocess
+import sys
 import tempfile
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -115,6 +116,7 @@ class AnnotationStore:
         # An explicit profile takes precedence over the Snes9x-written marker.
         self.explicit_profile = profile.resolve() if profile else None
         self.profile_marker = None if profile else profile_marker
+        self.opened_profile = None
         self.profile_path = None
         self.profile_bytes = None
         self._profile_document = None
@@ -146,8 +148,9 @@ class AnnotationStore:
                     return None
                 stat = path.stat()
                 return (stat.st_mtime_ns, stat.st_size, stat.st_ino)
-            signature = (stamp(self.path), stamp(self.profile_marker),
-                         stamp(self.explicit_profile), stamp(self.profile_path))
+            selected = self.opened_profile or self.explicit_profile
+            marker = None if selected else self.profile_marker
+            signature = (stamp(self.path), stamp(marker), stamp(selected), stamp(self.profile_path))
             if signature == self._refresh_signature:
                 return self.revision()
             if self.path.exists():
@@ -162,12 +165,12 @@ class AnnotationStore:
             self.profile_bytes = None
             self._profile_document = None
             path = None
-            if self.explicit_profile:
-                if not self.explicit_profile.exists():
-                    raise AtlasError(f"profile does not exist: {self.explicit_profile}")
-                path, source = self.explicit_profile, "--profile"
-            elif self.profile_marker and self.profile_marker.exists():
-                path, source = Path(json.loads(self.profile_marker.read_text())["profile"]), "Snes9x marker"
+            if selected:
+                if not selected.is_file():
+                    raise AtlasError(f"profile does not exist: {selected}")
+                path, source = selected, "Open Profile" if self.opened_profile else "--profile"
+            elif marker and marker.exists():
+                path, source = Path(json.loads(marker.read_text())["profile"]), "Snes9x marker"
             else:
                 self.profile_status = "no profile selected; edits save to the JSON sidecar only"
             if path is not None:
@@ -184,7 +187,7 @@ class AnnotationStore:
                 except ValueError as e:
                     raise AtlasError(str(e)) from e
                 if profile.get("game", {}).get("rom_sha256") != self.rom_sha256:
-                    if self.explicit_profile:
+                    if selected:
                         raise AtlasError(f"profile ROM fingerprint differs from atlas: {path}")
                     self.profile_status = f"{path} ignored (different ROM); edits save to the JSON sidecar only"
                 else:
@@ -215,12 +218,31 @@ class AnnotationStore:
                             changed = True
                     if changed:
                         self._write()
-            self._refresh_signature = (stamp(self.path), stamp(self.profile_marker),
-                                       stamp(self.explicit_profile), stamp(self.profile_path))
+            self._refresh_signature = (stamp(self.path), stamp(marker), stamp(selected), stamp(self.profile_path))
             return self.revision()
+
+    def open_profile(self, path: Path) -> str:
+        path = path.resolve()
+        if path.suffix.lower() != '.toml' or not path.is_file():
+            raise AtlasError('Choose an existing profile TOML file')
+        # Load a candidate with the same shared sidecar. Refresh validates all
+        # imported annotations before writing the sidecar or publishing the new target.
+        with self.lock:
+            candidate = AnnotationStore(self.path, self.rom_sha256)
+            candidate.opened_profile = path
+            revision = candidate.refresh()
+            self.opened_profile = path
+            self.profile_path = candidate.profile_path
+            self.profile_bytes = candidate.profile_bytes
+            self._profile_document = candidate._profile_document
+            self.profile_status = candidate.profile_status
+            self.tiles = candidate.tiles
+            self._refresh_signature = candidate._refresh_signature
+            return revision
 
     def revision(self) -> str:
         return hashlib.sha256(json.dumps(self.document(), sort_keys=True).encode() +
+                              b'\0' + os.fsencode(self.profile_path or '') + b'\0' +
                               (self.profile_bytes or b"")).hexdigest()
 
     def _save_profile(self, content_ids: list[str], annotation: dict) -> None:
@@ -633,8 +655,10 @@ summary{cursor:pointer;font-weight:bold}summary:focus-visible{outline:2px solid 
 #heightViewControls .height-reference-controls{display:grid;gap:8px;padding-top:8px;min-width:0}
 #heightViewControls .height-reference-controls label{grid-template-columns:minmax(0,1fr) minmax(48px,.65fr)}
 #heightViewControls input[type=number]{width:100%;min-width:0;font-size:inherit}
+#heightAlgorithm{width:100%;min-width:0;max-width:100%;font-size:inherit}
 .tile-layer-previews{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:12px 0}.tile-layer-previews figure{margin:0;min-width:0}.tile-layer-previews figcaption{font-weight:bold;margin-bottom:4px}.tile-layer-previews canvas{display:block;width:100%;max-width:96px;aspect-ratio:1;image-rendering:pixelated;border:1px solid var(--line)}.tile-layer-previews .hint{font-size:11px;overflow-wrap:anywhere}
-</style></head><body><header><div><h1>ALTTP Tile Semantics</h1><div class="sub" id="subtitle">Loading canonical background artwork...</div><div class="sub" id="profileLine"></div></div><button class="export" id="export">Export JSON</button></header><div class="app">
+.profile-actions{display:flex;gap:8px;white-space:nowrap}
+</style></head><body><header><div><h1>ALTTP Tile Semantics</h1><div class="sub" id="subtitle">Loading canonical background artwork...</div><div class="sub" id="profileLine" aria-live="polite"></div></div><div class="profile-actions"><button class="export" id="openProfile">Open Profile…</button><button class="export" id="export">Export JSON</button></div></header><div class="app">
 <aside class="filters"><details id="tileFilterControls"><summary>Tile filters &amp; search</summary><div style="padding-top:12px"><div class="field"><label class="cap" for="search">Find tile</label><input id="search" type="search" placeholder="hash, role, note"></div><div class="field"><label class="cap" for="roleFilter">Role</label><select id="roleFilter"><option value="">All roles</option><option>unknown</option><option>floor</option><option>wall</option><option>wall_corner</option><option>stair_top</option><option>stair_bottom</option><option>other</option></select></div><div class="field"><label class="cap" for="packFilter">Graphics pack</label><select id="packFilter"><option value="">All packs</option></select></div><div class="checks"><label><input id="reviewed" type="checkbox"> Reviewed only</label><label><input id="reused" type="checkbox"> Reused artwork</label><label><input id="contextOnly" type="checkbox"> Context-dependent</label><label><input id="showLow" type="checkbox"> Show low/grayscale variants</label></div><div class="stats" id="stats"></div><p class="hint">Low and high variants are exact-source aliases created by the game's two 3bpp conversion paths. They share semantics; low variants are hidden by default. Artwork uses a diagnostic palette, not in-game CGRAM colors.</p></div></details><div id="worldHeightSidebar" style="margin-top:16px"></div></aside>
 <main class="gridPane"><div class="tileGrid" id="grid"></div></main><section class="detail" id="detail"><div class="empty">Select a tile to annotate it.</div></section></div>
 <script>
@@ -647,7 +671,8 @@ const plateauFilter=document.createElement('option');plateauFilter.value='out-of
 function draw(canvas,indices){canvas.width=8;canvas.height=8;let c=canvas.getContext('2d'),im=c.createImageData(8,8);for(let i=0;i<64;i++){let color=palette[indices[i]%palette.length],n=parseInt(color.slice(1),16);im.data[i*4]=n>>16;im.data[i*4+1]=(n>>8)&255;im.data[i*4+2]=n&255;im.data[i*4+3]=255}c.putImageData(im,0,0)}
 function roleOf(t){return t.annotation?.role||'unknown'}function filtered(){let q=document.getElementById('search').value.trim().toLowerCase(),r=document.getElementById('roleFilter').value,p=document.getElementById('packFilter').value;return tiles.filter(t=>{let a=t.annotation||{};if(t.low_variant&&!document.getElementById('showLow').checked)return false;if(r&&roleOf(t)!==r)return false;if(p&&!t.packs.includes(Number(p)))return false;if(document.getElementById('reviewed').checked&&!t.annotation)return false;if(document.getElementById('reused').checked&&t.source_count<2&&t.family_count<2)return false;if(document.getElementById('contextOnly').checked&&!a.context_dependent)return false;return !q||[t.content_id,...t.aliases,a.role,a.corner_type,a.note,(a.normals||[]).join(' ')].join(' ').toLowerCase().includes(q)})}
 function renderGrid(){let list=filtered(),shown=list.slice(0,pageSize);document.getElementById('stats').textContent=`${shown.length} shown · ${list.length} match · ${tiles.length} runtime identities`;grid.replaceChildren();let f=document.createDocumentFragment();for(let t of shown){let b=document.createElement('button');b.className='tile'+(selected===t.content_id?' selected':'');b.onclick=()=>select(t.content_id);let c=document.createElement('canvas');draw(c,t.indices);b.append(c);let badges=document.createElement('div');badges.className='badges';let pack=document.createElement('span');pack.className='badge';pack.textContent='P'+t.first_pack+':'+t.first_tile;badges.append(pack);if(t.low_variant){let x=document.createElement('span');x.className='badge';x.textContent='low alias';badges.append(x)}else if(t.aliases.length===1&&t.source_count>1){let x=document.createElement('span');x.className='badge';x.textContent=t.source_count+' src';badges.append(x)}if(t.family_count>1){let x=document.createElement('span');x.className='badge warn';x.textContent='shared';badges.append(x)}b.append(badges);let role=document.createElement('div');role.className='role';role.textContent=labels[roleOf(t)];b.append(role);let id=document.createElement('div');id.className='id';id.textContent=t.content_id;b.append(id);f.append(b)}grid.append(f);if(shown.length<list.length){let more=document.createElement('button');more.className='action';more.textContent=`Show next ${Math.min(1000,list.length-shown.length)} tiles`;more.onclick=()=>{pageSize+=1000;renderGrid()};grid.append(more)}}
-async function select(id){if(pendingId){clearTimeout(saveTimer);await save(pendingId)}selected=id;history.replaceState(null,'','?tile='+encodeURIComponent(id));renderGrid();detail.innerHTML='<div class="empty">Loading...</div>';detailData=await fetch('/api/tile/'+encodeURIComponent(id)).then(r=>r.json());renderDetail()}
+let selectionRequest=0;
+async function select(id,cell=null){const request=++selectionRequest;if(pendingId){clearTimeout(saveTimer);await save(pendingId)}if(request!==selectionRequest)return;selected=id;history.replaceState(null,'','?tile='+encodeURIComponent(id));renderGrid();detailData=null;detail.innerHTML='<div class="empty">Loading...</div>';try{const response=await fetch('/api/tile/'+encodeURIComponent(id)+(cell?'?'+new URLSearchParams(cell):''),{cache:'no-store'}),data=await response.json();if(request!==selectionRequest||selected!==id)return;if(!response.ok)throw Error(data.error);detailData=data;renderDetail()}catch(e){if(request===selectionRequest&&selected===id)detail.textContent='Could not load tile: '+e.message}}
 function annotation(){let t=byId.get(selected);return t.annotation||{role:'unknown',normals:[],context_dependent:false,note:''}}
 function renderDetail(){let t=byId.get(selected),a=annotation();detail.replaceChildren();renderRoomContext();let canvas=document.createElement('canvas');canvas.className='big';draw(canvas,t.indices);detail.append(canvas);let title=document.createElement('div');title.textContent=selected;title.style.overflowWrap='anywhere';detail.append(title);let metaBox=document.createElement('div');metaBox.className='meta';for(let [k,v] of [['Bit depth',t.bit_depth],['ROM sources',t.source_count],['Background packs',t.pack_count],['Source families',t.family_count],['Overworld placements',t.placement_count]]){let s=document.createElement('span');s.textContent=k;let b=document.createElement('b');b.textContent=v;metaBox.append(s,b)}detail.append(metaBox);let cap=document.createElement('label');cap.className='cap';cap.textContent='Tile role';detail.append(cap);let rb=document.createElement('div');rb.className='roleButtons';for(let role of roles){let b=document.createElement('button');b.textContent=labels[role];b.className=a.role===role?'on':'';b.onclick=()=>changeRole(role);rb.append(b)}detail.append(rb);if(['wall','wall_corner','door','doorway'].includes(a.role))renderNormals(a);if(a.role==='wall_corner')renderCornerType(a);let context=document.createElement('label');context.className='context';context.innerHTML=`<input type="checkbox" ${a.context_dependent?'checked':''}><span>Context-dependent use: this artwork has incompatible meanings in different placements.</span>`;context.querySelector('input').onchange=e=>update({...a,context_dependent:e.target.checked});detail.append(context);let noteCap=document.createElement('label');noteCap.className='cap';noteCap.style.marginTop='16px';noteCap.textContent='Notes';detail.append(noteCap);let note=document.createElement('textarea');note.value=a.note;note.placeholder='Optional evidence or usage caveat';note.oninput=()=>{let current=annotation();byId.get(selected).annotation={...current,note:note.value};scheduleSave()};detail.append(note);let state=document.createElement('div');state.className='saveState';state.id='saveState';detail.append(state);showCompletionState(a);let src=document.createElement('div');src.className='sources';src.innerHTML='<label class="cap">ROM provenance</label>';for(let s of detailData.sources){let d=document.createElement('div');d.className='source';d.textContent=`${s.source_kind} pack ${s.pack_index??'-'} tile ${s.tile_index} ${s.conversion} @ $${s.snes_address.toString(16)}`;src.append(d)}if(detailData.usages_truncated){let d=document.createElement('div');d.className='source';d.textContent=`Showing 200 of ${detailData.usage_count} overworld placements.`;src.append(d)}detail.append(src)}
 function renderNormals(a){let cardinal=['wall_corner','door','doorway'].includes(a.role),box=document.createElement('div');box.className='normalBox';box.innerHTML='<label class="cap">Canonical facing (required to save changes)</label>';let nb=document.createElement('div');nb.className='normalButtons';let directions=cardinal?[['north','N'],['east','E'],['south','S'],['west','W']]:[['north','N'],['north_east','NE'],['east','E'],['south_east','SE'],['south','S'],['south_west','SW'],['west','W'],['north_west','NW']];for(let [n,label] of directions){let b=document.createElement('button');b.textContent=label;b.title=n.replace('_',' ');b.className=a.normals.includes(n)?'on':'';b.onclick=()=>toggleNormal(n);nb.append(b)}box.append(nb);detail.append(box)}
@@ -658,10 +683,66 @@ function complete(a){if(['door','doorway'].includes(a.role))return a.normals.len
 function changeRole(role){let a={...annotation(),role,normals:[]};delete a.corner_type;if(role!=='floor')delete a.water;if(role!=='doorway'){delete a.doorframe_mask;delete a.doorway_support;delete a.doorway_support_direction;}if(role==='wall_corner')a.corner_type='unknown';byId.get(selected).annotation=a;renderDetail();if(complete(a))scheduleSave()}function toggleNormal(n){let a=annotation(),count=a.role==='wall_corner'?2:1,normals=a.normals.includes(n)?a.normals.filter(x=>x!==n):[...a.normals,n].slice(-count);byId.get(selected).annotation={...a,normals};renderDetail();if(complete({...a,normals}))scheduleSave()}
 function renderFloorWater(a){if(a.role!=='floor')return;let label=document.createElement('label');label.className='context';let input=document.createElement('input');input.type='checkbox';input.checked=!!a.water;input.onchange=e=>update({...annotation(),water:e.target.checked});label.append(input,document.createTextNode(' Water (still treated as floor)'));detail.append(label)}
 function update(a){byId.get(selected).annotation=a;renderDetail();if(complete(a))scheduleSave()}function scheduleSave(){clearTimeout(saveTimer);pendingId=selected;let state=document.getElementById('saveState');if(state)state.textContent='Unsaved...';saveTimer=setTimeout(()=>save(pendingId),350)}async function save(id){if(!id)return;let t=byId.get(id),snapshot=t.annotation;if(!complete(snapshot)){pendingId=null;return}saving=true;let response;try{response=await fetch('/api/annotation/'+encodeURIComponent(id),{method:'PUT',headers:{'Content-Type':'application/json','If-Match':meta.revision},body:JSON.stringify(snapshot)})}catch(e){saving=false;return}let value=await response.json();saving=false;if(pendingId===id)pendingId=null;let state=id===selected?document.getElementById('saveState'):null;if(!response.ok){if(state)state.textContent='Not saved: '+value.error;if(response.status===409)document.getElementById('subtitle').textContent='Metadata changed elsewhere. Reload this page to review the current data.';return}meta.revision=value.revision;let stored=(value.annotation.role==='unknown'&&!value.annotation.note&&!value.annotation.context_dependent)?null:value.annotation;for(let alias of value.content_ids)if(byId.has(alias))byId.get(alias).annotation=stored;if(state)state.textContent=`Saved to ${value.content_ids.length} runtime identit${value.content_ids.length===1?'y':'ies'}`;renderGrid()}
-let saving=false;setInterval(async()=>{if(!meta||pendingId||saving||document.activeElement?.tagName==='TEXTAREA'||(selected&&!complete(annotation())))return;try{let r=await fetch('/api/revision'),v=await r.json();if(!saving&&r.ok&&v.revision!==meta.revision)location.reload()}catch(e){}},2000);
+let saving=false,openingProfile=false;setInterval(async()=>{if(!meta||openingProfile||pendingId||saving||document.activeElement?.tagName==='TEXTAREA'||(selected&&!complete(annotation())))return;try{let r=await fetch('/api/revision'),v=await r.json();if(!openingProfile&&!saving&&!pendingId&&r.ok&&v.revision!==meta.revision)location.reload()}catch(e){}},2000);
+const openProfileButton=document.getElementById('openProfile');
+openProfileButton.onclick=async()=>{
+    const line=document.getElementById('profileLine'),app=document.querySelector('.app');
+    const previous=line.textContent,previousTitle=line.title,previousColor=line.style.color;
+    const message=(text,color)=>{line.textContent=line.title=text;line.style.color=color;};
+    openingProfile=openProfileButton.disabled=app.inert=true;
+    try{
+        if(window.experimentalHeightUI){await window.experimentalHeightUI.prepareProfileSwitch();}
+        else{
+            if(saving)throw Error('Wait for the current save to finish, then try again.');
+            if(selected&&!complete(annotation()))throw Error('Complete the current annotation first.');
+            if(pendingId)throw Error('Wait for the pending annotation to save, then try again.');
+        }
+        message('Choose a profile TOML in the macOS file chooser…','var(--accent)');
+        const response=await fetch('/api/profile/open',{method:'POST'}),result=await response.json();
+        if(!response.ok)throw Error(result.error);
+        if(!result.cancelled){location.reload();return;}
+        line.textContent=previous;line.title=previousTitle;line.style.color=previousColor;
+    }catch(error){message('Profile not opened: '+error.message,'var(--bad)');}
+    finally{openingProfile=openProfileButton.disabled=app.inert=false;}
+};
 for(let id of ['search','roleFilter','packFilter','reviewed','reused','contextOnly','showLow'])document.getElementById(id).addEventListener(id==='search'?'input':'change',()=>{pageSize=1000;renderGrid()});document.getElementById('export').onclick=()=>location.href='/api/export';
 fetch('/api/catalog').then(r=>r.json()).then(data=>{meta=data;tiles=data.tiles;for(let t of tiles)byId.set(t.content_id,t);let packs=[...new Set(tiles.flatMap(t=>t.packs))].sort((a,b)=>a-b),packSelect=document.getElementById('packFilter');for(let pack of packs){let option=document.createElement('option');option.value=pack;option.textContent='Pack '+pack;packSelect.append(option)}document.getElementById('subtitle').textContent=`${tiles.length} unique background tiles · ROM ${data.rom_sha256.slice(0,12)}… · sidecar ${data.annotation_path}`;let pl=document.getElementById('profileLine');if(data.profile_path){pl.textContent=`Editing profile: ${data.profile_path} (${data.profile_status})`;pl.style.color='var(--accent)'}else{pl.textContent=`No profile: ${data.profile_status}`;pl.style.color='var(--bad)'}pl.title=pl.textContent;renderGrid();let wanted=new URLSearchParams(location.search).get('tile');if(wanted&&byId.has(wanted))select(wanted)}).catch(e=>{document.getElementById('subtitle').textContent='Could not load atlas: '+e});
 </script></body></html>'''
+
+
+PREVIEW_FIELDS = ('height', 'normal_xyz', 'occlusion', 'emission_intensity', 'emission_rgba', 'emission_color_mask')
+
+
+def tile_preview_layers(profile, content_id, cell=None):
+    asset = next((row for row in profile.get('assets', []) if row['tile_hash'] == content_id), {})
+    fields = {k: asset[k] for k in PREVIEW_FIELDS if k in asset}
+    contexts = {row['name']: row for row in profile.get('tile_contexts', []) if row['tile_hash'] == content_id}
+    name = None
+    variant = None
+    if cell is not None:
+        if len(contexts) == 1:
+            name = next(iter(contexts))
+        elif contexts:
+            area = 320 if cell['world'] == 'light' else 321
+            name = next((b['context'] for b in profile.get('context_bindings', [])
+                         if (b['area'], b['background'], b['x'], b['y'], b['tile_hash']) ==
+                         (area, 1, cell['x'], cell['y'], content_id) and b['context'] in contexts), None)
+        if name is not None:
+            # A context replaces both geometry channels, even if one is absent.
+            for k in ('height', 'normal_xyz'):
+                fields.pop(k, None)
+                if k in contexts[name]:
+                    fields[k] = contexts[name][k]
+        elif asset.get('geometry_by_flip'):
+            flip = ('normal', 'horz', 'vert', 'both')[int(cell['flip_x']) + 2*int(cell['flip_y'])]
+            for k in ('height', 'normal_xyz'):
+                key = f'flip_{flip}_{k}'
+                if key in asset:
+                    fields[k] = asset[key]
+                    variant = flip
+    return dict(content_id=content_id, fields=fields, context=name, flip_variant=variant,
+                contexts={n: {k: row[k] for k in ('height', 'normal_xyz') if k in row}
+                          for n, row in contexts.items()})
 
 
 def make_handler(catalog: TileCatalog, store: AnnotationStore,
@@ -672,6 +753,8 @@ def make_handler(catalog: TileCatalog, store: AnnotationStore,
     from alttp_calculated_heights import CalculatedHeightStore, CalculatedHeightConflict
     height_offsets = HeightOffsetStore(store)
     calculated_heights = CalculatedHeightStore(store, height_weights)
+    write_lock = threading.Lock()
+    chooser_lock = threading.Lock()
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, pattern: str, *args) -> None:
             print(f"{self.address_string()} - {pattern % args}")
@@ -681,6 +764,7 @@ def make_handler(catalog: TileCatalog, store: AnnotationStore,
             body = json.dumps(value, separators=(",", ":")).encode()
             self.send_response(status)
             self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
             self.send_header("Content-Length", str(len(body)))
             if attachment:
                 self.send_header("Content-Disposition",
@@ -692,7 +776,8 @@ def make_handler(catalog: TileCatalog, store: AnnotationStore,
             self.json_response({"error": message}, status)
 
         def do_GET(self) -> None:
-            path = urllib.parse.urlsplit(self.path).path
+            url = urllib.parse.urlsplit(self.path)
+            path = url.path
             if path.startswith("/api/"):
                 try:
                     store.refresh()
@@ -763,18 +848,32 @@ def make_handler(catalog: TileCatalog, store: AnnotationStore,
             elif path == "/api/status":
                 self.json_response({"tool": "alttp-tile-semantics", "protocol_version": 2, "rom_sha256": catalog.rom_sha256})
             elif path == "/api/catalog":
-                self.json_response({"format": FORMAT, "rom_sha256": catalog.rom_sha256,
-                                    "revision": store.revision(),
-                                    "annotation_path": str(store.path),
-                                    "profile_path": str(store.profile_path) if store.profile_path else None,
-                                    "profile_status": store.profile_status,
-                                    "tiles": catalog.tiles(store.tiles)})
+                with store.lock:
+                    data = {"format": FORMAT, "rom_sha256": catalog.rom_sha256,
+                            "revision": store.revision(), "annotation_path": str(store.path),
+                            "profile_path": str(store.profile_path) if store.profile_path else None,
+                            "profile_status": store.profile_status, "tiles": catalog.tiles(store.tiles)}
+                self.json_response(data)
             elif path == "/api/revision":
-                self.json_response({"revision": store.revision()})
+                with store.lock:
+                    revision = store.revision()
+                self.json_response({"revision": revision})
             elif path == "/api/export":
                 self.json_response(store.document(), attachment=True)
             elif path.startswith("/api/tile/"):
                 content_id = urllib.parse.unquote(path[len("/api/tile/"):])
+                cell = None
+                if url.query:
+                    try:
+                        query = urllib.parse.parse_qs(url.query)
+                        if world_cache is None:
+                            raise ValueError('world cache unavailable')
+                        cell = world_cache.cell(query['world'][0], int(query['x'][0]), int(query['y'][0]))
+                        if cell['content_id'] not in catalog.semantic_group(content_id):
+                            raise ValueError('Tile does not match the selected world cell')
+                    except (ValueError, KeyError) as exc:
+                        self.error(HTTPStatus.BAD_REQUEST, str(exc))
+                        return
                 detail = catalog.detail(content_id)
                 if detail is None:
                     self.error(HTTPStatus.NOT_FOUND, "unknown background tile")
@@ -797,11 +896,15 @@ def make_handler(catalog: TileCatalog, store: AnnotationStore,
                     detail["loaded_rooms"] = sorted(loaded_rooms)
                     detail["semantic_aliases"] = aliases
                     with store.lock:
-                        asset = next((row for row in (store._profile_document or {}).get('assets', [])
-                                      if row.get('tile_hash') == content_id), {})
-                        detail['layers'] = {'fields': {key: asset[key] for key in (
-                            'height', 'normal_xyz', 'occlusion', 'emission_intensity',
-                            'emission_rgba', 'emission_color_mask') if key in asset}}
+                        key = cell['content_id'] if cell else content_id
+                        profile = store._profile_document or {}
+                        detail['layers'] = tile_preview_layers(profile, key, cell)
+                        detail['layers']['aliases'] = sorted({a['tile_hash'] for a in profile.get('assets', [])
+                            if a['tile_hash'] != key and a['tile_hash'] in aliases and any(k in a for k in PREVIEW_FIELDS)})
+                    if cell:
+                        exact = detail if key == content_id else catalog.detail(key)
+                        if exact:
+                            detail['layers']['indices'] = exact['indices']
                     for alternative in detail["alternatives"]:
                         alternative["dungeon_rooms"] = len(
                             room_index.rooms(alternative["content_id"]))
@@ -842,7 +945,43 @@ def make_handler(catalog: TileCatalog, store: AnnotationStore,
             else:
                 self.error(HTTPStatus.NOT_FOUND, "not found")
 
+        def do_POST(self) -> None:
+            if self.path != '/api/profile/open':
+                self.error(HTTPStatus.NOT_FOUND, 'not found')
+                return
+            # A native dialog must only be triggered by the local editor page.
+            hosts = {f'{name}:{self.server.server_port}' for name in ('127.0.0.1', 'localhost')}
+            host = self.headers.get('Host')
+            if host not in hosts or self.headers.get('Origin') != f'http://{host}':
+                self.error(HTTPStatus.FORBIDDEN, 'Open Profile must be used from the local editor page')
+                return
+            if not chooser_lock.acquire(blocking=False):
+                self.error(HTTPStatus.CONFLICT, 'A profile chooser is already open')
+                return
+            try:
+                with store.lock:
+                    current = store.profile_path
+                path = choose_profile(current)
+                if path is None:
+                    self.json_response({'cancelled': True})
+                    return
+                with write_lock:
+                    revision = store.open_profile(path)
+                    profile_path = str(store.profile_path)
+                    print(f'Profile: {profile_path} ({store.profile_status})', flush=True)
+                self.json_response({'profile_path': profile_path, 'revision': revision})
+            except (ValueError, OSError, RuntimeError, KeyError, TypeError, AttributeError) as exc:
+                self.error(HTTPStatus.BAD_REQUEST, str(exc))
+            finally:
+                chooser_lock.release()
+
         def do_PUT(self) -> None:
+            # Keep the editing target stable for the lifetime of a write, including
+            # writes to profile-bound sidecars.
+            with write_lock:
+                self._put()
+
+        def _put(self) -> None:
             path = urllib.parse.urlsplit(self.path).path
             if path == '/api/calculated-heights':
                 try:
@@ -940,9 +1079,51 @@ def make_handler(catalog: TileCatalog, store: AnnotationStore,
     return Handler
 
 
+def choose_profile(current: Path | None) -> Path | None:
+    if sys.platform != 'darwin':
+        raise AtlasError('The Open Profile file chooser requires macOS')
+    folder = current.resolve().parent if current else Path.cwd()
+    # AppleScript's `choose file of type` can reject TOML based on its registered
+    # system type. Filter the filename in AppKit instead, leaving folders navigable.
+    script = '''ObjC.import('AppKit');
+ObjC.registerSubclass({
+    name: 'ALTTPProfilePickerDelegate',
+    protocols: ['NSOpenSavePanelDelegate'],
+    methods: {
+        'panel:shouldEnableURL:': {
+            types: ['BOOL', ['id', 'id']],
+            implementation: function (panel, url) {
+                const isDirectory = Ref();
+                $.NSFileManager.defaultManager.fileExistsAtPathIsDirectory(url.path, isDirectory);
+                return !!isDirectory[0] || ObjC.unwrap(url.pathExtension).toLowerCase() === 'toml';
+            }
+        }
+    }
+});
+function run(argv) {
+    const app = $.NSApplication.sharedApplication;
+    app.setActivationPolicy($.NSApplicationActivationPolicyAccessory);
+    const panel = $.NSOpenPanel.openPanel;
+    const delegate = $.ALTTPProfilePickerDelegate.alloc.init;
+    panel.delegate = delegate;
+    panel.directoryURL = $.NSURL.fileURLWithPathIsDirectory(argv[0], true);
+    panel.message = 'Open an ALTTP profile TOML';
+    panel.canChooseDirectories = false;
+    app.activateIgnoringOtherApps(true);
+    const accepted = panel.runModal === $.NSModalResponseOK;
+    panel.delegate = null;
+    return accepted ? ObjC.unwrap(panel.URL.path) : '';
+}'''
+    result = subprocess.run(['/usr/bin/osascript', '-l', 'JavaScript', '-e', script, str(folder)],
+                            capture_output=True, text=True)
+    if result.returncode:
+        raise AtlasError(result.stderr.strip() or 'Could not open the macOS file chooser')
+    path = result.stdout.removesuffix('\n')
+    return Path(path) if path else None
+
+
 def open_in_browser(url: str, name: str) -> None:
     """Open url in a named browser; macOS app names go through `open -a`."""
-    import sys
     if sys.platform == "darwin":
         result = subprocess.run(["open", "-a", name, url], capture_output=True, text=True)
         if result.returncode:

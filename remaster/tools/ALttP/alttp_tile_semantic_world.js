@@ -261,8 +261,8 @@ async function showWorldSelection() {
         const count=target?target.aliases.reduce((sum,a)=>sum+(worldManifest.counts[worldName][a]||0),0):0;
         wi.textContent=worldLocationMode?`${worldSelection.size} exact selected locations · Offsets/baking affect only these locations. Role and weight edits still affect all copies of their artwork. Use box drag modes to keep/remove locations; Cmd+Option-drag to toggle.`:
             `${worldName} cell (${worldCell.x}, ${worldCell.y}) · content_id ${key||'unresolved'} · ${count} placements share these semantics. Cmd-click to add/remove locations.`;
-        if(target)await select(target.content_id);
-        else {detailData=null;detail.replaceChildren();wi.textContent+=' No editable catalog entry for this cell.';}
+        if(target)await select(target.content_id,{world:worldName,x:worldCell.x,y:worldCell.y});
+        else {selected=null;detailData=null;detail.replaceChildren();wi.textContent+=' No editable catalog entry for this cell.';}
         drawWorld();
 }
 new ResizeObserver(drawWorld).observe(vp);

@@ -31,13 +31,17 @@ class HeightWeightStore:
         self.annotations = annotations
         self.catalog = catalog
         self.override = path.resolve() if path else None
+        self.override_profile = annotations.profile_path.resolve() if self.override and annotations.profile_path else None
         self.lock = threading.Lock()
 
     def _read(self):
         semantic_revision = self.annotations.refresh()
         profile = str(self.annotations.profile_path.resolve()) if self.annotations.profile_path else None
         base = Path(profile) if profile else self.annotations.path.resolve()
-        path = self.override or base.with_name(base.name + '.height-weights.json')
+        # A startup override belongs to that profile, not to a profile opened later.
+        override = self.override if (not self.annotations.opened_profile or
+                                     self.override_profile == self.annotations.opened_profile) else None
+        path = override or base.with_name(base.name + '.height-weights.json')
         binding = dict(rom_sha256=self.annotations.rom_sha256, profile_path=profile,
                        annotation_path=str(self.annotations.path.resolve()) if not profile else None)
         raw = path.read_bytes() if path.exists() else b''

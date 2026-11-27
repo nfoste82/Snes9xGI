@@ -32,6 +32,14 @@ python3 -B remaster/tools/ALttP/alttp_tile_semantic_atlas.py \
   --profile remaster/profiles/ALttP/alttp-profile.toml --browser "Firefox"
 ```
 
+Click **Open Profile…** next to **Export JSON** to choose another profile TOML
+in the macOS file chooser. The running editor server validates the file against
+the atlas ROM, logs the new path in the terminal, and reloads the editor without
+restarting the server. Cancelling or choosing an invalid profile leaves the
+current profile open. The selection lasts until the server is restarted and does
+not change the profile loaded by Snes9x. The annotation JSON remains shared;
+calculated heights and experimental weights follow the selected profile.
+
 In **World map**, select **Light World or Dark World**, then pan/zoom to the area
 you want to inspect. **Help & details** is collapsed by default to preserve map
 height; expand it for reference coordinates, exact bounds, algorithm explanations,
@@ -108,6 +116,53 @@ Keep the generated file beside its matching profile when copying or sharing it.
 Existing authored offsets are not migrated; recalculate the desired area to
 create the generated layer. Use **Bake Current Offset** only for values you intend
 to keep as explicit authored overrides.
+
+For a separate review of **baked Light World floor and wall relief** (not placement
+offsets), run `alttp_scale_light_world_relief.py` with `--source` pointing to the
+approved profile, `--atlas` to the semantic atlas database, `--rooms` to the
+matching room occurrence index, and `--output` to a new TOML path. It doubles
+signed samples on exact Light World map IDs marked floor, wall, or wall corner,
+including indexed animation phases and IDs shared with Dark World. Obstacle
+group members and other roles remain unchanged. It preserves globals used in rooms or by sprites
+and uses hash-checked Light World contexts for their static map placements.
+The report lists protected animations and unbound protected
+contexts that cannot be isolated with the current binding format, and room
+index coverage gaps. It does not rewrite the input or recalculate placements.
+
+To transfer the **lower diagonal shoreline** from the authored Light World
+example, run `alttp_transfer_lower_bank_offsets.py --source PROFILE --world-cache
+build/remaster-geometry/tile-atlas-world`. With no `--output` it scans and reports
+without writing. Add `--target 347 205 --output NEW.toml` to review the bank
+whose four-wall row starts at grass cell `(347, 205)`, or use `--all-matches`
+instead of `--target` to write all eligible matches to a separate review profile.
+The script matches exact tile IDs and flips across several rows and checks both
+grass and water levels. It edits only scalar BG2 wall offsets, preserves the
+calculated sidecar, and records before/after edge samples, including transitions
+to other cliff types that still need visual review. This is not a general shore
+solver: different orientations, silhouettes, or water contacts are not inferred.
+The report's `inventory` also counts marker-delimited shoreline rows in both
+horizontal orientations and groups consecutive diagonal rows into runs. This
+broader art inventory is separate from `matches`: it records relative bases
+for review. Add `--marker-runs --all-matches --output NEW.toml` to transfer the
+broader set explicitly. Only runs uniformly one tier high with agreeing rim,
+grass-lip, and water bases qualify. The transfer follows continuous seams to
+include matching wall caps and records other perimeter joins for in-game review.
+In this mode `--target` takes the first water marker of a run.
+Use `--connected-inventory` on its own for the wider, read-only Light World
+scan. It finds edge-connected faces made of the reference's seven wall variants
+in both horizontal orientations. Water and the rim-to-grass-lip chain must touch
+the correct sides of the same face, but need not touch the same row. The report
+separates visual matches from tier and anchor checks; one-sided components are
+counted separately, and this mode never writes offsets.
+Use `--connected-new --all-matches --output NEW.toml` to fit the reference wall
+tiers on banks missed by the row scan. This includes mixed wall tiers only when
+the anchors agree, the individual drops are supported, and the resulting wall,
+rim, and waterline edges pass the seam checks. Earlier row matches are untouched.
+Use `--top-marker --all-matches --output NEW.toml` for the distinct shoreline
+with flat top tile `v1:4bpp:6231ed813d9645ff`. It reads the verified wall tiers
+at `(346, 150)`, leaves that bank untouched, and checks the different cap art
+on mirrored banks separately. Connected faces without an agreeing water
+anchor do not qualify, even when they reuse the top and wall art.
 
 **Scope: Visible area** snapshots the current viewport after pending saves finish,
 snaps outward to whole 8×8 cells, and intersects the 512×512 world grid. The UI
@@ -318,7 +373,48 @@ whether uniform or nonuniform.
 Removing a scalar does not remove independent terrain offsets. Reload after edits
 in Snes9x; stale profile revisions reject writes and calculation results.
 
-`diagonal-propagation-v37-3` uses paths crossing explicit diagonal faces.
+Use **Height algorithm** above **Recalculate heights** to select **Directional
+walk** (the default, with existing save behavior) or **Ground-anchored
+(preview)**. To compare, keep the same reference and choose **Recalc previous
+area** after switching. The preview never overwrites the saved calculated layer.
+It fits the verified dirt-wall artwork variants from lower ground contacts,
+using the placement-flipped facing and an 8-unit slope per uphill cardinal
+step. Within a verified face, diagonal steps combine the two cardinal deltas;
+neither kind of step transfers height to a cardinal-facing wall. Verified
+southeast end pieces participate in the same fit. The ground datum is checked
+with those faces blocked in a separate walk.
+Complete five-row south-facing dirt walls also fit from their lower ground
+contact: the foot starts at ground height, successive rows add 8, and each
+row stays level across the face regardless of saved directional tile weights.
+The verified five-row north-bank sequence fits from the water or a consistent
+authored reference column. From the water edge to the immediate land contact,
+its relative bases are `0, 0, 24, 48, 64`. This does not transfer the corrected
+height to a neighboring diagonal wall or beyond the matched land contact.
+Verified east-bank runs fit from water, a verified dry land contact at the
+crest, or consistent authored heights. The foot equals the water base, and
+each wall tile westward adds 16 through the crest. The matcher accepts any
+number of supported body tiles between the crest and foot, but does not step
+through obstacles or diagonal end pieces. Disagreeing authored heights retain
+the directional fallback for that face.
+The shorter north shoreline has two wall rows. The foot matches the water,
+the cap is 16 above it, and the plateau is 32 above it. The matching northwest
+and northeast returns use the same tiers and fit through their own water and
+plateau contacts, not through the adjoining straight wall. The taller north
+bank keeps its original profile.
+Verified south shorelines use a different foot from the dry south wall, with
+bases `0, 8, 16, 24, 32` relative to water. Matching southwest and southeast
+faces fit separately from the same water or upper plateau, with a cap 24 units
+above water. Older authored straight-bank tiers and southwest caps remain
+supported when they match all saved constraints. The fit checks the placed artwork and flips;
+where a diagonal meets the straight wall it checks the neighboring artwork
+without using the neighboring wall as a height source. Conflicting authored
+profiles retain the directional fallback.
+Faces without a usable contact or with disagreeing constraints keep the
+directional result and its traversal arrows, with a fallback reason shown in
+placement details. Unrelated tiles also retain the directional result;
+the preview does not transfer fitted heights into crest, turn, or cave tiles.
+
+**Directional walk** (`diagonal-propagation-v37-3`) uses paths crossing explicit diagonal faces.
 Cardinal and diagonal walls apply **one signed contribution**: 2× the saved
 weight in both worlds. Climbing adds the destination wall's
 contribution on entry; descending subtracts the source wall's on exit. Saved
@@ -488,8 +584,12 @@ calculated, not baked; status and placement diagnostics identify phase-two copie
 This is an editor inference rule, not validated runtime geometry.
 
 The selected tile’s right-hand detail panel shows a two-row grid of **Art,
-Height, Normal, Emission, and Occlusion** previews. These are exact-asset profile
-layers, not shared semantic aliases, placement offsets, or calculated geometry.
+Height, Normal, Emission, and Occlusion** previews. A world map click previews
+the exact placed tile ID and its selected height/normal context or flip variant,
+even when the semantic edit target is a related tile ID. The preview dropdown
+can inspect other named contexts without assigning them. Related IDs with
+authored layers are linked separately, never used as a fallback. The previews
+exclude placement offsets and calculated geometry.
 Missing layers are checkered and labeled **Not authored**. Height uses tile-local
 min/max grayscale with the numeric range shown; normals use encoded RGB and
 occlusion uses raw grayscale. Artwork-colored emission displays grayscale
