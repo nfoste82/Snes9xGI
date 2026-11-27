@@ -396,6 +396,9 @@ each wall tile westward adds 16 through the crest. The matcher accepts any
 number of supported body tiles between the crest and foot, but does not step
 through obstacles or diagonal end pieces. Disagreeing authored heights retain
 the directional fallback for that face.
+The short west-facing shoreline uses mirrored foot and body artwork with a
+dedicated crest. Its foot matches the water, then rises 16 per tile to the
+crest. It fits from either the water or the verified land contact.
 The shorter north shoreline has two wall rows. The foot matches the water,
 the cap is 16 above it, and the plateau is 32 above it. The matching northwest
 and northeast returns use the same tiers and fit through their own water and

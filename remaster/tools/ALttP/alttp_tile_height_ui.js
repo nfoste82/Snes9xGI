@@ -1008,7 +1008,7 @@ if (typeof document !== 'undefined') (() => {
                 compact.setUint32(offset, ids.get(key), true); compact.setUint8(offset + 7, cell.flips);
             }
             setPhase('Starting height worker');
-            worker = new Worker('/height-worker.js?v=ground-anchored-preview-11');
+            worker = new Worker('/height-worker.js?v=ground-anchored-preview-12');
             worker.onmessage = async event => {
                 if (requestID !== runID) return;
                 try {

@@ -57,6 +57,7 @@ const SHORT_NORTH_ROWS = ['f27f1b88ca1911bf','2fd949479cbccda8','b5feff4c50e8051
 // Verified east-bank artwork: crest, repeatable body (two row phases),
 // foot and water edge. No fixed body length; only complete runs qualify.
 const EAST_BANK_CREST = 'v1:4bpp:243048c6e737fd58';
+const WEST_BANK_CREST = 'v1:4bpp:007992cecbf383de';
 const EAST_BANK_FOOT = 'v1:4bpp:a5070b125238a5f8';
 const EAST_BANK_WATER = 'v1:4bpp:76bdd079dd46c60f';
 const EAST_BANK_BODY = [
@@ -347,6 +348,24 @@ function markShoreFaces(width, cells) {
         Object.assign(cells[i], {dirtFace:true, fitFacing:facing, shoreLine:line, shoreRise:rise,
             shoreLower:lower, shoreUpper:upper, shoreOlderRise:olderRise});
     }
+    // The opposite-facing short bank uses dedicated crest art, not a flipped
+    // east crest. Its foot and body are mirrored, with a different flip phase
+    // on the body. Verify both contacts before using the profile.
+    for (let i = 0; i < cells.length; i++) {
+        if (i%width+4 >= width) continue;
+        const f = cells[i].flips, phase = f >> 1;
+        if ((f !== 1 && f !== 3) || !match(i, EAST_BANK_WATER, f, water) ||
+            !match(i+1, EAST_BANK_FOOT, f, c => c.eastWall) ||
+            !cells[i+2].eastWall || cells[i+2].flips !== 1 ||
+            !EAST_BANK_BODY[phase].has(cells[i+2].placedId) ||
+            !match(i+3, WEST_BANK_CREST, f & 2, c => c.singleWall && c.westWall) ||
+            !cells[i+4].dryGround || !EAST_BANK_LAND.has(cells[i+4].placedId)) continue;
+        // Constant line joins adjacent rows; the BFS still checks facing and
+        // only connects cardinal neighbors on this wall.
+        mark(i+1, [-1,0], 0, 0, i);
+        mark(i+2, [-1,0], 0, 16);
+        mark(i+3, [-1,0], 0, 32, undefined, i+4);
+    }
     const [outer, inner, foot, alternateFoot, cap, eastLand, westLand] = SHORT_NORTH_DIAGONAL;
     for (let i = 0; i < cells.length - 3*width; i++) {
         const f = cells[i].flips & 1;
@@ -526,7 +545,7 @@ function fitGroundAnchoredFaces(width, height, cells, anchor, referenceHeight, r
         if (visited[i] || !cells[i].dirtFace) continue;
         const [fx, fy] = cells[i].fitFacing, ox = i % width, oy = Math.floor(i / width);
         const northBank = fx === 0 && fy === -1;
-        const eastBank = fy === 0;
+        const eastBank = fy === 0 && fx === 1;
         const shoreline = cells[i].shoreRise !== undefined;
         const contacts = eastBank ? eastGround : ground;
         let shoreRise = 'shoreRise';
@@ -550,7 +569,7 @@ function fitGroundAnchoredFaces(width, height, cells, anchor, referenceHeight, r
             }
             const x = j % width, y = Math.floor(j / width);
             for (const [dx,dy] of ARRIVAL_OFFSETS) {
-                if ((fx === 0 || eastBank) && dx && dy) continue;
+                if ((fx === 0 || fy === 0) && dx && dy) continue;
                 const nx = x+dx, ny = y+dy;
                 if (nx < 0 || ny < 0 || nx >= width || ny >= height) continue;
                 const k = ny*width+nx, neighbor = cells[k];
@@ -696,6 +715,7 @@ function calculateHeights(input, progress = () => {}) {
         cells.push({north: north[i], east: east[i], facing, weight,
             placedId:tile?.placedId, flips, singleWall, southWall,
             eastWall:singleWall && a.normals[0] === 'east',
+            westWall:singleWall && a.normals[0] === 'west',
             mixedSouthCorner:a?.role === 'wall_corner' && !a.context_dependent &&
                 a.normals?.length === 2 && a.normals.includes('south') && a.normals.includes('east'),
             tileId:grid.getUint32(offset,true),diagonal:isDiagonal(a),

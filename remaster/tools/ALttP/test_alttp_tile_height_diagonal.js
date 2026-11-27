@@ -875,4 +875,34 @@ for (const count of [2,3,5,7,10,20]) {
     assert.equal(conflict.stats.faceFit.disagreementFaces,1);
     assert.equal(conflict.faceStatus[5*width+2],3);
 }
+// Short west bank uses a dedicated crest and two mirrored body phases.
+{
+    const width = 5, height = 2, grid = new ArrayBuffer(width*height*8), view = new DataView(grid);
+    const tiles = [];
+    for (let y = 0; y < height; y++) {
+        const ids = ['76bdd079dd46c60f','a5070b125238a5f8',y ? '54830d0346150f1b' : 'a638767899667c89',
+            '007992cecbf383de','3134345677f00370'];
+        ids.forEach((id,x) => {
+            const offset = 8*(y*width+x);
+            view.setUint32(offset,tiles.length,true);
+            view.setUint8(offset+7,[1+2*y,1+2*y,1,2*y,0][x]);
+            const normals = x === 3 ? ['west'] : x === 1 || x === 2 ? ['east'] : [];
+            tiles.push({placedId:'v1:4bpp:'+id, annotation:{role:normals.length ? 'wall' : 'floor', normals, water:x === 0}});
+        });
+    }
+    const input = {world:'light',mode:'manual',algorithm:'ground-anchored',grid,tiles,bounds:{x0:0,y0:0,width,height}};
+    for (const [x,h] of [[0,-32],[4,0]]) {
+        const r = calculateHeights({...input,reference:{world:'light',x,y:0,height:h}});
+        assert.equal(r.stats.faceFit.solvedTiles,6);
+        for (let y = 0; y < height; y++) {
+            assert.deepEqual(Array.from(r.heights.slice(y*width,y*width+4)),[-32,-32,-16,0]);
+        }
+    }
+    const reference = {world:'light',x:0,y:0,height:-32};
+    const conflict = calculateHeights({...input,reference,authoredHeights:[{x:1,y:1,height:-24}]});
+    assert.equal(conflict.stats.faceFit.disagreementFaces,1);
+    assert.equal(conflict.stats.faceFit.solvedTiles,0);
+    view.setUint8((width+2)*8+7,0); // Unverified body flip.
+    assert.equal(calculateHeights({...input,reference}).stats.faceFit.solvedTiles,3);
+}
 console.log('Symmetric crossings, perpendicular propagation, barriers, bounds and conflicts passed.');
