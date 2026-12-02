@@ -10663,6 +10663,7 @@ static NSScrollView *S9xProfileControlsInstallScrollView(NSPanel *panel, NSView 
 	{
 		remasterProfileDiskSnapshot = [NSData dataWithBytes:savedText.data() length:savedText.size()];
 		merged.saved.calculatedOverworldHeights = merged.session.calculatedOverworldHeights = remasterEditingProfile.calculatedOverworldHeights;
+		merged.saved.northWallRamps = merged.session.northWallRamps = remasterEditingProfile.northWallRamps;
 		remasterEditingProfile = std::move(merged.session);
 		remasterPendingProfileConflicts = keepPending ? merged.conflicts : std::set<std::string>{};
 		RegisterRemasterSemanticProfile();
@@ -10725,6 +10726,7 @@ static NSScrollView *S9xProfileControlsInstallScrollView(NSPanel *panel, NSView 
 	[remasterUndoManager registerUndoWithTarget:self selector:@selector(restoreRemasterProfileFromText:)
 		object:[NSString stringWithUTF8String:current.c_str()]];
 	restored.calculatedOverworldHeights = remasterEditingProfile.calculatedOverworldHeights;
+	restored.northWallRamps = remasterEditingProfile.northWallRamps;
 	remasterEditingProfile = std::move(restored);
 	UpdateRemasterEditingProfileDirty(std::string(text.UTF8String));
 	remasterAreaNeedsRefresh = true;
@@ -10793,6 +10795,7 @@ static NSScrollView *S9xProfileControlsInstallScrollView(NSPanel *panel, NSView 
 	if (!S9xRemasterParseProfile(remasterSavedProfileText, restored, diagnostics))
 		return NO;
 	restored.calculatedOverworldHeights = remasterEditingProfile.calculatedOverworldHeights;
+	restored.northWallRamps = remasterEditingProfile.northWallRamps;
 	remasterEditingProfile = std::move(restored);
 	remasterNonSceneDirty = false;
 	remasterPendingProfileConflicts.clear();

@@ -103,6 +103,8 @@ inline void S9xRemasterPreviewPlacementOffsets(const RemasterProfile &p,Remaster
 		if(offset.status==3) f.schemaVersion=std::max<uint32_t>(f.schemaVersion,45);
 		i.terrainOffset={};
 		if(available){auto t=p.overworldTerrain.find(f.contextLocations.at(id));if(t!=p.overworldTerrain.end())i.terrainOffset=t->second;}
+		if(available && S9xRemasterApplyNorthWallRamp(p,f.contextLocations.at(id),i))
+			f.schemaVersion=std::max<uint32_t>(f.schemaVersion,45);
 	}
 }
 #endif

@@ -78,12 +78,20 @@ int main(int argc, char **argv) {
  packed[3*cell]=1;packed[3*cell+1]=char(256-17);packed[3*cell+2]=char(255);
  packed[3*(512*512+cell)]=2;packed[3*(512*512+cell)+1]=42;
  packed[3*(cell+1)]=3; // unreached, not calculated zero
+ const auto rampFile=path+".north-wall-ramps";
  auto writeLayer=[&](const std::string &rom,bool extra){
   std::ofstream out(sidecar,std::ios::binary);out<<"ALTPCH1\n"<<rom;out.write(packed.data(),packed.size());if(extra)out.put(0);
  };
  writeLayer(std::string(64,'0'),false);CHECK(!S9xRemasterLoadProfile(path,q,d));
  writeLayer(p.romSha256,true);CHECK(!S9xRemasterLoadProfile(path,q,d));
- writeLayer(p.romSha256,false);CHECK(S9xRemasterLoadProfile(path,q,d) && q.calculatedOverworldHeights);
+ writeLayer(p.romSha256,false);
+ {std::ofstream out(rampFile);out<<"ALTPNW1 wrong-rom\n";}
+ CHECK(!S9xRemasterLoadProfile(path,q,d));
+ {std::ofstream out(rampFile);out<<"ALTPNW1 "<<p.romSha256<<"\n192 193 v1:4bpp:0000000000003039 0 64 64 32 none\n";}
+ CHECK(S9xRemasterLoadProfile(path,q,d) && q.calculatedOverworldHeights);
+ CHECK(q.northWallRamps.size()==1 && q.northWallRamps.at(light).baseThirds==64);
+ const auto northWallRamps=q.northWallRamps;
+ std::remove(rampFile.c_str());
  std::remove(path.c_str());std::remove(sidecar.c_str());
  p.calculatedOverworldHeights=q.calculatedOverworldHeights;lookup.compile(p);
  CHECK(lookup.resolve(light).status==3 && lookup.get(light)==-17);
@@ -140,6 +148,34 @@ int main(int argc, char **argv) {
    cached.update(f,true);forced.update(f,true,true);
    CHECK(cached.height==forced.height && cached.surface==forced.surface && cached.occlusion==forced.occlusion);
    cached.update(f,true);CHECK(cached.height==forced.height && cached.surface==forced.surface && cached.occlusion==forced.occlusion);
+  }
+ }
+ // Production EndFrame and captured lighting preserve fractional bases and
+ // ramp-only stretch, using the same artwork unscaled at other coordinates.
+ for (unsigned variant=0;variant<5;++variant) {
+  auto profile=p;profile.authoredOverworldOffsets=true;profile.northWallRamps=northWallRamps;
+  profile.overworldOffsets.erase(light);
+  auto &m=profile.assets.at(tile);
+  for(unsigned i=0;i<64;++i)m.height[i]=int16_t((i/8)*2+(i%8==1?3:0));
+  if(variant==3)profile.overworldOffsets[light]=24;
+  S9xRemasterSetProfile(profile);S9xRemasterBeginFrame(64,8,8,8);
+  auto &state=S9xRemasterState();RemasterFrameTileInstance in;
+  in.tileId=tile;in.source=RemasterSourceType::Background;in.sourceIndex=1;in.hFlip=variant==4;
+  state.tileInstances.push_back(in);
+  for(unsigned i=0;i<64;++i){state.mainOwners[i]=0x02010000;state.mainInstanceIds[i]=1;state.mainTilePixels[i]=in.hFlip?i^7:i;}
+  RemasterAreaContext area;area.id=variant==2?321:320;
+  RemasterDungeonFloorContext context;context.verifiedAlttpRom=true;context.indoors=false;
+  std::array<int,4> sx{},sy{};sx[1]=1536+(variant==1?8:0);sy[1]=1544;
+  uint16_t screen[64]{};RemasterFrame f;
+  S9xRemasterEndFrame(screen,8,8,8,&f,&context,nullptr,&area,0,nullptr,&sx,&sy);
+  CHECK(f.tileInstances[0].terrainOffset.hasHeight==(variant==0));
+  if(variant==0){
+   CHECK(f.tileInstances[0].heightOffset==21);
+   cached.update(f,true,true);
+   for(unsigned i=0;i<64;++i)CHECK(std::abs(cached.height[i*2]*255.f-(64/3.f+(i/8)*8/3.f+(i%8==1?3:0)))<1e-4f);
+   std::vector<uint8_t> bytes;CHECK(S9xSerializeRemasterFrame(f,bytes));
+   RemasterFrame replay;CHECK(S9xDeserializeRemasterFrame(bytes,replay));
+   forced.update(replay,true,true);CHECK(cached.height==forced.height && cached.surface==forced.surface);
   }
  }
  if(argc==4) {

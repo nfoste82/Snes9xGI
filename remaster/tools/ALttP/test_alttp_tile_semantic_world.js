@@ -89,7 +89,9 @@ async function main(){
     vm.runInContext("worldBoxMode.value='keep'",context);
     await drag([0,0],[511,511],{});assert.deepEqual(cells(),[]);
     // Reload a browser-local workspace and exercise real async map loading.
-    const stored={tab:'world',world:'dark',worlds:{
+    const heightView={heightViewControls:false,worldHeight:false,worldWeights:false,worldCalculatedHeights:true,
+        worldHeightArrows:true,heightOpacity:0,heightAlgorithm:'ground-anchored'};
+    const stored={tab:'world',world:'dark',heightView,worlds:{
         light:{view:{x:-800,y:-1600,scale:1},reference:{x:101,y:201},referenceHeight:'8',previousArea:{x0:100,y0:200,width:3,height:2}},
         dark:{view:{x:-3200,y:-6400,scale:4},reference:{x:102,y:202},referenceHeight:'-4',previousArea:{x0:100,y0:200,width:8,height:8}}
     }};
@@ -111,6 +113,9 @@ async function main(){
     assert.equal(vm.runInContext('worldX',reloaded),-3200);
     assert.equal(vm.runInContext('worldY',reloaded),-6400);
     assert.deepEqual(JSON.parse(storage).worlds.dark.reference,{...stored.worlds.dark.reference,world:'dark'});
+    assert.deepEqual(JSON.parse(storage).heightView,heightView);
+    reloaded.window.tileSemanticWorkspace.updateHeightView({heightOpacity:.55});
+    assert.deepEqual(JSON.parse(storage).heightView,{...heightView,heightOpacity:.55});
     element('worldChoice').value='light';await element('worldChoice').onchange();
     assert.equal(vm.runInContext('worldScale',reloaded),1);
     assert.equal(vm.runInContext('worldX',reloaded),-800);
@@ -126,6 +131,8 @@ async function main(){
     assert.equal(vm.runInContext('readWorldWorkspace().worlds.light.view',reloaded),undefined);
     assert.equal(vm.runInContext('readWorldWorkspace().worlds.light.reference',reloaded),undefined);
     assert.equal(vm.runInContext('readWorldWorkspace().worlds.light.previousArea',reloaded),undefined);
+    reloaded.window.localStorage.getItem=()=>JSON.stringify({heightView:{worldHeight:'false',heightOpacity:2,heightAlgorithm:'unknown',worldWeights:true,worldCalculatedHeights:true}});
+    assert.deepEqual(JSON.parse(vm.runInContext('JSON.stringify(readWorldWorkspace().heightView)',reloaded)),{worldWeights:false,worldCalculatedHeights:true});
     reloaded.window.localStorage={getItem(){throw Error('blocked');},setItem(){throw Error('blocked');}};
     vm.runInContext('readWorldWorkspace();saveWorldWorkspace();',reloaded);
     console.log('World selection: Option no-pan, Cmd+Option brush, interpolation, deduplication, save safety and existing modifiers passed.');

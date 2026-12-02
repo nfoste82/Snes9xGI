@@ -4,7 +4,14 @@ const worldWorkspaceKey='alttp-tile-semantic-workspace-v1';
 function readWorldWorkspace() {
     let raw;
     try{raw=JSON.parse(window.localStorage?.getItem(worldWorkspaceKey)||'null');}catch{}
-    const state={tab:raw?.tab==='world'?'world':'grid',world:raw?.world==='dark'?'dark':'light',worlds:{}};
+    const state={tab:raw?.tab==='world'?'world':'grid',world:raw?.world==='dark'?'dark':'light',worlds:{},heightView:{}};
+    const heightView=raw?.heightView;
+    for(const key of ['heightViewControls','worldHeight','worldWeights','worldCalculatedHeights','worldHeightArrows'])
+        if(typeof heightView?.[key]==='boolean')state.heightView[key]=heightView[key];
+    if(state.heightView.worldCalculatedHeights&&state.heightView.worldWeights)state.heightView.worldWeights=false;
+    if(Number.isFinite(heightView?.heightOpacity)&&heightView.heightOpacity>=0&&heightView.heightOpacity<=1)
+        state.heightView.heightOpacity=heightView.heightOpacity;
+    if(['directional','ground-anchored','ground-anchored-walk'].includes(heightView?.heightAlgorithm))state.heightView.heightAlgorithm=heightView.heightAlgorithm;
     for(const name of ['light','dark']) {
         const saved=raw?.worlds?.[name],at={};
         if(saved?.view&&[saved.view.x,saved.view.y,saved.view.scale].every(Number.isFinite)&&saved.view.scale>=.03&&saved.view.scale<=16)
@@ -21,13 +28,15 @@ function readWorldWorkspace() {
 }
 const worldWorkspace=readWorldWorkspace();
 function saveWorldWorkspace(){try{window.localStorage?.setItem(worldWorkspaceKey,JSON.stringify(worldWorkspace));}catch{}}
+function updateWorkspaceState(state,patch){
+    if(Object.entries(patch).every(([key,value])=>JSON.stringify(state[key])===JSON.stringify(value)))return;
+    Object.assign(state,patch);saveWorldWorkspace();
+}
 window.tileSemanticWorkspace={
     getWorld:name=>worldWorkspace.worlds[name],
-    updateWorld:(name,patch)=>{
-        const state=worldWorkspace.worlds[name];
-        if(Object.entries(patch).every(([key,value])=>JSON.stringify(state[key])===JSON.stringify(value)))return;
-        Object.assign(state,patch);saveWorldWorkspace();
-    }
+    updateWorld:(name,patch)=>updateWorkspaceState(worldWorkspace.worlds[name],patch),
+    getHeightView:()=>worldWorkspace.heightView,
+    updateHeightView:patch=>updateWorkspaceState(worldWorkspace.heightView,patch)
 };
 const worldPane = document.createElement('section');
 worldPane.style.cssText='display:none;height:100%;min-height:0;flex-direction:column';
@@ -62,6 +71,7 @@ function worldTarget(key){let t=byId.get(key);if(!t)return null;return t.aliases
 function flippedFacing(normal,flips){return normal.split('_').map(n=>flips&1?(n==='east'?'west':n==='west'?'east':n):n).map(n=>flips&2?(n==='north'?'south':n==='south'?'north':n):n).join('_')}
 function drawWorld() {
     if (!worldActive || !worldGrid || !worldImage) return;
+    window.updateReviewSelection?.();
     window.tileSemanticWorkspace.updateWorld(worldName,{view:{x:worldX,y:worldY,scale:worldScale}});
     const r = vp.getBoundingClientRect();
     wc.width = Math.max(1, Math.round(r.width)); wc.height = Math.max(1, Math.round(r.height));
@@ -129,12 +139,13 @@ function restoreWorldView(){
     else fitWorld();
     worldWorkspace.world=worldName;saveWorldWorkspace();
 }
-async function loadWorld(){let token=++worldLoading;wi.textContent='Loading world…';try{if(!worldManifest){let r=await fetch('/api/world');worldManifest=await r.json();if(!r.ok)throw Error(worldManifest.error)}let name=document.getElementById('worldChoice').value;let [buffer,image]=await Promise.all([fetch('/world/'+name+'.bin').then(r=>{if(!r.ok)throw Error('Placement grid unavailable');return r.arrayBuffer()}),new Promise((resolve,reject)=>{let im=new Image();im.onload=()=>resolve(im);im.onerror=()=>reject(Error('World image unavailable'));im.src='/world/'+name+'.png'})]);if(token!==worldLoading)return;worldName=name;worldGrid=new DataView(buffer);worldImage=image;worldCell=null;wi.textContent='Click any 8×8 cell to inspect its placement and edit shared metadata.';document.getElementById('worldLimit').textContent=worldManifest.limitations;restoreWorldView()}catch(e){wi.textContent='World map unavailable: '+e.message}}
-switcher.onclick=()=>{worldActive=!worldActive;worldWorkspace.tab=worldActive?'world':'grid';saveWorldWorkspace();grid.style.display=worldActive?'none':'';worldPane.style.display=worldActive?'flex':'none';document.getElementById('worldHeightSidebar').style.display=worldActive?'block':'none';switcher.textContent=worldActive?'Tile grid':'World map';if(worldActive){if(worldGrid)drawWorld();else loadWorld()}};
+async function loadWorld(){let token=++worldLoading;wi.textContent='Loading world…';try{if(!worldManifest){let r=await fetch('/api/world');worldManifest=await r.json();if(!r.ok)throw Error(worldManifest.error)}let name=document.getElementById('worldChoice').value;let [buffer,image]=await Promise.all([fetch('/world/'+name+'.bin').then(r=>{if(!r.ok)throw Error('Placement grid unavailable');return r.arrayBuffer()}),new Promise((resolve,reject)=>{let im=new Image();im.onload=()=>resolve(im);im.onerror=()=>reject(Error('World image unavailable'));im.src='/world/'+name+'.png'})]);if(token!==worldLoading)return;worldName=name;worldGrid=new DataView(buffer);worldImage=image;worldCell=null;worldSelection.clear();worldLocationMode=false;wi.textContent='Click any 8×8 cell to inspect its placement and edit shared metadata.';document.getElementById('worldLimit').textContent=worldManifest.limitations;restoreWorldView()}catch(e){wi.textContent='World map unavailable: '+e.message}}
+switcher.onclick=()=>{worldActive=!worldActive;worldWorkspace.tab=worldActive?'world':'grid';saveWorldWorkspace();grid.style.display=worldActive?'none':'';worldPane.style.display=worldActive?'flex':'none';document.getElementById('worldHeightSidebar').style.display=worldActive?'block':'none';switcher.textContent=worldActive?'Tile grid':'World map';window.updateReviewSelection?.();if(worldActive){if(worldGrid)drawWorld();else loadWorld()}};
 document.getElementById('worldChoice').onchange=async()=>{
+    window.updateReviewSelection?.();
     try { await window.experimentalHeightUI?.selectionChanging(); }
-    catch (error) { document.getElementById('worldChoice').value=worldName;wi.textContent=error.message;return; }
-    worldSelection.clear();worldLocationMode=false;await loadWorld();
+    catch (error) { document.getElementById('worldChoice').value=worldName;window.updateReviewSelection?.();wi.textContent=error.message;return; }
+    worldSelection.clear();worldCell=null;worldLocationMode=false;window.updateReviewSelection?.();await loadWorld();
 };document.getElementById('worldFit').onclick=fitWorld;document.getElementById('worldFacing').onchange=drawWorld;
 vp.addEventListener('wheel',e=>{e.preventDefault();let r=vp.getBoundingClientRect(),x=e.clientX-r.left,y=e.clientY-r.top,next=Math.max(.03,Math.min(16,worldScale*Math.exp(-e.deltaY*.002)));worldX=x-(x-worldX)*next/worldScale;worldY=y-(y-worldY)*next/worldScale;worldScale=next;drawWorld()},{passive:false});
 let worldDrag=null, worldSelectionQueue=Promise.resolve();

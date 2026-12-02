@@ -3616,6 +3616,7 @@ inline uint8_t S9xRemasterEndFrame (const uint16_t *screen = nullptr, size_t scr
 					in.savedPlacementOffsetStatus=saved.status;
 					const auto terrain=state.activeProfile.overworldTerrain.find(at->second);
 					if(terrain!=state.activeProfile.overworldTerrain.end())in.terrainOffset=terrain->second;
+					S9xRemasterApplyNorthWallRamp(state.activeProfile,at->second,in);
 				}
 			}
 		}

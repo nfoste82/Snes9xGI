@@ -394,6 +394,15 @@ struct RemasterCalculatedOverworldHeights
 	std::array<int16_t, 2 * Cells> values;
 };
 
+struct RemasterNorthWallRamp
+{
+	RemasterTileContentId tile;
+	int baseThirds = 0;
+	int16_t originalPin = RemasterCalculatedOverworldHeights::Missing;
+	uint8_t flips = 0;
+	bool stretch = false; // false: crest ground only
+};
+
 struct RemasterProfile
 {
 	uint32_t schemaVersion = 0;
@@ -424,6 +433,7 @@ struct RemasterProfile
 	bool authoredOverworldOffsets = false;
 	std::map<RemasterContextLocation, int16_t> overworldOffsets;
 	std::shared_ptr<const RemasterCalculatedOverworldHeights> calculatedOverworldHeights;
+	std::map<RemasterContextLocation, RemasterNorthWallRamp> northWallRamps;
 	std::map<RemasterContextLocation, RemasterTerrainOffset> overworldTerrain;
 	int offscreenRepresentativeEmitters = 1; // Independent default; legacy -1 also resolves to 1.
 };
@@ -1949,6 +1959,51 @@ inline bool S9xRemasterLoadProfile (const std::string &path, RemasterProfile &pr
 		else if (errno != ENOENT)
 		{
 			diagnostics.push_back({0, "Unable to read calculated height sidecar: " + sidecar});
+			return false;
+		}
+	}
+	if (parsed.authoredOverworldOffsets)
+	{
+		const auto sidecar = path + ".north-wall-ramps";
+		errno = 0;
+		std::ifstream ramps(sidecar);
+		if (ramps)
+		{
+			std::string line;
+			bool valid = bool(std::getline(ramps, line)) && line == "ALTPNW1 " + parsed.romSha256;
+			std::set<RemasterContextLocation> seen;
+			while (valid && std::getline(ramps, line))
+			{
+				int x, y, flips, base, rise, label;
+				std::string tile, pin, extra;
+				std::istringstream row(line);
+				RemasterNorthWallRamp ramp;
+				int authored = RemasterCalculatedOverworldHeights::Missing;
+				valid = bool(row >> x >> y >> tile >> flips >> base >> rise >> label >> pin) && !(row >> extra) &&
+					x >= 0 && x < 512 && y >= 0 && y < 512 && flips >= 0 && flips <= 3 &&
+					base >= -32767*3 && base <= 32767*3 && label >= -32767 && label <= 32767 &&
+					(rise == 64 || rise == 0 || rise == -16) &&
+					RemasterProfileParsing::ParseTileId(tile, ramp.tile) && ramp.tile.bitDepth == 4;
+				if (valid && pin != "none") {
+					std::istringstream number(pin);
+					valid = bool(number >> authored) && !(number >> extra) && authored >= -32767 && authored <= 32767;
+				}
+				if (!valid) break;
+				const RemasterContextLocation at{320, uint16_t(x), uint16_t(y), 1};
+				valid = seen.insert(at).second;
+				if (valid && rise != -16) {
+					ramp.baseThirds = base; ramp.flips = uint8_t(flips);
+					ramp.originalPin = int16_t(authored); ramp.stretch = rise == 64;
+					parsed.northWallRamps.emplace(at, ramp);
+				}
+			}
+			if (!valid || !ramps.eof() || ramps.bad()) {
+				diagnostics.push_back({0, "Invalid or ROM-mismatched north wall ramp sidecar: " + sidecar});
+				return false;
+			}
+		}
+		else if (errno != ENOENT) {
+			diagnostics.push_back({0, "Unable to read north wall ramp sidecar: " + sidecar});
 			return false;
 		}
 	}

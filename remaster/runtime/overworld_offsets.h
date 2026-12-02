@@ -1,6 +1,6 @@
 #ifndef S9X_REMASTER_OVERWORLD_OFFSETS_H
 #define S9X_REMASTER_OVERWORLD_OFFSETS_H
-#include "profile.h"
+#include "frame.h"
 #include <unordered_map>
 
 // Full 16-bit pixel world, independent BGs and worlds. No tile identity in key.
@@ -48,5 +48,46 @@ struct RemasterOverworldOffsetLookup {
 };
 inline RemasterOverworldOffsetLookup &S9xRemasterOverworldLookup() {
 	static RemasterOverworldOffsetLookup lookup; return lookup;
+}
+
+// The authored north plane rises 2 units per pixel row. Add only one third
+// of that plane, not one third of arbitrary local detail. Reuse the existing
+// float terrain channel so fractional bases survive lighting and frame replay.
+inline bool S9xRemasterApplyNorthWallRamp(const RemasterProfile &p, const RemasterContextLocation &at,
+	RemasterFrameTileInstance &in)
+{
+	if (p.northWallRamps.empty() || at.area != 320 || at.background != 1 ||
+		in.source != RemasterSourceType::Background || in.sourceIndex != 1) return false;
+	const auto e = p.northWallRamps.find(at);
+	if (e == p.northWallRamps.end()) return false;
+	const auto &r = e->second;
+	if (!(r.tile == in.tileId) || r.flips != unsigned(in.hFlip + 2*in.vFlip)) return false;
+	const auto pin = p.overworldOffsets.find(at);
+	if ((pin == p.overworldOffsets.end() ? RemasterCalculatedOverworldHeights::Missing : pin->second) != r.originalPin)
+		return false; // a newer authored edit is not part of this publication
+	const int base = r.baseThirds / 3;
+	if (r.stretch) {
+		static const auto additions = [] {
+			std::array<std::array<float,64>,5> out{};
+			for (int remainder=-2; remainder<=2; ++remainder)
+				for (unsigned i=0; i<64; ++i) out[remainder+2][i] = (remainder+2*int(i/8))/3.f;
+			return out;
+		}();
+		const auto &extra = additions[r.baseThirds % 3 + 2];
+		auto &terrain = in.terrainOffset;
+		if (terrain.hasHeight) {
+			auto heights = terrain.height;
+			for (unsigned i=0; i<64; ++i) {
+				heights[i] += extra[i];
+				if (std::abs(heights[i]) > 32767) return false;
+			}
+			terrain.height = heights;
+		} else terrain.height = extra;
+		terrain.hasHeight = true;
+	}
+	in.heightOffset += base - in.savedPlacementOffset;
+	in.savedPlacementOffset = base;
+	in.savedPlacementOffsetStatus = 3;
+	return true;
 }
 #endif

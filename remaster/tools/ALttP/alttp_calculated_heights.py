@@ -39,10 +39,23 @@ class CalculatedHeightStore:
             raise ValueError(f'Invalid or ROM-mismatched calculated height sidecar: {path}')
         return header, raw[len(header):]
 
-    @staticmethod
-    def _response(path, data):
+    def _response(self, path, data):
+        ramps = []
+        if path:
+            ramp_path = path.with_name(path.name.removesuffix('.calculated-heights.bin') + '.north-wall-ramps')
+            try:
+                lines = ramp_path.read_text().splitlines()
+            except FileNotFoundError:
+                lines = None
+            if lines is not None and (not lines or lines[0] != 'ALTPNW1 ' + self.annotations.rom_sha256):
+                raise ValueError(f'Invalid or ROM-mismatched north wall ramp sidecar: {ramp_path}')
+            for line in (lines or [])[1:]:
+                x, y, tile, flip, base, rise, label, pin = line.split()
+                ramps.append([int(x), int(y), tile, int(flip), int(base), int(rise), int(label),
+                              None if pin == 'none' else int(pin)])
         return dict(path=str(path) if path else None, revision=hashlib.sha256(data or b'').hexdigest(),
-                    cells=base64.b64encode(data).decode('ascii') if data is not None else None)
+                    cells=base64.b64encode(data).decode('ascii') if data is not None else None,
+                    northWallRamps=ramps)
 
     def config(self):
         self.annotations.refresh()

@@ -14,6 +14,43 @@ Profiles are in `remaster/profiles/ALttP/`. Authored tile semantics are in
 `remaster/tools/ALttP/alttp-tile-semantics-v1.json`; generated atlas and inspection
 artifacts remain under `build/remaster-geometry/`.
 
+## Flag tiles for review
+
+Open a profile, select one or more tiles, then click **Flag for review** in the
+left panel. In **Tile grid**, Cmd/Ctrl-click to add or remove tiles from the
+selection. In **World map**, use the existing placement selection controls; the
+flag covers the exact selected cells, not every copy of their artwork. Describe
+the issue and click **Save flag**. Repeat with any selection, even one that overlaps
+a previous group.
+
+Flags are stored beside the selected profile in `<profile>.review-flags.json`
+(for example, `alttp-profile.toml.review-flags.json`). Point a reviewer or LLM to
+that file and ask it to read `groups`. Each entry has its own `id`, `created_at`,
+`message`, and `content_ids`. World Map entries also record `world` and `locations`
+(zero-based 8×8 tile coordinates, with the placed content ID or `null` for
+unresolved artwork). This file is independent of the semantics export and has no
+effect on authored metadata, height calculations, or Snes9x rendering.
+
+To discard every group for the selected profile, click **Clear all review flags**
+in the left panel and confirm. Cancel leaves the file unchanged. This removes only
+review notes, not tile metadata or other profiles' flags.
+
+### For LLM reviewers
+
+After successfully addressing and verifying an issue, remove its group by `id`
+from the matching profile's queue. Leave unverified, partially addressed, and
+blocked groups in place; reviewing or diagnosing a group alone does not resolve it.
+Use exact group IDs, not tile IDs, since multiple issues can share tiles:
+
+```sh
+python3 -B remaster/tools/ALttP/alttp_tile_review_flags.py \
+  --profile path/to/profile.toml --remove GROUP_ID [ANOTHER_GROUP_ID ...]
+```
+
+The command takes the same lock as the editor and preserves groups added while
+you were working. Report which IDs were cleared and which remain unresolved. Do
+not use the editor's bulk-clear button for routine review cleanup.
+
 ## Experimental world height tuning
 
 Semantic profile saves cache the parsed disk snapshot and parse/validate the
@@ -48,9 +85,11 @@ line remains visible; hover for the full message or expand help to read it.
 Opening/closing help changes the visible map bounds, so recalculate after choosing
 the layout you want. The open panel scrolls internally at a fixed height.
 
-The editor automatically remembers the active **Tile grid / World map** tab and
-world in browser-local storage. Each world separately remembers its map position,
-zoom, reference tile, reference height and last successfully calculated area.
+The editor automatically remembers the active **Tile grid / World map** tab,
+world, and **Height controls** (open/closed, overlays, opacity and algorithm) in
+browser-local storage. Height controls are shared across both worlds. Each world
+separately remembers its map position, zoom, reference tile, reference height and
+last successfully calculated area.
 Refreshing the page or restarting the server restores that workspace; **recalc
 heights (prev area)** is available for a saved area without first calculating the
 current viewport. Calculated height arrays, tile selections and unsaved edits are
@@ -98,8 +137,9 @@ the server sends HTML/JavaScript with `Cache-Control: no-store`.
 With a profile selected, a successful integer calculation also saves a separate
 `<profile>.calculated-heights.bin` next to the TOML. It replaces calculated values
 only inside that rectangle and world; it does not edit authored offsets or use
-previous calculations as traversal seeds. Reopening the editor restores the
-combined map automatically. Traversal arrows still require a fresh calculation.
+previous calculations as traversal seeds. Reopening the editor loads the
+combined map automatically but respects your **Heightmap (raw)** setting.
+Traversal arrows still require a fresh calculation.
 After upgrading to the 2× overworld scale, recalculate each area you want to
 update. Existing saved results are not rescaled or cleared automatically. Use the
 approved authored offsets with the new calculation, and enter the reference
@@ -212,8 +252,9 @@ the next explicit save writes v2. Reads never rewrite those files. The canonical
 sidecar has been converted to v2. Authored placement height offsets are not scaled.
 
 Floor metadata includes a **Water** checkbox, defaulting to false. It remains
-`role = floor`, shares the normal alias-family save behavior, and does not change
-height traversal or lighting. The flag persists as `water` in semantic JSON and
+`role = floor` and shares the normal alias-family save behavior. It affects
+lower-side wall crossings in the overworld height tools, not lighting by
+itself. The flag persists as `water` in semantic JSON and
 `tile_semantic_water` in profile assets; native profile load/save preserves it.
 Changing away from Floor removes the flag. No existing tiles are automatically
 classified as water.
@@ -374,44 +415,235 @@ Removing a scalar does not remove independent terrain offsets. Reload after edit
 in Snes9x; stale profile revisions reject writes and calculation results.
 
 Use **Height algorithm** above **Recalculate heights** to select **Directional
-walk** (the default, with existing save behavior) or **Ground-anchored
-(preview)**. To compare, keep the same reference and choose **Recalc previous
-area** after switching. The preview never overwrites the saved calculated layer.
-It fits the verified dirt-wall artwork variants from lower ground contacts,
+walk** (the default, with existing save behavior), **Ground-anchored (preview)**,
+or **Ground-anchored walk (preview)**. To compare, keep the same reference and
+choose **Recalc previous area** after switching. Neither preview overwrites the
+saved calculated layer.
+
+**Ground-anchored walk** uses the same wall fits as **Ground-anchored** and then
+reruns directional traversal across the calculation area from the original
+reference and verified wall-to-terrain contacts. This can carry a fitted crest's
+height into the surrounding terrain without using the old wall weights at that
+join. Authored heights still win, unverified walls use the directional rules,
+and disagreeing contact proposals are not used as seeds. The extra walk does
+not refit faces or invent contacts for incomplete ones.
+
+**Ground-anchored** fits verified dirt-wall artwork variants from lower ground contacts,
 using the placement-flipped facing and an 8-unit slope per uphill cardinal
 step. Within a verified face, diagonal steps combine the two cardinal deltas;
 neither kind of step transfers height to a cardinal-facing wall. Verified
 southeast end pieces participate in the same fit. The ground datum is checked
 with those faces blocked in a separate walk.
-Complete five-row south-facing dirt walls also fit from their lower ground
+Complete south-facing dirt walls also fit from their lower ground
 contact: the foot starts at ground height, successive rows add 8, and each
 row stays level across the face regardless of saved directional tile weights.
+Taller walls can repeat the three body rows with the verified splice artwork.
+Alternate south-wall feet use the same rise when their lower rows match the
+placed artwork in order and the foot touches dry ground.
+When the crest is offscreen, a matching run with a visible dry foot contact
+and at least one body row can still fit, without proposing an inland height.
+Incomplete sequences inside the view retain the directional result unless the verified
+southeast foot interrupts the cap or splice between two complete straight
+runs at matching depths. In that case only the straight foot and body join
+their neighbors; the diagonal face is evaluated separately.
+Where a fitted crest meets verified inland plateau artwork, the preview also
+uses that crest height for the connected dry floor. It does not apply the
+proposal to the foot's own floor component or override conflicting authored
+heights or competing plateau proposals. A continuous row of saved floor
+heights can bound a local shelf without pulling in different heights on the
+far side. South-facing and southeast-facing dry feet prefer agreeing floor
+references to directional arrivals through another wall.
+Verified straight and diagonal rim artwork can also share the base of a
+fitted dry crest. This adjusts only the rim placements, not the inland
+floor, and leaves saved heights and conflicting fit proposals alone.
 The verified five-row north-bank sequence fits from the water or a consistent
 authored reference column. From the water edge to the immediate land contact,
-its relative bases are `0, 0, 24, 48, 64`. This does not transfer the corrected
+its relative bases are `0, 16, 32, 48, 64`. This does not transfer the corrected
 height to a neighboring diagonal wall or beyond the matched land contact.
 Verified east-bank runs fit from water, a verified dry land contact at the
-crest, or consistent authored heights. The foot equals the water base, and
+crest, or consistent authored heights. The exposed foot shares the water base, and
 each wall tile westward adds 16 through the crest. The matcher accepts any
 number of supported body tiles between the crest and foot, but does not step
-through obstacles or diagonal end pieces. Disagreeing authored heights retain
-the directional fallback for that face.
+through obstacles or diagonal end pieces. If old offsets disagree along a
+continuous bank, independently supported cross-sections can still fit from
+water. A row with a conflicting authored height retains its fallback.
+At the three-tile east bank's exact, correctly flipped crest rim, a saved rim
+height takes precedence over the grade behind it. Nearby land pins can supply
+evidence when the rim itself is unpinned. Neither changes the slope.
+Where open river artwork replaces the narrow edge strip, an exact alternating
+shelf-backed east bank can fit from directly authored water contacts. The
+matching turn can keep visible east-facing toes at the water base without
+transferring that base to the diagonal face.
+Ledged river bends can fit from their water contacts when the matching
+ledge, staggered diagonal feet, and side-splice artwork identify the wall.
+The ledge and side shelf identify the assembly but do not supply heights;
+the straight and diagonal faces each take their datum from water.
+The overworld wall-plane rule starts a dry foot at its verified ground height.
+The flagged Light World island is the reference for lower-side water entry.
+In both worlds the waterline stays at the water base, and the first exposed
+wall starts at +0 for south, east and west; +8 for southeast and southwest;
+and +16 for north, northeast and northwest. These are entry rises only. Uphill steps
+on cardinal faces rise 8 for south and 16 for north,
+east, and west. On a diagonal face, each uphill axis contributes 8 for southeast
+and southwest or 16 for northeast and northwest: a diagonal uphill step adds
+both contributions, while a contour step adds zero. Both previews use the
+same slope calculation. Artwork and flips still
+identify feet, clipped faces, and shelf contacts: direction alone does not
+tell which tile meets the ground or whether the plateau is a separate tier.
+
+Saved offsets incompatible with the generic slope remain intact and are
+reported as disagreements, rather than selecting an older slope. The
+Directional walk applies the same facing-based entry rise on the lower-side water
+crossing; its existing weighted traversal still applies on other edges.
+
+On the staggered south-facing diagonal, the waterline step and three more
+cardinal steps put the cap 32 above water. The inner shelf is another step inland; the outer rim at
+the clipped end can follow its own grade without blocking the wall fit.
 The short west-facing shoreline uses mirrored foot and body artwork with a
-dedicated crest. Its foot matches the water, then rises 16 per tile to the
-crest. It fits from either the water or the verified land contact.
-The shorter north shoreline has two wall rows. The foot matches the water,
-the cap is 16 above it, and the plateau is 32 above it. The matching northwest
+dedicated crest. Its foot shares the water base, then rises 16 per tile to the
+crest. It fits from either the water or the verified land contact; saved
+heights that disagree with the profile remain conflicts.
+When a submerged toe is replaced by water artwork, matching alternating
+body, crest and inland-shelf rows identify the same 16-unit profile. The
+water contact anchors it; the adjacent shelf and floor meet the crest.
+The shorter north shoreline has two wall rows. The foot is 16 above water,
+the cap and its grass trim are 32 above it. The matching northwest
 and northeast returns use the same tiers and fit through their own water and
-plateau contacts, not through the adjoining straight wall. The taller north
-bank keeps its original profile.
+plateau contacts, not through the adjoining straight wall. The matched shelf
+pieces on these short straight and diagonal runs share the crest's placement
+base and retain their own pixel relief. Shelf artwork alone cannot establish
+the wall datum.
+The taller four-row diagonal variant instead meets the plateau at the cap
+base, 64 above water.
 Verified south shorelines use a different foot from the dry south wall, with
 bases `0, 8, 16, 24, 32` relative to water. Matching southwest and southeast
-faces fit separately from the same water or upper plateau, with a cap 24 units
-above water. Older authored straight-bank tiers and southwest caps remain
-supported when they match all saved constraints. The fit checks the placed artwork and flips;
+faces fit separately from the same water or upper plateau, with a cap 32 units
+above water. The fit checks the placed artwork and flips;
 where a diagonal meets the straight wall it checks the neighboring artwork
 without using the neighboring wall as a height source. Conflicting authored
 profiles retain the directional fallback.
+Tall southwest banks can repeat the diagonal tiers beyond the usual grass
+rim. Alternating water-edge rows and a matching staggered cap identify this
+shape; the normal southwest pitch applies from the verified water contact,
+without using the adjoining cardinal wall as a height reference.
+On the verified south-bank turn, ordinary plateau or the matching lip artwork
+can complete the wall pattern. The lip is not a height reference: the diagonal
+foot at the upper turn uses the water immediately below it.
+At a staggered ledge, the matching outer trim and grass edge can share the
+verified crest's base. The walk can start from that grass contact rather than
+carrying a wall step across it. An unverified outer shelf keeps its own tier.
+On a full diagonal with the same grass-backed trim, the inner lip, outer
+trim and adjacent grass share the crest base. At a verified side splice,
+plain grass can replace the grass-edge tile. Authored shelf tiers take precedence.
+When a straight ledged bank clips a diagonal return, the surviving alternating
+rows still fit from the diagonal water contact. Straight trim and its matching
+grass edge share the straight crest's base when their pins agree.
+If the viewport cuts off the crest or its land contact, a matching water/foot
+pair and the visible body rows can still fit. A foot-only crop needs an
+adjacent matching pair; cropped runs do not propose a plateau height.
+On large calculation areas, a connected river or plateau can contain several
+authored levels. A verified shoreline contact uses the nearest pins within four
+same-surface steps when the component has mixed heights. Conflicting local pins
+still cause fallback. An independently supported water contact can fit the wall
+without assigning its height to a mixed inland region with no nearby reference.
+The verified floor tile directly against a fitted crest can still join it when
+the inland region is mixed. This local fit stops at the contact and preserves
+authored heights and disagreeing proposals.
+Verified dry east/west runs and straight and diagonal north banks can also fit
+from their own support contacts. A dry foot uses the floor (or verified shelf)
+base, not an additional entry step. A multi-level floor is not flattened to
+fit the wall: when a whole face disagrees, complete sections with explicit,
+consistent foot heights can still fit. Other sections retain their fallback.
+
+The published Light World `.north-wall-ramps` layer is separate from traversal
+and authored offsets. On recognized two-row walls, the numeric overlay marks
+the crest at foot +32 without replacing the underlying bases. Published
+three-row walls show foot / midpoint / crest (`0 / 32 / 64` relative to the
+foot); placement details show the actual row bases and spans. The runtime uses
+exact thirds for the bases and adds one third of the original north ramp at
+the marked coordinates, leaving shared tile relief and normals untouched.
+The layer is bound to the ROM, placed tile hash, flip, and original authored
+scalar. Later edits at a placement take precedence. The traversal and its saved
+results remain independent; recalculation does not republish this layer.
+Regenerate from a fresh full-world editor snapshot with
+`alttp_publish_north_wall_ramps.py SNAPSHOT --output CANDIDATE`, and review
+conflict counts before replacing the published sidecar.
+A clipped north turn can use a verified floor edge beyond its shelf, without
+borrowing the adjoining wall height. An exact platform edge along a side run
+can use the floor at either end when the evidence agrees, without changing the
+platform. Opposing side crests at the same height can join the verified plateau
+row between them without leveling the wider terrain.
+The three-row straight north bank with an immediate plateau can use visible
+grass beside foliage-covered columns. The crest and plateau meet at the same
+base; the foliage and the adjoining diagonal wall do not supply a datum.
+A three-row end facing a raised strip uses the strip's own floor contact and
+the normal 16-unit steps; its cap is already level with the plateau. These
+ends are excluded from stretched-ramp publication. Their clipped diagonal
+returns use the outer ground beyond the shelf, not the straight wall's base.
+Verified south doorway jambs and their flanking wall feet use the dry entrance
+floor. An inset opening with a verified threshold, lintel, and upper bank
+also fits the jamb and lintel at 8 units per row. A matching mirrored opening
+can join a taller repeating wall even when the uppermost body row has no
+separate cap tile. The lower floor anchors the fit; the upper boundary is
+only a shape check, and the opening itself stays untouched.
+A south bank interrupted by a terrace uses the terrace floor at
+its foot, including at the mirrored turns where floor trim replaces the
+lower wall tier.
+An arbitrary obstacle is not a datum. The outdoor shelf is only accepted in
+a matching bank assembly, with either an explicit shelf height or the exact
+outer floor edge as support. If those references disagree, the preview does
+not replace the saved height.
+For stacked dry side banks and straight north banks with a verified short
+crest contact, a solved crest can anchor a second bank's foot through the
+intervening dry terrace. This is a single retry for faces
+without a datum; it does not cross walls or obstacles, replace an independent
+ground height, or propagate beyond the second bank. A verified full-height
+diagonal return can also supply the datum for a continuous map-edge terrace
+when its floor evidence agrees. A second shelf-backed diagonal can then fit
+from that floor, including visible wall tiers whose cap or landing falls
+outside the view. Matching shelf trim shares the toe's base; it does not
+establish the terrace height.
+Full-height dry north diagonals with five wall tiles rise in four 16-unit
+steps from foot to plateau. Their shelf artwork can alternate independently
+of the wall's facing. A matching full-height return can also use verified
+untrimmed floor beside the shelf or directly at the foot. At the north
+splice, the next diagonal cap verifies the interrupted artwork, but the
+visible diagonal prefix still takes its height from its own ground contact.
+Where two full-height diagonal returns enclose a shelf-backed straight recess,
+their clipped diagonal tiers still follow the 16-unit plane. The surviving
+straight end caps fit one nominal step below the landing, from their own floor
+edge. The intact middle columns keep nominal tile bases in the preview but
+meet the same full-height landing; the published ramp owns the local stretch.
+At a verified clipped end, the published inner body and cap continue the
+adjacent stretched column. The outer cap uses its unstretched base one step
+below the landing, but its yellow label still shows the crest. Review these
+candidate rows before merging them into the published sidecar.
+The reverse taper can instead leave the foot and a north-facing middle splice,
+then just the foot. Publish those surviving rows at their original ramp tiers
+only where the matching diagonal return, continuous lower shelf and verified
+landing agree. The diagonal tiles are not part of the published ramp.
+Short two-row banks can also have a lone north-facing cap beside a complete
+column. Publish it only when the mirrored diagonal artwork occupies the
+missing foot and the two landing contacts agree with the complete column's
+32-unit rise. The cap keeps its nominal 16-unit span. Neither rule publishes
+a diagonal tile or replaces an authored offset on a clipped end.
+Short dry north returns with the matching foot, body, cap, and floor edge
+rise `0 → 16 → 32` relative to the lower floor. When a straight run replaces
+the diagonal foot, its visible floor edge supplies the datum for the surviving
+diagonal tiles. The offset straight cap fits separately from a neighboring
+straight run, not from the diagonal.
+At a stepped rim, a verified diagonal body can sit one row inland of its
+foot rather than one column inland. Both displacements rise 16; the straight
+bank verifies the turn's shape but does not supply its height.
+On dry south diagonals, the matching body, cap, and floor border can establish
+the crest join without a separately fitted plateau. The cap rises one step
+from the fitted body, and the floor border can seed the second walk if it
+agrees with authored heights and other contact proposals.
+The same join applies where the diagonal shoreline rim artwork is placed
+against a verified dry wall body; the artwork alone does not identify water.
+At verified turns, a clipped run can use an agreeing
+neighbor on the same face; fitted heights do not cross into the adjoining
+cardinal or diagonal wall. Authored offsets are not removed by the preview.
 Faces without a usable contact or with disagreeing constraints keep the
 directional result and its traversal arrows, with a fallback reason shown in
 placement details. Unrelated tiles also retain the directional result;
@@ -423,8 +655,11 @@ weight in both worlds. Climbing adds the destination wall's
 contribution on entry; descending subtracts the source wall's on exit. Saved
 weights, authored overrides (including the Castle and Kakariko exceptions),
 and the entered reference height are not multiplied. Doors and doorways
-participate as cardinal walls, including saved weights,
-placement flips, no perpendicular launches, and cardinal/diagonal boundary stops.
+participate as cardinal walls, including placement flips, no perpendicular
+launches, and cardinal/diagonal boundary stops. Overworld doorways that face
+south, east, or west after flips use the wall-plane rise (8, 16, or 16 per
+uphill tile) instead of their saved tile weights. North-facing doorways and
+doors retain their weighted behavior.
 They expose exactly one N/E/S/W facing in the editor (no diagonals or multiple
 selection). Changing/saving either role requires that facing. Older entries with
 no facing remain loaded and retained, including their masks/support/geometry;
