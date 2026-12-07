@@ -34,6 +34,25 @@ const SOUTH_DIRT_DRY_STARTS = [
 ].map(ids => ids.map(id => 'v1:4bpp:' + id));
 const SOUTH_DIRT_SPLICE = SOUTH_DIRT_ROWS.length;
 for (const id of ['1c3ad3ebef625776','a0441951deff0ee4']) SOUTH_DIRT_ROW.set('v1:4bpp:' + id, SOUTH_DIRT_SPLICE);
+const SOUTH_DIRT_RIM_TOP = new Map([
+    ['v1:4bpp:a17916435c3822e6','v1:4bpp:caa7ae7d5137d3a4'],
+    ['v1:4bpp:a3f3ecbe3d0a94eb','v1:4bpp:2a3d74df0cb8828a'],
+]);
+const NORTH_STONE_RIM = new Map([
+    ['v1:4bpp:30029981baa773cd', ['v1:4bpp:cf668c7525b21b47','v1:4bpp:9afc613e8bddc047']],
+    ['v1:4bpp:3b38d3398ac1427a', ['v1:4bpp:00330e5433d678b1']],
+    ['v1:4bpp:c9ec4b7c51b074a5', ['v1:4bpp:6b570fb532e20571']],
+]);
+const STONE_SIDE_RAIL = 'v1:4bpp:6b570fb532e20571';
+const STONE_STATUE_BASE = ['a1cb65ab4df909db', '68b32b1ce1574cff', '68b32b1ce1574cff', 'a1cb65ab4df909db']
+    .map(id => 'v1:4bpp:'+id);
+const STONE_STAIR_TREADS = ['v1:4bpp:0f6b3286621fb511', 'v1:4bpp:ba65ff095c61d062'];
+const STONE_STAIR_RAILS = new Set(['6605a3024e484287', 'd6e6f7d7ee75408e', 'eca2633ecc50f3dc',
+    '88cd234aa3f911b7', '667969c5c22fa87d'].map(id => 'v1:4bpp:'+id));
+const SOUTH_DIRT_TURN_ROWS = new Map([
+    ['v1:4bpp:b3725264f64fffd2',3], ['v1:4bpp:359af86d26cb0246',1],
+    ['v1:4bpp:e4825cdae86d59e0',2], ['v1:4bpp:bf9b2cc06dc809e8',0],
+]);
 const SOUTH_DIRT_PLATEAU = 'v1:4bpp:e2feef1e682d8ac0';
 // Waterline artwork is not the dry south-wall foot. Prefer the latest
 // shoreline reference; retain the older authored tiers where pins match them.
@@ -119,6 +138,48 @@ const DRY_NORTH_DIAGONAL = {
 const EAST_BANK_LAND = new Set(['9fcce044a0c4f100', '3134345677f00370', '34977fe3048c9303', 'e2feef1e682d8ac0']
     .map(id => 'v1:4bpp:' + id));
 const WALL_ROLES = ['wall', 'wall_corner', 'door', 'doorway'];
+// Freestanding six-tile dirt pillar. The complete silhouette distinguishes
+// these short faces from the same tiles used on continuous banks. Null slots
+// are exterior floor. Heights are relative to the independently fitted foot.
+const DIRT_PILLAR = [
+    [null, ['413d14c7a8246310',1,0], ['412326bd8a38e2e5',0,0], ['b9de4310e8207ed5',0,0], ['413d14c7a8246310',0,0], null],
+    [['c3a30a166bdae080',1,0], ['0b1ce67e241f42cf',1,16], ['1b97e64782d6d5a6',0,16], ['1b97e64782d6d5a6',1,16], ['0b1ce67e241f42cf',0,16], ['c3a30a166bdae080',0,0]],
+    [['34a2dd0fc9330d92',1,0], ['0864d183c817164c',1,16], ['502d0cf715264f39',0,16], ['502d0cf715264f39',1,16], ['0864d183c817164c',0,16], ['34a2dd0fc9330d92',0,0]],
+    [['69272a8645efaafa',1,0], ['64daa9c9f0e46711',1,16], ['83925106af5bba01',0,16], ['efcff172dbcd3719',0,16], ['64daa9c9f0e46711',0,16], ['69272a8645efaafa',0,0]],
+    [['f448b79fc3a7048e',1,0], ['e015e2b9b61ccc83',1,8], ['dfeb451b1999a076',0,8], ['2e8256ffe7c20016',0,8], ['e015e2b9b61ccc83',0,8], ['f448b79fc3a7048e',0,0]],
+    [null, ['f448b79fc3a7048e',1,0], ['7bcdc9d5b7243306',0,0], ['7e4ed6121945fb1d',0,0], ['f448b79fc3a7048e',0,0], null],
+];
+
+function identifyDirtPillars(cells, width) {
+    const pillars = [];
+    for (let i=width+1; i<cells.length-6*width; i++) {
+        if (cells[i+1].placedId !== 'v1:4bpp:413d14c7a8246310' || cells[i+1].flips !== 1) continue;
+        const x=i%width;
+        if (x<1 || x+6>=width) continue;
+        const profile = new Map();
+        const matches = DIRT_PILLAR.every((row,y)=>row.every((entry,dx)=>{
+            const j=i+y*width+dx, cell=cells[j];
+            if (!entry) return cell.dryGround;
+            const [id,flip,rise]=entry;
+            if (!cell.resolved || !(cell.wall || cell.obstacle) || cell.northRamp ||
+                cell.placedId!==`v1:4bpp:${id}` || cell.flips!==flip) return false;
+            profile.set(j,rise);
+            return true;
+        }));
+        if (!matches) continue;
+        const contacts=new Set();
+        for (const j of profile.keys()) for (const step of [-1,1,-width,width]) {
+            if (!profile.has(j+step)) contacts.add(j+step);
+        }
+        if (![...contacts].every(j=>cells[j].dryGround)) continue;
+        for (const j of profile.keys()) {
+            cells[j].dirtPillar=true;
+            cells[j].dirtFace=false;
+        }
+        pillars.push({profile,contacts});
+    }
+    return pillars;
+}
 // Source offsets relative to destination, clockwise from N. These are actual
 // neighboring coordinates, NOT logical traversal headings through a detour.
 const ARRIVAL_OFFSETS = [[0,-1],[1,-1],[1,0],[1,1],[0,1],[-1,1],[-1,0],[-1,-1]];
@@ -268,6 +329,93 @@ function traversalDelta(source, target, axis, sign) {
     return Math.max(0, signed(target)) + Math.min(0, signed(source));
 }
 
+// Ground-anchored previews use placement-plane pitch, not artwork weights.
+// A dry floor or non-wall support and its adjacent wall share their contact
+// base. Steps between wall cells use the placed facing's signed pitch.
+function groundAnchoredDelta(source, target, dx, dy) {
+    if (!source.wall || !target.wall) return 0;
+    if (target.cornerFacing && source.planeFacing && !source.facing) {
+        const axis = dx ? 0 : 1;
+        if (source.planeFacing[axis] === target.cornerFacing[axis]) {
+            return wallPlaneRise(...source.planeFacing,dx,dy);
+        }
+    }
+    const signed = cell => cell.planeFacing ? wallPlaneRise(...cell.planeFacing,dx,dy) : 0;
+    return Math.max(0,signed(target)) + Math.min(0,signed(source));
+}
+
+// The sidecar stores control heights and physical ramp geometry separately.
+// Link only verified vertical edges. Keep the same signed edge in both walks,
+// including the final rise from the cap's base onto the landing.
+function linkPublishedNorthRamps(cells, width) {
+    for (let i = 0; i < cells.length; i++) {
+        const wall = cells[i], ramp = wall.northRamp;
+        if (!wall.northWall || !ramp) continue;
+        const above = cells[i - width];
+        // This published waterline foot starts at the water's level. The
+        // ordinary +16 water entry still applies to unpublished north walls.
+        if (ramp[5] === 64 && wall.placedId === SHORT_NORTH_ROWS[1] &&
+            above?.water && above.northRow === 0) above.northRampStep = 0;
+        const below = cells[i + width];
+        const isCap = wall.placedId === SHORT_NORTH_ROWS[2];
+        if (ramp[5] === -16 && isCap && (below?.dryGround || below?.water)) {
+            wall.northRampStep = 16;
+        } else if (ramp[5] === 64 || (ramp[5] === 0 && isCap)) {
+            const step = ramp[5] || 48;
+            const end = ramp[4] + step;
+            const nextRow = ramp[5] === 64 && below?.northWall && below.northRamp?.[5] === 64 &&
+                below.northRamp[4] === end;
+            const landing = isCap && (below?.dryGround || below?.water) &&
+                (!below.northRamp || below.northRamp[4] === end);
+            if (nextRow || landing) {
+                wall.northRampStep = step / 3;
+            }
+        }
+    }
+}
+
+// The north-facing stone rim replaces the last wall row. Its matched
+// south-facing trim is part of the rim, not a second north wall tier.
+function linkNorthStoneRims(cells, width) {
+    for (let i=0; i<cells.length-width*2; i++) {
+        const foot=cells[i], rim=cells[i+width], trim=cells[i+2*width];
+        if (!foot.northWall || (!DRY_NORTH_FOOT.has(foot.placedId) && foot.placedId!==DRY_NORTH_SPLICE_BODY) ||
+            !Number.isFinite(rim.authoredHeight) || !(rim.northWall || rim.cornerFacing?.[1]===-1) ||
+            !trim.wall || !NORTH_STONE_RIM.get(rim.placedId)?.includes(trim.placedId)) continue;
+        foot.northStoneRimStep=32;
+    }
+    // The end splice sits above the side body, not above another north
+    // tier. Match the adjacent rail corner before rejecting that crossing.
+    for (let i=0; i<cells.length-width; i++) {
+        const foot=cells[i], side=cells[i+width], x=i%width;
+        if (!foot.northWall || foot.placedId!==DRY_NORTH_SPLICE_BODY || !side.eastWall || side.flips!==foot.flips ||
+            !EAST_BANK_BODY[1].has(side.placedId)) continue;
+        const inward=-side.planeFacing[0];
+        if (x+inward<0 || x+inward>=width || cells[i+inward].northStoneRimStep!==32 ||
+            cells[i+inward+width].cornerFacing?.[0]!==side.planeFacing[0]) continue;
+        foot.northStoneSideEnd=true;
+    }
+}
+
+// The last column of a published short ramp may be clipped by a rail.
+// Match the entire neighboring profile, including the lower shelf and
+// continuous landing art, without assigning a published base to the end.
+function linkShortNorthRampEnds(cells, width) {
+    for (let i=2*width; i<cells.length-width; i++) {
+        const cap=cells[i], foot=cells[i-width], lower=cells[i-2*width], landing=cells[i+width];
+        if (cap.northRamp || !cap.northWall || cap.placedId!==SHORT_NORTH_ROWS[2] ||
+            !foot.northWall || !DRY_NORTH_FOOT.has(foot.placedId) || !lower.contextualFloor ||
+            lower.placedId!==DRY_NORTH_SHELF || !landing.dryGround || landing.placedId!==SHORT_NORTH_ROWS[3]) continue;
+        const x=i%width;
+        if ([-1,1].some(d=>x+d>=0 && x+d<width && cells[i+d].northRamp?.[5]===-16 &&
+            cells[i+d].northRampStep===16 && cells[i+d].flips===(cap.flips^1) &&
+            cells[i+d-width].northWall && DRY_NORTH_FOOT.has(cells[i+d-width].placedId) &&
+            cells[i+d-2*width].placedId===DRY_NORTH_EDGE && cells[i+d-2*width].dryGround &&
+            cells[i+d+width].placedId===landing.placedId && cells[i+d+width].flips===landing.flips &&
+            x-d>=0 && x-d<width && cells[i-d].cornerFacing?.[1]===-1)) cap.northRampStep=16;
+    }
+}
+
 // Breadth-first directional wavefront. Each accepted arrival continues its
 // heading and offers perpendicular traversals toward unassigned neighbors only
 // on non-wall tiles. Wall crossings keep their originating heading until
@@ -287,20 +435,23 @@ function diagonalWalk(width, height, cells, anchors, referenceHeight = 0, fitted
         {axis:'east',sign:1,bit:4,dx:1,dy:0},
         {axis:'east',sign:-1,bit:8,dx:-1,dy:0}];
     let anchorsCount = 0;
-    const stops = {boundary: 0, repeated: 0, conflict: 0, unresolved: 0, diagonalOnly: 0, wallTypeBoundary: 0};
+    const stops = {boundary: 0, repeated: 0, conflict: 0, unresolved: 0, diagonalOnly: 0, wallTypeBoundary: 0,
+        lateralObstacleToWall: 0, cardinalCornerEnd: 0};
     let agreeingArrivals = 0, authoredArrivals = 0, authoredResets = 0;
     // Per-cell diagnostic bits: boundary=1, repeated heading=2,
     // unresolved metadata=4, conflicting arrival=8, no legal diagonal continuation=16,
-    // cardinal/diagonal wall transition=32 (recorded at the tile being left).
+    // cardinal/diagonal wall transition=32, lateral obstacle to wall=64
+    // (both recorded at the tile being left), cardinal corner end=128.
     // A cell can have several.
     function stop(i, reason, bit) { stops[reason]++; stopReasons[i] |= bit; }
     function schedule(i, direction) {
+        if (cells[i].cardinalCorner || cells[i].stoneStair || cells[i].dirtPillar) return;
         if (scheduled[i] & direction.bit) return;
         scheduled[i] |= direction.bit;
         queue.push({i, direction});
     }
     for (let i = 0; i < size; i++) if (anchors[i]) {
-        heights[i] = Number.isFinite(cells[i].authoredHeight) ? cells[i].authoredHeight : referenceHeight; assigned[i] = 1;
+        heights[i] = cells[i].publishedBase ?? cells[i].authoredHeight ?? referenceHeight; assigned[i] = 1;
         anchorsCount++; seedColumns.add(i % width);
         for (const direction of directions) schedule(i, direction);
     }
@@ -340,7 +491,15 @@ function diagonalWalk(width, height, cells, anchors, referenceHeight = 0, fitted
                 const x = i % width + stepX, y = Math.floor(i / width) + stepY;
                 if (x < 0 || x >= width || y < 0 || y >= height) { stop(i, 'boundary', 1); continue; }
                 const next = y * width + x, target = cells[next];
+                if (target.stoneStair || target.dirtPillar) continue; // Neither forms a path across the floor.
                 if (!target.resolved) { stop(next, 'unresolved', 4); continue; }
+                if (!stepX && (stepY===1 ? source.northStoneSideEnd : target.northStoneSideEnd)) continue;
+                // A tangent step stays on the wall's contour. An obstacle
+                // is not evidence for that contour's placement height.
+                if (source.genericPreview && source.obstacle && target.planeFacing &&
+                    target.planeFacing[0]*stepX + target.planeFacing[1]*stepY === 0) {
+                    stop(i, 'lateralObstacleToWall', 64); continue;
+                }
                 // Stop before transferring any height or arrival across a wall
                 // type boundary. Sibling candidates and independent arrivals
                 // remain valid; floor transitions are deliberately unaffected.
@@ -348,12 +507,27 @@ function diagonalWalk(width, height, cells, anchors, referenceHeight = 0, fitted
                     !!source.facing !== !!target.facing) {
                     stop(i, 'wallTypeBoundary', 32); continue;
                 }
+                // Enter the corner through the face on the travel axis.
+                // A tangent wall arrival samples the other face instead.
+                if (target.cornerFacing && source.planeFacing &&
+                    source.planeFacing[stepX ? 0 : 1] !== target.cornerFacing[stepX ? 0 : 1]) {
+                    stop(i, 'wallTypeBoundary', 32); continue;
+                }
                 // Apply the placed face's entry rise only at the lower side,
                 // not at a tangent or crest contact.
                 const wetFace = source.water ? target.planeFacing : target.water ? source.planeFacing : 0;
                 const travel = wetFace && (wetFace[0]*stepX+wetFace[1]*stepY);
-                const delta = wetFace ? (source.water && travel < 0 ? waterWallStep(...wetFace) :
-                    target.water && travel > 0 ? -waterWallStep(...wetFace) : 0) : traversalDelta(source, target, axis, sign);
+                const rampDelta = stepX === 0 ? (stepY === 1 ? source.northRampStep :
+                    target.northRampStep === undefined ? undefined : -target.northRampStep) : undefined;
+                // Fractional bases describe the published ramp plane. Only a
+                // verified edge may carry that plane into ordinary terrain.
+                if (rampDelta === undefined && source.northRamp?.[5] === 64 &&
+                    source.northRamp[4] % 3 !== 0 && target.northRamp?.[5] !== 64) continue;
+                const rimDelta = stepX === 0 ? (stepY === 1 ? source.northStoneRimStep :
+                    target.northStoneRimStep === undefined ? undefined : -target.northStoneRimStep) : undefined;
+                const delta = (target.cardinalCorner ? undefined : rimDelta) ?? rampDelta ?? (wetFace ? (source.water && travel < 0 ? waterWallStep(...wetFace) :
+                    target.water && travel > 0 ? -waterWallStep(...wetFace) : 0) :
+                    source.genericPreview ? groundAnchoredDelta(source,target,stepX,stepY) : traversalDelta(source, target, axis, sign));
                  const incoming = heights[i] + delta;
                  const authored = Number.isFinite(target.authoredHeight);
                  const fixed = fitted?.heights[i];
@@ -361,24 +535,39 @@ function diagonalWalk(width, height, cells, anchors, referenceHeight = 0, fitted
                  // A fitted wall does not export its old weight through an
                  // unverified exit. Its verified terrain contacts launch
                  // their own walk; other walls keep the directional rules.
-                  if (Number.isFinite(fixed) && source.wall && !target.wall && !Number.isFinite(nextFixed)) continue;
-                 const value = authored ? target.authoredHeight : Number.isFinite(nextFixed) ? nextFixed : incoming;
-                 if (authored) {
+                  if (rampDelta === undefined && Number.isFinite(fixed) && source.wall && !target.wall && !Number.isFinite(nextFixed)) continue;
+                 const published = target.publishedBase;
+                 const value = published ?? (authored ? target.authoredHeight : Number.isFinite(nextFixed) ? nextFixed : incoming);
+                 if (authored && published === undefined) {
                      authoredArrivals++;
                      if (Math.abs(incoming - value) > 1e-9) authoredResets++;
                  }
                 const arrivalBit = 1 << ARRIVAL_OFFSETS.findIndex(([sx, sy]) => sx === -stepX && sy === -stepY);
+                const rampConstraint = published ?? (rampDelta !== undefined ?
+                    target.authoredHeight ?? nextFixed : undefined);
+                const disagreesWithRamp = rampConstraint !== undefined && Math.abs(incoming - rampConstraint) > 1e-9;
+                if (disagreesWithRamp) {
+                    // The verified geometry stays fixed, but preserve the
+                    // disagreeing route even when it was the first arrival.
+                    conflictArrivals[next] |= arrivalBit;
+                    conflicts[next] = 1;
+                    stop(next, 'conflict', 8);
+                }
                 if (assigned[next]) {
                     if (Math.abs(value - heights[next]) > 1e-9) {
                         conflictArrivals[next] |= arrivalBit;
                         conflicts[next] = 1; stop(next, 'conflict', 8); continue;
                     }
-                    agreeingArrivals++;
+                    if (!disagreesWithRamp) agreeingArrivals++;
                 } else {
                     firstArrival[next] = arrivalBit;
                     heights[next] = value; assigned[next] = 1;
                 }
-                acceptedArrivals[next] |= arrivalBit;
+                if (!disagreesWithRamp) acceptedArrivals[next] |= arrivalBit;
+                if (target.cardinalCorner) {
+                    stop(next, 'cardinalCornerEnd', 128);
+                    continue;
+                }
                 if (processed[next] & heading) stop(next, 'repeated', 2);
                 else schedule(next, direction);
                 perpendiculars(next, direction);
@@ -394,7 +583,7 @@ function fillAdjacentWallHeights(width, height, cells, result) {
     let count=0,conflictCount=0;
     for(let i=0;i<cells.length;i++){
         const cell=cells[i];
-        if(assigned[i]||conflicts[i]||!cell.wall||!cell.resolved||Number.isFinite(cell.authoredHeight))continue;
+        if(assigned[i]||conflicts[i]||!cell.wall||!cell.resolved||cell.publishedBase!==undefined||Number.isFinite(cell.authoredHeight))continue;
         // Follow the ground-parallel tangent of the placement-flipped normal,
         // never its uphill/downhill axis. Do not infer orientation from weight.
         const directions=cell.diagonal?(cell.facing?
@@ -408,7 +597,8 @@ function fillAdjacentWallHeights(width, height, cells, result) {
             if(donor.tileId!==cell.tileId||!donor.resolved)continue;
             const value=Number.isFinite(donor.authoredHeight)?donor.authoredHeight:
                 assigned[j]&&!conflicts[j]?result.heights[j]:NaN;
-            if(Number.isFinite(value))donors.push(value);
+            // Same-art fill has no verified join to the stretched plane.
+            if(Number.isFinite(value) && !(donor.northRamp?.[5] === 64 && !Number.isInteger(value))) donors.push(value);
         }
         if(!donors.length)continue;
         if(donors.some(value=>value!==donors[0])){rejected[i]=1;conflictCount++;continue;}
@@ -417,15 +607,71 @@ function fillAdjacentWallHeights(width, height, cells, result) {
     return {filled,rejected,count,conflictCount};
 }
 
+// Artwork phases can alternate along a contour. Use the known same-tier
+// variants, or require the exact placed artwork for unrecognized families.
+function cardinalContourArt(cell) {
+    const id = cell.placedId;
+    if (cell.planeFacing[0]) {
+        if (EAST_BANK_BODY.some(phase => phase.has(id))) return 'side:body';
+        if (DRY_SIDE_FOOT.includes(id)) return 'side:dry-foot';
+        if (id === EAST_BANK_CREST || id === WEST_BANK_CREST) return 'side:crest';
+    } else if (SOUTH_DIRT_ROW.has(id)) {
+        return `south:${SOUTH_DIRT_ROW.get(id)}`;
+    } else if (NORTH_BANK_ROW.has(id)) {
+        return `north:${NORTH_BANK_ROW.get(id)}`;
+    }
+    return id;
+}
+
+function fitCardinalTurns(width, cells, faceStatus, heights, pinAt, apply) {
+    const proposals = new Map();
+    const cardinal = c => c?.resolved && c.singleWall && c.planeFacing && !c.facing;
+    const sameFacing = (facing, fx, fy) => facing?.[0] === fx && facing[1] === fy;
+    const neighbor = (i, dx, dy) => {
+        const x = i%width + dx, j = i + dy*width + dx;
+        return x >= 0 && x < width && j >= 0 && j < cells.length ? j : -1;
+    };
+    const changesFacing = (i, fx) => {
+        const c = cells[i];
+        return c?.resolved && (c.cardinalCorner || c.singleWall && c.planeFacing &&
+            (fx ? c.planeFacing[1] !== 0 : c.planeFacing[0] !== 0));
+    };
+    for (let i=0; i<cells.length; i++) {
+        const donor = cells[i];
+        if (faceStatus[i] !== 1 || !cardinal(donor) || !Number.isFinite(heights[i]) ||
+            donor.publishedBase !== undefined || donor.northRamp) continue;
+        const [fx, fy] = donor.planeFacing;
+        if (donor.fitFacing && !sameFacing(donor.fitFacing, fx, fy)) continue;
+        const art = cardinalContourArt(donor);
+        for (const direction of [-1,1]) {
+            const dx = direction*fy, dy = direction*fx;
+            for (let j=neighbor(i,dx,dy); j>=0; j=neighbor(j,dx,dy)) {
+                const target = cells[j];
+                if (!cardinal(target) || !sameFacing(target.planeFacing,fx,fy) ||
+                    faceStatus[j] || target.dirtFace || target.northRamp || pinAt(j)!==undefined ||
+                    cardinalContourArt(target)!==art) break;
+                if (!changesFacing(neighbor(j,fx,fy),fx) && !changesFacing(neighbor(j,-fx,-fy),fx)) break;
+                if (!proposals.has(j)) proposals.set(j,new Set());
+                proposals.get(j).add(heights[i]);
+            }
+        }
+    }
+    // Compare both directions before applying any result. A clipped tile
+    // cannot become evidence for another contour during this pass.
+    for (const [i,values] of proposals) if (values.size===1) apply(i,values.values().next().value);
+}
+
 function markDryBankFaces(width, cells) {
     const is = (i,id) => cells[i]?.placedId === id;
-    const shelf = i => is(i,DRY_NORTH_SHELF) && cells[i].obstacle && cells[i].flips <= 1;
+    // This art is shared with a roof. Recognize it only as part of the
+    // dry-bank patterns below, which verify the surrounding wall and floor.
+    const shelf = i => is(i,DRY_NORTH_SHELF) && (cells[i].obstacle || cells[i].contextualFloor) && cells[i].flips <= 1;
     // A verified outdoor shelf shares the base of the exact floor edge
     // immediately beyond it. Keep the shelf itself as an independent pin.
     const lowerContact = (i, beyond, edge, flip) => shelf(i) && is(beyond,edge) &&
         cells[beyond].dryGround && (flip === undefined || cells[beyond].flips === flip) ? beyond : i;
     const mark = (i, facing, depth, rise, lower, upper, upperRise, run) => {
-        if (cells[i].dirtFace) return;
+        if (cells[i].dirtFace || cells[i].dirtPillar) return;
         Object.assign(cells[i], {dirtFace:true, fitFacing:facing, shoreLine:depth, shoreRise:rise,
             shoreLower:lower, shoreUpper:upper, shoreUpperRise:upperRise, dryBank:true, dryRun:run});
     };
@@ -501,16 +747,35 @@ function markDryBankFaces(width, cells) {
             const inlandShelf = d === -1 && inRow(upper) && cells[upper].obstacle &&
                 (is(upper,DRY_EAST_INLAND_SHELVES[phase]) || is(upper,DRY_EAST_INLAND_END)) && cells[upper].flips === 0;
             if (inlandShelf) upper+=d;
-            if (crest === i+d || !inRow(upper) || !is(crest,crestId) || cells[crest].flips !== 2*phase ||
-                !(d === 1 ? cells[crest].westWall : cells[crest].eastWall) || !cells[upper].dryGround) continue;
+            // The east crest's vertical flip also occurs at a clipped dry
+            // plateau edge. Its explicit crest pin must agree with the foot
+            // and wall slope; never transfer a height from its side shelf.
+            const pinnedFlippedEast = d===1 && is(crest,EAST_BANK_CREST) && cells[crest].eastWall &&
+                cells[crest].flips === (2*phase|1) && Number.isFinite(cells[crest].authoredHeight);
+            const pinnedShelf = pinnedFlippedEast && inRow(upper+d) && cells[upper]?.obstacle &&
+                ['v1:4bpp:bf195744703b8e49','v1:4bpp:6102f8503f4bb989','v1:4bpp:8fc3bdc80b8313b6'].includes(cells[upper].placedId) &&
+                (cells[upper].flips===1 || cells[upper].placedId==='v1:4bpp:8fc3bdc80b8313b6' && cells[upper].flips===3) &&
+                cells[upper].authoredHeight===cells[crest].authoredHeight && cells[upper+d].dryGround;
+            if (pinnedShelf) upper+=d;
+            if (crest === i+d || !inRow(upper) || !(pinnedFlippedEast || is(crest,crestId) &&
+                cells[crest].flips === 2*phase && (d === 1 ? cells[crest].westWall : cells[crest].eastWall)) ||
+                !cells[upper].dryGround) continue;
             const facing = [-d,0];
             const rise = wallPlaneRise(...facing,crest-i,0);
+            if (pinnedFlippedEast) {
+                // Project this pinned crest as an isolated contact fit after
+                // the main solve. It must not cut off routes used as evidence
+                // by the adjoining independently oriented diagonal wall.
+                cells[i].pinnedDrySide = {crest,lower,step:d,rise};
+                continue;
+            }
             for (let j=i; j!==crest+d; j+=d) mark(j,facing,x,wallPlaneRise(...facing,j-i,0),
                 j===i && inRow(lower) ? lowerPlatform?.[0] ?? lowerContact(lower,inRow(lower-d) ? lower-d : -1,DRY_NORTH_DIAGONAL.lower,c.flips) : undefined,
                 j===crest ? upper : undefined,rise,i);
             if (lowerPlatform) cells[i].drySecondLower = lowerPlatform[1];
             if (lowerShelf) cells[i].dryLowerShelf = lower;
             if (inlandShelf) cells[crest].dryInlandShelves = [crest+d];
+            if (pinnedShelf) cells[crest].dryInlandShelves = [crest+d];
         }
         const croppedNorthFoot = y === 0 && northFoot(i);
         if (croppedNorthFoot || northEdge(i) || is(i,DRY_NORTH_DIAGONAL.plainLower) && c.dryGround && northFoot(i+width)) {
@@ -608,7 +873,10 @@ function markDryBankFaces(width, cells) {
         // Only the complete, full-height dry return with its matching
         // plateau can use untrimmed floor, either beside the shelf or in
         // direct contact with the foot. No wall is used as a ground datum.
-        const fullDry = end === 4 && is(crestContact,upper[f]) && cells[crestContact].dryGround;
+        const crestGrass = x+(end+2)*d>=0 && x+(end+2)*d<width &&
+            is(crestContact,SHORT_NORTH_DIAGONAL[5+f]) && cells[crestContact].dryGround &&
+            is(crestContact+d,DRY_NORTH_GRASS_BORDER) && cells[crestContact+d].dryGround;
+        const fullDry = end === 4 && (is(crestContact,upper[f]) || crestGrass) && cells[crestContact].dryGround;
         if (fullDry && shelf(support) && cells[outer]?.dryGround) lowerEdge = outer;
         const patterned = f === 1 && is(support,DRY_NORTH_DIAGONAL.patternedLower) &&
             cells[support].dryGround && cells[support].flips === f;
@@ -657,6 +925,16 @@ function markDryBankFaces(width, cells) {
         if (shelf(support)) {
             c.dryLowerShelf = support;
             if (lowerEdge===support && northEdge(outer)) c.shoreLower=outer;
+            // At the bottom turn the shelf continues along the straight
+            // foot. The matching dry edge above it is the exposed contact.
+            if (fullDry && lowerEdge===support && northEdge(support-width) && northFoot(support+width)) {
+                c.shoreLower = support-width;
+                const below = i+width;
+                if (wall(below) && [a,b].includes(cells[below].placedId) && wall(below+d) &&
+                    body.has(cells[below+d].placedId)) {
+                    mark(below,facing,line,riseAt(1),undefined,undefined,undefined,i);
+                }
+            }
         }
         if (inland.length) cells[i+end*d].dryInlandShelves = inland;
         if (fullDry && shelf(support) && plain(outer)) {
@@ -1478,9 +1756,14 @@ function markShoreFaces(width, cells) {
             inRow(i+6*d) && ledgeCap(i+4*d) && lipMatches(i+5*d) &&
                 match(i+6*d,DIAGONAL_SHORE_LIP_OUTER,1-f,c=>c.obstacle))) end++;
         const next = i+end*d;
+        // This grass-backed variant alternates the plateau and its mirrored
+        // border behind the diagonal cap, without a separate shoreline lip.
+        const grassLanding = k => cells[k]?.dryGround &&
+            (match(k,DRY_SOUTH_BORDER,1-f,land) || match(k,SOUTH_DIRT_PLATEAU,0,land));
+        const grassBackedCap = end===5 && inRow(next) && grassLanding(next);
         // At the bottom of the diagonal the straight wall clips the body or
         // cap. Check the adjacent fitted artwork, but never take its height.
-        const upper = end === 5 && inRow(next) && landMatches(next) ? next : undefined;
+        const upper = end === 5 && inRow(next) && (landMatches(next) || grassBackedCap) ? next : undefined;
         const meetsSouthShore = inRow(next) && cells[next].shoreRise !== undefined && cells[next].fitFacing[0] === 0;
         const meetsOutdoorLip = end === 5 && inRow(next) && inRow(next+d) && lipMatches(next) &&
             (match(next+d, DIAGONAL_SHORE_LIP_OUTER, 1-f, c => c.obstacle) ||
@@ -1660,6 +1943,16 @@ function markShoreFaces(width, cells) {
         // At the upper turn the side wall replaces the water and the mixed
         // corner replaces the foot. They identify the assembly, not a datum.
         const prev = i-width, top = prev-width;
+        const landing = prev+4*d;
+        const joinsGrass = grassBackedCap && grassLanding(landing);
+        const joinsStraight = inRow(i+5*d) && meetsSouthShore && cells[landing]?.southRow===4 &&
+            match(landing-width,SOUTH_SHORE_LAND,0,land) && cells[i+4*d].southRow===3 && cells[i+5*d].southRow===3;
+        if (phase===0 && y>1 && (joinsGrass || joinsStraight) &&
+            match(prev,EAST_BANK_FOOT,f,c=>c.eastWall) &&
+            match(top+d,DIAGONAL_SHORE_TURN,f,c=>c.mixedSouthCorner) &&
+            bodyMatches(prev+d,1,2) && bodyMatches(prev+2*d,1,3) && capMatches(prev+3*d)) {
+            row(prev-d,2,5,undefined,joinsGrass ? landing : undefined);
+        }
         if (phase !== 0 || upper === undefined || y < 2 ||
             !match(prev, EAST_BANK_FOOT, f, c => c.eastWall) ||
             !bodyMatches(prev+d,1,2) || !bodyMatches(prev+2*d,1,3) ||
@@ -1680,6 +1973,52 @@ function markShoreFaces(width, cells) {
             p ? 'v1:4bpp:61c85815dc57111b' : 'v1:4bpp:6e70b4203c061340'].every((id,n)=>
             match(i+n,id,1,c=>c.dirtFace && c.shoreRise===undefined && c.facing?.[0]===-1 && c.facing[1]===1)));
     };
+    // Follow alternating body artwork on the placed diagonal plane from
+    // its waterline. Straight banks can clip either side of the face; the
+    // surviving tiles still share a pitch and meet a grass-backed cap.
+    const tallBody = DIAGONAL_SHORE_BODY.map((body,phase)=>[
+        ...body, phase ? 'v1:4bpp:61c85815dc57111b' : 'v1:4bpp:6e70b4203c061340',
+    ]);
+    for (let i=0; i<cells.length; i++) {
+        const f=cells[i].flips, d=f===1 ? 1 : -1, x=i%width, y=Math.floor(i/width);
+        if (f>1 || !match(i,DIAGONAL_SHORE_WATER,f,water) || x+d<0 || x+d>=width) continue;
+        const foot=i+d, phase=tallBody.findIndex(body=>body[0]===cells[foot].placedId);
+        const facing=[-d,1], line=x-d*y;
+        const onPlane=c=>c.singleWall && c.shoreRise===undefined && c.facing?.[0]===-d && c.facing[1]===1;
+        if (phase<0 || !match(foot,tallBody[phase][0],f,onPlane)) continue;
+        const face=[], pending=[foot], seen=new Set(pending), caps=new Set();
+        let height=0, hasLanding=false, hasRepeat=false;
+        for (let k=0; k<pending.length; k++) {
+            const j=pending[k], col=j%width, row=Math.floor(j/width);
+            const tier=d*(col-x)-(row-y);
+            if (tier<1) continue;
+            const cap=tier%4===0 && match(j,DIAGONAL_SHORE_CAP[f],0,onPlane);
+            const body=tallBody[(phase+Math.abs(row-y))%2];
+            if (!cap && !match(j,body[(tier-1)%4],f,onPlane)) continue;
+            const lower=tier===1 && col-d>=0 && col-d<width &&
+                match(j-d,DIAGONAL_SHORE_WATER,f,water) ? j-d : undefined;
+            const upper=cap && col+d>=0 && col+d<width &&
+                match(j+d,DRY_SOUTH_BORDER,1-f,land) ? j+d : undefined;
+            if (cap) caps.add(tier);
+            hasLanding ||= upper!==undefined;
+            hasRepeat ||= !cap && tier===4;
+            height=Math.max(height,tier);
+            face.push([j,tier,lower,upper]);
+            for (const [dx,dy] of ARRIVAL_OFFSETS) {
+                if (cap && d*dx-dy>0) continue;
+                const next=j+dy*width+dx;
+                if (col+dx<0 || col+dx>=width || !cells[next] || seen.has(next)) continue;
+                seen.add(next);
+                pending.push(next);
+            }
+        }
+        if (!hasRepeat || !hasLanding || caps.size!==1 || !caps.has(height) || height<8) continue;
+        for (const [j,tier,lower,upper] of face) {
+            const rise=wallPlaneRise(...facing,(tier-1)*d,0);
+            mark(j,facing,line,rise,lower,upper);
+            if (upper!==undefined) cells[j].shoreUpperRise=rise;
+        }
+    }
     for (let i=0;i<cells.length;i++) {
         const phase = extendedPhase(i), x = i%width;
         if (phase<0 || !(x>0 && extendedPhase(i-width-1)===(phase^1) ||
@@ -1746,8 +2085,9 @@ function shorelineGround(width, cells, anchor, referenceHeight, stopAtDryPins = 
 // Preview only: solve the placement-base plane on each connected face. Use
 // ground reached without crossing any of these faces for independent datums.
 // Do not propagate this plane into unverified caps, turns or other terrain.
-function fitGroundAnchoredFaces(width, height, cells, anchor, referenceHeight, result, traversal, x0) {
+function fitGroundAnchoredFaces(width, height, cells, anchor, referenceHeight, result, traversal, x0, pillars) {
     const faceStatus = new Uint8Array(cells.length); // 0 unaffected, 1 solved, 2 no ground, 3 disagreement
+    const isolatedFeet = new Map();
     const stats = {solvedFaces: 0, solvedTiles: 0, noGroundFaces: 0, disagreementFaces: 0};
     markShoreFaces(width, cells);
     const southTurnFeet = [];
@@ -1768,10 +2108,25 @@ function fitGroundAnchoredFaces(width, height, cells, anchor, referenceHeight, r
     const southRunBoundary = c => c?.dryGround || c?.obstacle && !c.wall;
     const caplessSouthRun = (next, depth) => depth >= 7 && depth%4===3 && southRunBoundary(next);
     const caplessCandidates = new Map();
+    // A matched statue base can replace four cap tiles. Require the
+    // complete mirrored base and an adjoining crest at the same pinned level.
+    const statueCaps = new Set(), statueStarts = [];
+    for (let i=0; i<cells.length; i++) {
+        const x=i%width, h=cells[i].authoredHeight;
+        if (x+4>=width || h===undefined || !STONE_STATUE_BASE.every((id,n)=>{
+            const c=cells[i+n];
+            return c.obstacle && c.placedId===id && c.flips===Number(n>=2) && c.authoredHeight===h;
+        })) continue;
+        if (cells[i+4].authoredHeight!==h || !(cells[i+4].southRow===4 || cells[i+4].mixedSouthCorner ||
+            cells[i+4].cornerFacing?.[1]===1)) continue;
+        if (![0,1,2,3].every(n=>[3,2,1,0].every((row,depth)=>cells[i+n+(depth+1)*width]?.southRow===row))) continue;
+        statueStarts.push(i);
+        for (let n=0;n<4;n++) statueCaps.add(i+n);
+    }
     for (let i = width; i < cells.length; i++) {
         const start = cells[i].southWall && cells[i].flips === 0 ?
             SOUTH_DIRT_DRY_STARTS.find(ids => ids[0] === cells[i].placedId) : undefined;
-        if (start ? !cells[i+width]?.dryGround : cells[i].southRow !== 0) continue;
+        if (cells[i].dirtPillar || (start ? !cells[i+width]?.dryGround : cells[i].southRow !== 0)) continue;
         let depth = 0;
         while (true) {
             const nextDepth = depth + 1, row = nextDepth % 4;
@@ -1781,6 +2136,23 @@ function fitGroundAnchoredFaces(width, height, cells, anchor, referenceHeight, r
             // a truncated run never proposes an inland plateau height.
             if (!next) {
                 if (depth > 0 && cells[i+width]?.dryGround) markSouthRun(i,depth,false);
+                break;
+            }
+            // A pinned stone rim sits one step above the last body row.
+            // Short runs also use this rim artwork classified as a wall.
+            const pinnedRim = next.flips <= 1 && SOUTH_DIRT_RIM_TOP.has(next.placedId) &&
+                (next.obstacle || nextDepth === 4 && next.southWall);
+            if (row === 0 && !start && cells[i+width]?.dryGround && Number.isFinite(next.authoredHeight) &&
+                (pinnedRim || nextDepth === 4 && statueCaps.has(i-nextDepth*width) || nextDepth >= 8 && next.southRow === 4)) {
+                const facing = [0,1];
+                for (let n = 0; n <= depth; n++) Object.assign(cells[i-n*width], {
+                    dirtFace:true, dryBank:true, fitFacing:facing, shoreLine:Math.floor(i/width),
+                    repeatedSouthDepth:n,
+                    shoreRise:wallPlaneRise(...facing,0,-n), dryRun:i,
+                    shoreLower:n===0 ? i+width : undefined,
+                    shoreUpper:n===depth ? i-nextDepth*width : undefined,
+                    shoreUpperRise:wallPlaneRise(...facing,0,-nextDepth),
+                });
                 break;
             }
             if (row === 0 && next.southRow === 4) {
@@ -1901,7 +2273,41 @@ function fitGroundAnchoredFaces(width, height, cells, anchor, referenceHeight, r
         }
     }
     markDryBankFaces(width,cells);
-    if (!cells.some(c => c.dirtFace)) return {faceStatus, stats};
+    // The stone rail can occupy the last wall row or sit just beyond it.
+    // Verify its profile from the outside floor in the placed direction.
+    const stoneRuns = [];
+    const stoneRim = (j, id) => cells[j]?.obstacle && cells[j].placedId===id;
+    for (let i=0; i<cells.length; i++) {
+        const c=cells[i], x=i%width;
+        const northEdge=i-width, southLower=i+width;
+        const northLower=cells[northEdge]?.placedId===DRY_NORTH_SHELF && cells[northEdge].contextualFloor ?
+            northEdge-width : northEdge;
+        const northRim=i+width, northBack=i+2*width;
+        const southRim=i-4*width, southBack=i-5*width;
+        if (c.northWall && DRY_NORTH_FOOT.has(c.placedId) && cells[northLower]?.dryGround &&
+            cells[northRim]?.obstacle && cells[northBack]?.obstacle &&
+            NORTH_STONE_RIM.get(cells[northRim].placedId)?.includes(cells[northBack].placedId)) {
+            stoneRuns.push({wall:[i], lower:northLower, rim:[northRim,northBack], crestStep:32});
+        }
+        if (c.southRow===0 && cells[southLower]?.dryGround && cells[southRim]?.obstacle &&
+            (stoneRim(southBack,SOUTH_DIRT_RIM_TOP.get(cells[southRim].placedId)) ||
+                stoneRim(southRim,'v1:4bpp:a669f6c6a74aded3') && stoneRim(southBack,'v1:4bpp:6b570fb532e20571') ||
+                SOUTH_DIRT_RIM_TOP.has(cells[southRim].placedId) && stoneRim(southBack,'v1:4bpp:e8158dd2bc21ee63')) &&
+            [1,2,3].every(n=>cells[i-n*width]?.southRow===n)) {
+            stoneRuns.push({wall:Array.from({length:4},(_,n)=>i-n*width), lower:southLower,
+                rim:[southRim,southBack], crestStep:32});
+        }
+        const phase=DRY_SIDE_FOOT.indexOf(c.placedId), fx=c.planeFacing?.[0];
+        if (phase<0 || !c.eastWall || !fx || c.flips>1 || x+fx<0 || x+fx>=width || x-3*fx<0 || x-3*fx>=width) continue;
+        const lower=i+fx, body=i-fx, rail=i-2*fx;
+        const railBody=stoneRim(rail,STONE_SIDE_RAIL) || stoneRim(rail,'v1:4bpp:a669f6c6a74aded3') ||
+            NORTH_STONE_RIM.has(cells[rail].placedId) && cells[rail].obstacle;
+        if (!cells[lower].dryGround || cells[body].planeFacing?.[0]!==fx ||
+            !EAST_BANK_BODY[phase].has(cells[body].placedId) || !railBody ||
+            ![-width,width].some(d=>stoneRim(rail+d,STONE_SIDE_RAIL))) continue;
+        stoneRuns.push({wall:[i,body], lower, rim:[rail], crestStep:32});
+    }
+    for (const cell of cells) if (cell.publishedBase !== undefined) cell.dirtFace = false;
     // Ledge profiles have their own explicit water evidence. Keep their
     // recognition from changing the baseline walk used by other faces.
     // Inset openings and repeated walls without caps must not cut the
@@ -1915,7 +2321,7 @@ function fitGroundAnchoredFaces(width, height, cells, anchor, referenceHeight, r
         cells.map(c => c.dirtFace || c.wall ? {...c, resolved:false} : c), anchor, referenceHeight) : null;
     // A dry bank foot can receive its datum from a nearby reference on
     // graded terrain. The whole floor component need not have a single pin.
-    const dryFloorCells = cells.some(c => c.dryBank || c.caplessSouthRun) ?
+    const dryFloorCells = stoneRuns.length || pillars.length || cells.some(c => c.dryBank || c.caplessSouthRun || c.pinnedDrySide) ?
         cells.map(c => c.dryGround && !c.dirtFace ? c : {...c, resolved:false}) : null;
     const drySideGround = dryFloorCells ? diagonalWalk(width, height, dryFloorCells, anchor, referenceHeight) : null;
     const visited = new Uint8Array(cells.length);
@@ -1947,7 +2353,7 @@ function fitGroundAnchoredFaces(width, height, cells, anchor, referenceHeight, r
         localShorePins.set(i,pins);
         return pins;
     }
-    const pinAt = i => cells[i]?.authoredHeight ?? (anchor[i] ? referenceHeight : undefined);
+    const pinAt = i => cells[i]?.publishedBase ?? cells[i]?.authoredHeight ?? (anchor[i] ? referenceHeight : undefined);
     const eastRimPins = j => {
         const x=j%width, rim=cells[j-1];
         if (cells[j].eastDepth!==2 || !x || !rim.obstacle || rim.flips!==0 ||
@@ -2323,7 +2729,7 @@ function fitGroundAnchoredFaces(width, height, cells, anchor, referenceHeight, r
                     proposeSeed(cells[j].shoreLower,base+waterContactRise(cells[j]));
                     proposeSeed(cells[j].drySecondLower,base);
                     proposeSeed(cells[j].shoreUpper,base+(cells[j].shoreUpperRise ?? 32));
-                } else if (cells[j].southCrest && !southFootGround.has(shoreGround(j-width))) {
+                } else if (cells[j].southCrest && j>=width && !southFootGround.has(shoreGround(j-width))) {
                     const k = j-width;
                     if (cells[k]?.placedId === SOUTH_DIRT_PLATEAU) proposeSeed(k,base+relative(j));
                 } else if (cells[j].eastCrest && j%width && EAST_BANK_LAND.has(cells[j-1].placedId)) {
@@ -2426,11 +2832,237 @@ function fitGroundAnchoredFaces(width, height, cells, anchor, referenceHeight, r
         else applyFit(j,h);
     }
     const applyReturn = (j,h) => {
-        if (anchor[j] || faceStatus[j]===1) return;
+        if (anchor[j] || faceStatus[j]===1 || cells[j].publishedBase !== undefined) return;
         applyFit(j,h);
         faceStatus[j]=1;
         stats.solvedTiles++;
     };
+    const stoneContacts = new Map();
+    for (const {wall,lower,rim,crestStep} of stoneRuns) {
+        const pins=shoreContactPins(lower);
+        const base=pins.size===1 ? pins.values().next().value :
+            !pins.size && drySideGround.assigned[lower] && !drySideGround.conflicts[lower] ? drySideGround.heights[lower] : undefined;
+        if (base===undefined) continue;
+        const [fx,fy]=cells[wall[0]].planeFacing;
+        const values=wall.map((j,n)=>base+wallPlaneRise(fx,fy,-n*fx,-n*fy));
+        const crest=base+crestStep;
+        if (wall.some((j,n)=>(pinAt(j) ?? values[n])!==values[n] || faceStatus[j]===3 ||
+            faceStatus[j]===1 && result.heights[j]!==values[n]) || rim.some(j=>(pinAt(j) ?? crest)!==crest)) continue;
+        wall.forEach((j,n)=>applyReturn(j,values[n]));
+        for (const [j,h] of [[lower,base],...rim.map(j=>[j,crest])]) {
+            if (!stoneContacts.has(j)) stoneContacts.set(j,new Set());
+            stoneContacts.get(j).add(h);
+        }
+    }
+    // A pinned rail end can replace the crest of a two-step side wall.
+    // Require the matching rail immediately along its contour, and keep
+    // the contact local when the outside floor has no independent pin.
+    for (let i=0; i<cells.length; i++) {
+        const foot=cells[i], phase=DRY_SIDE_FOOT.indexOf(foot.placedId), fx=foot.planeFacing?.[0], x=i%width;
+        if (phase<0 || !foot.eastWall || !fx || foot.flips>1 || x+fx<0 || x+fx>=width || x-2*fx<0 || x-2*fx>=width) continue;
+        const lower=i+fx, body=i-fx, end=i-2*fx, cap=cells[end], h=pinAt(end);
+        if (!cells[lower].dryGround || cells[body].planeFacing?.[0]!==fx || cells[body].flips!==foot.flips ||
+            !EAST_BANK_BODY[phase].has(cells[body].placedId) || !cap.obstacle || cap.placedId!=='v1:4bpp:6f390c1d0ac9eb83' ||
+            h===undefined || ![-width,width].some(d=>cells[end+d]?.placedId===STONE_SIDE_RAIL &&
+                cells[end+d].planeFacing?.[0]===fx && pinAt(end+d)===h)) continue;
+        const base=h-32;
+        if ([...shoreContactPins(lower)].some(pin=>pin!==base) || (pinAt(i) ?? base)!==base ||
+            (pinAt(body) ?? base+16)!==base+16 || [i,body].some(j=>faceStatus[j]===3 ||
+                faceStatus[j]===1 && result.heights[j]!==base+(j===body?16:0))) continue;
+        applyReturn(i,base);
+        applyReturn(body,base+16);
+    }
+    for (const [j,values] of stoneContacts) if (values.size===1) {
+        const [h]=values;
+        if (pinAt(j)===undefined) applyFit(j,h);
+        if (traversal && cells[j].dryGround) proposeSeed(j,h);
+    }
+    // The clipped side toe still touches the same independent lawn. Its
+    // mixed corner is the next step of the fitted side body above it.
+    for (const {wall} of stoneRuns) {
+        if (wall.length!==2) continue;
+        const [foot,body]=wall, fx=cells[foot].planeFacing[0];
+        if (faceStatus[foot]!==1 || faceStatus[body]!==1) continue;
+        const base=result.heights[foot];
+        for (const d of [-width,width]) {
+            for (let j=foot+d; cells[j]; j+=d) {
+                const c=cells[j], lower=j+fx, end=j-fx;
+                if (!DRY_SIDE_FOOT.includes(c.placedId) || c.planeFacing?.[0]!==fx ||
+                    !cells[lower]?.dryGround || !drySideGround.assigned[lower] ||
+                    drySideGround.conflicts[lower] || drySideGround.heights[lower]!==base ||
+                    !(cells[end]?.facing || cells[end]?.mixedSouthCorner) || (pinAt(j) ?? base)!==base) break;
+                applyReturn(j,base);
+                if (cells[end].placedId===DIAGONAL_SHORE_TURN && cells[end].mixedSouthCorner &&
+                    cells[end].flips===Number(fx<0) && (pinAt(end) ?? base+16)===base+16) applyReturn(end,base+16);
+            }
+        }
+    }
+    // A turn can clip several columns of a short or repeated south bank. Complete
+    // each contour from a solved row, checking the artwork phase all the
+    // way to the transverse face. Collect both sides before applying fits.
+    const turnRows = new Map();
+    // A pinned inside corner may replace the foot of a short south return.
+    // Match the full neighboring column before fitting the clipped row.
+    for (let i=width; i<cells.length; i++) {
+        const corner=cells[i], d=corner.cornerFacing?.[0], x=i%width, base=pinAt(i);
+        if (!d || corner.cornerFacing[1]!==1 || corner.placedId!=='v1:4bpp:bf9b2cc06dc809e8' ||
+            base===undefined || x+d<0 || x+d>=width) continue;
+        const foot=i+d, lower=foot+width, turn=i-width;
+        if (cells[foot].southRow!==0 || cells[foot-width].southRow!==1 || cells[foot-2*width]?.southRow!==2 ||
+            cells[foot-3*width]?.southRow!==3 || !cells[lower]?.dryGround || !ground.assigned[lower] ||
+            ground.conflicts[lower] || ground.heights[lower]!==base || !cells[turn].southWall ||
+            cells[turn].flips!==corner.flips || SOUTH_DIRT_TURN_ROWS.get(cells[turn].placedId)!==1 ||
+            (pinAt(turn) ?? base+DIRT_SLOPE)!==base+DIRT_SLOPE) continue;
+        applyReturn(turn,base+DIRT_SLOPE);
+    }
+    for (let i=0; i<cells.length; i++) {
+        const depth = cells[i].repeatedSouthDepth ?? cells[i].southDepth;
+        if (depth === undefined || faceStatus[i] !== 1) continue;
+        const row = depth%4, expected = depth && !row ? SOUTH_DIRT_SPLICE : row;
+        const h = result.heights[i], start = i-i%width, end = start+width;
+        for (const d of [-1,1]) {
+            const strip = [];
+            let endsAtTurn = false;
+            for (let j=i+d; j>=start && j<end; j+=d) {
+                const c = cells[j];
+                if (c.singleWall && c.planeFacing?.[0]===-d && c.planeFacing[1]===0) {
+                    endsAtTurn = true;
+                    break;
+                }
+                if (faceStatus[j] || c.dirtFace || c.publishedBase !== undefined) break;
+                const turnRow = SOUTH_DIRT_TURN_ROWS.get(c.placedId);
+                const facesBank = c.southWall && (c.southRow===expected || turnRow===row);
+                const corner = c.mixedSouthCorner && c.flips===Number(d===1) && turnRow===row;
+                if ((!facesBank && !corner) || (pinAt(j) ?? h)!==h) break;
+                strip.push(j);
+                if (corner) {
+                    const side = cells[j+d];
+                    endsAtTurn = j+d>=start && j+d<end && side.singleWall &&
+                        side.planeFacing?.[0]===-d && side.planeFacing[1]===0;
+                    break;
+                }
+            }
+            if (!endsAtTurn) continue;
+            for (const j of strip) {
+                if (!turnRows.has(j)) turnRows.set(j,{depths:new Set(), heights:new Set()});
+                turnRows.get(j).depths.add(depth);
+                turnRows.get(j).heights.add(h);
+            }
+        }
+    }
+    for (const [j, {depths,heights}] of turnRows) {
+        if (depths.size===1 && heights.size===1) applyReturn(j,heights.values().next().value);
+    }
+    // A repeated south bank can end at a pinned stone rim even when its
+    // bottom corner is clipped. Fit the straight columns first, then use
+    // their verified contour for the neighboring corner or clipped body.
+    const repeatedRimFeet = new Map();
+    for (let i=9*width;i<cells.length-width;i++) {
+        if (cells[i].southRow!==0 || !cells[i+width].dryGround) continue;
+        const rim=i-8*width, base=pinAt(rim)-8*DIRT_SLOPE;
+        if (!Number.isFinite(base) || SOUTH_DIRT_RIM_TOP.get(cells[rim].placedId)!==cells[rim-width].placedId ||
+            cells[rim].flips!==cells[rim-width].flips ||
+            ![1,2,3,SOUTH_DIRT_SPLICE,1,2,3].every((row,n)=>cells[i-(n+1)*width].southRow===row)) continue;
+        const pins=shoreContactPins(i+width);
+        const foot=pinAt(i) ?? repeatedLower(i+width,pins);
+        if (foot!==base || [...pins].some(h=>h!==base) ||
+            Array.from({length:8},(_,n)=>i-n*width).some((j,n)=>(pinAt(j) ?? base+n*DIRT_SLOPE)!==base+n*DIRT_SLOPE ||
+                faceStatus[j]===1 && result.heights[j]!==base+n*DIRT_SLOPE)) continue;
+        repeatedRimFeet.set(i,base);
+        for (let n=0;n<8;n++) applyReturn(i-n*width,base+n*DIRT_SLOPE);
+    }
+    for (const [i,base] of repeatedRimFeet) for (const d of [-1,1]) {
+        for (let j=i+d; Math.floor(j/width)===Math.floor(i/width) && !repeatedRimFeet.has(j); j+=d) {
+            const body=j-width,h=base+DIRT_SLOPE, foot=cells[j];
+            const corner=foot.cornerFacing?.[0]===-d && foot.cornerFacing[1]===1 && SOUTH_DIRT_TURN_ROWS.get(foot.placedId)===0;
+            if (corner ? !cells[body].southWall || cells[body].flips!==foot.flips || SOUTH_DIRT_TURN_ROWS.get(cells[body].placedId)!==1 :
+                foot.southRow!==0 || cells[body].southRow!==1) break;
+            if (cells[j-2*width].southRow!==2 || cells[j-3*width].southRow!==3 ||
+                cells[j-4*width].southRow!==SOUTH_DIRT_SPLICE || (pinAt(j) ?? base)!==base || (pinAt(body) ?? h)!==h) break;
+            if (!corner) {
+                const lower=j+width,pins=shoreContactPins(lower);
+                if (!cells[lower].dryGround || [...pins].some(v=>v!==base) || (pinAt(j) ?? repeatedLower(lower,pins))!==base) break;
+            }
+            applyReturn(body,h);
+            if (corner) break;
+        }
+    }
+    function repeatedLower(lower,pins) {
+        // The paired stair's terminal tread meets this floor strip. The
+        // higher pinned treads/rails belong to the stair, not the bank.
+        const x=lower%width;
+        for (const d of [-1,1]) for (let distance=0; distance<=1; distance++) {
+            const edge=lower+d*distance;
+            if (x+d*(distance+3)<0 || x+d*(distance+3)>=width || !cells[edge].dryGround) continue;
+            const rail=edge+d, tread=rail+2*d, end=tread+width, h=pinAt(end);
+            if (cells[rail].placedId==='v1:4bpp:88cd234aa3f911b7' &&
+                cells[rail+width]?.placedId==='v1:4bpp:667969c5c22fa87d' &&
+                cells[tread].stoneStair && cells[end]?.stoneStair && h!==undefined &&
+                [...pins].every(pin=>pin===h)) return h;
+        }
+        if (pins.size) return pins.size===1 ? pins.values().next().value : undefined;
+        if (drySideGround?.assigned[lower] && !drySideGround.conflicts[lower]) return drySideGround.heights[lower];
+        const component=dryFootGroup(lower).pins;
+        if (component.size===1) return component.values().next().value;
+    }
+    // The two halves of the same stone rim share a placement base. Verify
+    // the stack against its pinned lower half and the fitted body below it.
+    const fittedRimTops = new Set();
+    // Apply the exact crest contacts without launching a new floor walk:
+    // the stone rim does not establish the level of the surrounding terrain.
+    const fitRimLand = (j,h) => {
+        if (cells[j]?.dryGround && !cells[j].dirtFace && pinAt(j)===undefined) applyFit(j,h);
+    };
+    for (let i=width; i<cells.length-width; i++) {
+        const rim = cells[i], top = cells[i-width], body = i+width;
+        const h = pinAt(i);
+        if (h===undefined || !rim.obstacle || !top.obstacle || rim.flips>1 || top.flips!==rim.flips ||
+            SOUTH_DIRT_RIM_TOP.get(rim.placedId)!==top.placedId || faceStatus[body]!==1) continue;
+        const depth = cells[body].repeatedSouthDepth ?? turnRows.get(body)?.depths.values().next().value;
+        if (depth%4!==3 ||
+            result.heights[body]+DIRT_SLOPE!==h || (pinAt(i-width) ?? h)!==h) continue;
+        if (pinAt(i-width)===undefined) applyFit(i-width,h);
+        fittedRimTops.add(i-width);
+        fitRimLand(i-2*width,h);
+    }
+    // An exposed crest between rim pieces supports the adjoining floor trim
+    // at the same height. Restrict the join to the lip and its next floor tile.
+    for (let i=2*width; i<cells.length-width; i++) {
+        const lip = i-width, h = pinAt(i), x = i%width;
+        if (h===undefined || cells[i].southRow!==4 || cells[i+width].shoreUpper!==i ||
+            faceStatus[i+width]!==1 || cells[lip].placedId!==SOUTH_SHORE_LAND || !cells[lip].dryGround ||
+            ![-1,1].some(d => x+d>=0 && x+d<width && fittedRimTops.has(lip+d) && result.heights[lip+d]===h)) continue;
+        fitRimLand(lip,h);
+        if ((pinAt(lip) ?? h)===h && cells[i-2*width].placedId===DRY_NORTH_DIAGONAL.plainLower) {
+            fitRimLand(i-2*width,h);
+        }
+    }
+    // A shoreline's side-to-diagonal turn can replace the side body with a
+    // mixed corner. Fit it from the same-foot water contact and the solved
+    // diagonal crest, never by stepping between the two wall orientations.
+    for (let i=width;i<cells.length-width;i++) {
+        const c=cells[i], f=c.flips, x=i%width;
+        if (!c.mixedSouthCorner || f>1 || faceStatus[i]===1) continue;
+        const d=f ? 1 : -1, foot=i-d, water=foot-d, cap=i+d;
+        if (x-2*d<0 || x-2*d>=width || x+d<0 || x+d>=width ||
+            cells[foot]?.placedId!==EAST_BANK_FOOT || !cells[foot].eastWall || cells[foot].flips!==(f|2) ||
+            cells[water]?.placedId!==EAST_BANK_WATER || !cells[water].water || cells[water].flips!==(f|2) ||
+            !sameSolvedSide(foot-width,d,f) || cells[cap]?.placedId!==DIAGONAL_SHORE_CAP[f] ||
+            cells[cap].flips!==0 || faceStatus[cap]!==1 || cells[cap].shoreRise===undefined) continue;
+        const waterPins=shoreContactPins(water);
+        const base=waterPins.size===1 ? waterPins.values().next().value :
+            !waterPins.size && ground.assigned[water] && !ground.conflicts[water] ? ground.heights[water] : undefined;
+        const middle=base+16;
+        if (base===undefined || result.heights[cap]!==base+32 || (pinAt(i) ?? middle)!==middle ||
+            (pinAt(foot) ?? base)!==base) continue;
+        applyReturn(i,middle);
+    }
+    function sameSolvedSide(foot,d,f) {
+        const body=foot+d,crest=foot+2*d;
+        return faceStatus[foot]===1 && cells[foot]?.placedId===EAST_BANK_FOOT && cells[foot].flips===f &&
+            cells[body]?.eastWall && cells[body].flips===(f?1:0) && EAST_BANK_BODY[0].has(cells[body].placedId) &&
+            cells[crest]?.placedId===(f?WEST_BANK_CREST:EAST_BANK_CREST) && cells[crest].flips===0 && faceStatus[crest]===1;
+    }
     // The mixed join, its terminal side foot, and the diagonal splice
     // each occupy one slot on the verified southwest face. Match each
     // assembly, then project only that slot (not the adjoining side wall).
@@ -2472,6 +3104,135 @@ function fitGroundAnchoredFaces(width, height, cells, anchor, referenceHeight, r
         return pins.size===1 ? pins.values().next().value : !pins.size && drySideGround?.assigned[k] &&
             !drySideGround.conflicts[k] ? drySideGround.heights[k] : undefined;
     };
+    // A statue can also cover the inner edge of the adjoining side wall.
+    // Verify its two-row phase against the exposed, pinned side crest, then
+    // use the exact pins along that crest. Any independent evidence on
+    // the lower floor must agree with the two-step side profile.
+    for (const base of statueStarts) {
+        if (base%width<3) continue;
+        const end=base-2, h=pinAt(base), lower=h-32;
+        if (![4,5].every(n=>{
+            const j=end-n*width, crest=cells[j+2], phase=sidePrefix(j);
+            return phase>=0 && crest?.placedId===WEST_BANK_CREST && crest.flips===2*phase && pinAt(j+2)===h;
+        })) continue;
+        for (let n=0;n<4;n++) {
+            const j=end-n*width, footContact=j-1;
+            if (sidePrefix(j)<0 || !cells[footContact]?.dryGround || !cells[j+2].obstacle || pinAt(j+2)!==h ||
+                drySideGround.conflicts[footContact] || [...shoreContactPins(footContact)].some(value=>value!==lower) ||
+                (dryBase(footContact) ?? lower)!==lower ||
+                (pinAt(j) ?? lower)!==lower || (pinAt(j+1) ?? lower+16)!==lower+16) continue;
+            applyReturn(j,lower);
+            applyReturn(j+1,lower+16);
+        }
+    }
+    // A freestanding outdoor mound can have a two-row north face clipped by
+    // mirrored diagonal returns, with its side crests against object artwork
+    // rather than inland floor. Use only the common wall-free outer floor;
+    // require both complete returns and the two-step side profile.
+    const independentFloor = k => {
+        if (!cells[k]?.dryGround) return undefined;
+        const local=shoreContactPins(k);
+        if (local.size) return local.size===1 ? local.values().next().value : undefined;
+        const component=dryFootGroup(k);
+        if (component.pins.size) return component.pins.size===1 ? component.pins.values().next().value : undefined;
+        return ground.assigned[k] && !ground.conflicts[k] ? ground.heights[k] : undefined;
+    };
+    for (let i=width;i<cells.length-3*width;i++) {
+        const x=i%width, start=cells[i];
+        if (x<2 || !DRY_NORTH_FOOT.has(start.placedId) || !start.northWall || start.flips>1 ||
+            cells[i-1]?.placedId!=='v1:4bpp:413d14c7a8246310' || cells[i-1].flips!==1) continue;
+        let end=i;
+        while (end%width<width-2 && DRY_NORTH_FOOT.has(cells[end]?.placedId) &&
+            cells[end].northWall && cells[end].flips<=1) end++;
+        const span=end-i;
+        if (span<2 || cells[end]?.placedId!=='v1:4bpp:413d14c7a8246310' || cells[end].flips!==0) continue;
+        const same=(j,id,flip)=>cells[j]?.placedId===id && cells[j].flips===flip && cells[j].resolved;
+        const foot='v1:4bpp:413d14c7a8246310',toe=DRY_NORTH_DIAGONAL.spliceFoot;
+        if (!same(i-2+width,foot,1) || !same(end+1+width,foot,0) ||
+            !same(i-3+2*width,toe,1) || !same(end+2+2*width,toe,0) ||
+            !same(i-2+2*width,'v1:4bpp:0b1ce67e241f42cf',1) ||
+            !same(end+1+2*width,'v1:4bpp:0b1ce67e241f42cf',0)) continue;
+        if (!Array.from({length:span-2},(_,n)=>i+1+n).every(j=>cells[j+width]?.northRow===3)) continue;
+        const sideY=i+3*width, left=sideY-3, right=end+2+3*width;
+        const pairedSides=[];
+        for (let row=0;row<cells.length/width-Math.floor(sideY/width);row++) {
+            const l=left+row*width,r=right+row*width,p=DRY_SIDE_FOOT.indexOf(cells[l]?.placedId);
+            if (p<0 || !cells[l].eastWall || cells[l].flips!==1 || cells[r]?.placedId!==cells[l].placedId ||
+                !cells[r].eastWall || cells[r].flips!==0 || !cells[l+1]?.eastWall || cells[l+1].flips!==1 ||
+                !EAST_BANK_BODY[p].has(cells[l+1].placedId) || !cells[r-1]?.eastWall || cells[r-1].flips!==0 ||
+                !EAST_BANK_BODY[p].has(cells[r-1].placedId) || !isCellCrest(l+2,WEST_BANK_CREST,2*p) ||
+                !isCellCrest(r-2,EAST_BANK_CREST,2*p)) break;
+            pairedSides.push([l,r]);
+        }
+        const completeSideRows=pairedSides.slice();
+        // The lower two rows turn into the established south-return artwork.
+        // Only extend the toes: the corner and diagonal belong to their own
+        // already fitted face and are never used as height donors.
+        const turnRow=pairedSides.length;
+        if (turnRow>=2) for (let n=0;n<2;n++) {
+            const row=turnRow+n,l=left+row*width,r=right+row*width,p=DRY_SIDE_FOOT.indexOf(cells[l]?.placedId);
+            const endId=n===0?'v1:4bpp:0864d183c817164c':'v1:4bpp:64daa9c9f0e46711';
+            if (p<0 || !cells[l].eastWall || cells[l].flips!==1 || cells[r]?.placedId!==cells[l].placedId ||
+                !cells[r].eastWall || cells[r].flips!==0 || !same(l+1,endId,1) || !same(r-1,endId,0)) break;
+            pairedSides.push([l,r]);
+        }
+        function isCellCrest(j,id,flip) {
+            return cells[j]?.placedId===id && cells[j].flips===flip && cells[j].singleWall;
+        }
+        if (pairedSides.length<2) continue;
+        const targets=[...Array.from({length:span},(_,n)=>i+n),i-1,end,i-2+width,end+1+width,
+            i-3+2*width,end+2+2*width,...pairedSides.flat()];
+        const contacts=[...Array.from({length:span+2},(_,n)=>i-1+n-width),i-2,i+span+1,
+            i-3+width,end+2+width,i-4+2*width,end+3+2*width,
+            ...pairedSides.flatMap(([l,r])=>[l-1,r+1])];
+        const values=contacts.map(independentFloor);
+        if (values.some(v=>v===undefined || v!==values[0])) continue;
+        const base=values[0];
+        // The matched cardinal cross-sections have their own 16-unit wall
+        // plane. Their inner surfaces do not borrow the north or diagonal
+        // wall's height; use the same independently established foot datum.
+        const profile=[...targets.map(j=>[j,base]),...completeSideRows.flatMap(([l,r])=>
+            [[l+1,base+16],[r-1,base+16],[l+2,base+32],[r-2,base+32]])];
+        if (profile.some(([j,h])=>(pinAt(j) ?? h)!==h || faceStatus[j]===1 && result.heights[j]!==h)) continue;
+        for (const [j,h] of profile) {
+            if (anchor[j] || faceStatus[j]===1 || cells[j].publishedBase !== undefined) continue;
+            // Project only the independently verified side and foot cells;
+            // do not start a traversal into the object or adjoining returns.
+            result.heights[j]=h;result.assigned[j]=1;result.conflicts[j]=0;
+            for (const field of ['processed','stopReasons','firstArrival','acceptedArrivals','conflictArrivals']) result[field][j]=0;
+            faceStatus[j]=1;stats.solvedTiles++;isolatedFeet.set(j,h);
+        }
+    }
+    for (let i=0;i<cells.length;i++) {
+        const fit=cells[i].pinnedDrySide;
+        if (!fit || !cells[fit.lower]?.dryGround) continue;
+        const base=dryBase(fit.lower), crestPin=pinAt(fit.crest);
+        if (base===undefined || crestPin!==base+fit.rise) continue;
+        const run=[];
+        for (let j=i; ; j+=fit.step) {
+            const h=base+wallPlaneRise(-fit.step,0,j-i,0);
+            run.push([j,h]);
+            if (j===fit.crest) break;
+        }
+        if (run.some(([j,h])=>(pinAt(j) ?? h)!==h || faceStatus[j]===1 && result.heights[j]!==h)) continue;
+        for (const [j,h] of run) applyReturn(j,h);
+    }
+    // At a cropped north-bank return, the last straight foot can touch an
+    // explicitly pinned floor while its lower rows are replaced by the
+    // diagonal turn. The foot takes only that floor's base; no wall-to-wall
+    // height transfer or extrapolation of the unverified body is allowed.
+    for (let i=width;i<cells.length-width;i++) {
+        const c=cells[i], x=i%width, lower=i-width;
+        if (x===0 || x+1>=width || !DRY_NORTH_FOOT.has(c.placedId) || !c.northWall || c.flips>1 ||
+            !cells[lower]?.dryGround || pinAt(lower)===undefined || cells[i+width]?.northRow!==2) continue;
+        const previous=cells[i-1], next=cells[i+1];
+        if (!DRY_NORTH_FOOT.has(previous.placedId) || !previous.northWall || previous.flips>1 ||
+            cells[lower-1]?.placedId!==DRY_NORTH_SHELF ||
+            pinAt(lower-1)!==pinAt(lower) || !next.singleWall || next.facing?.[0]!==-1 || next.facing[1]!==-1 ||
+            ![...DRY_NORTH_DIAGONAL.body,SHORT_NORTH_DIAGONAL[2],SHORT_NORTH_DIAGONAL[3]].includes(next.placedId)) continue;
+        const base=pinAt(lower);
+        if ((pinAt(i) ?? base)===base) applyReturn(i,base);
+    }
     for (let i=0;i<cells.length;i++) {
         const c=cells[i], p=DRY_SIDE_FOOT.indexOf(c.placedId), x=i%width;
         if (p<0 || !c.eastWall || c.flips!==1 || !x || cells[i].dryBank) continue;
@@ -2667,9 +3428,30 @@ function fitGroundAnchoredFaces(width, height, cells, anchor, referenceHeight, r
         applyFit(i+width,upper);
         applyFit(i+2*width,upper);
     }
-    return {faceStatus, stats};
+    fitCardinalTurns(width,cells,faceStatus,result.heights,pinAt,applyReturn);
+    for (const {profile,contacts} of pillars) {
+        const datums = new Set();
+        for (const j of contacts) {
+            const local=shoreContactPins(j);
+            if (local.size) for (const h of local) datums.add(h);
+            else if (drySideGround?.assigned[j] && !drySideGround.conflicts[j]) datums.add(drySideGround.heights[j]);
+        }
+        for (const [j,rise] of profile) if (pinAt(j)!==undefined) datums.add(pinAt(j)-rise);
+        const [base]=datums;
+        if (datums.size!==1) {
+            for (const j of profile.keys()) faceStatus[j]=datums.size>1 ? 3 : 2;
+            continue;
+        }
+        if (traversal) for (const j of contacts) proposeSeed(j,base);
+        for (const [j,rise] of profile) {
+            applyReturn(j,base+rise);
+            isolatedFeet.set(j,base+rise);
+        }
+    }
+    return {faceStatus, stats, isolatedFeet};
 
     function applyFit(j, value) {
+        if (cells[j].publishedBase !== undefined) return;
         if (traversal) traversal.heights[j] = value;
         result.heights[j] = value;
         result.assigned[j] = 1;
@@ -2720,6 +3502,12 @@ function calculateHeights(input, progress = () => {}) {
             throw Error('Invalid authored placement height');
         authoredHeights.set(`${entry.x}:${entry.y}`, entry.height);
     }
+    const rampRows = new Map();
+    if (fitFaces && input.world === 'light') for (const row of input.northWallRamps ?? []) {
+        const [x,y,,,base,rise,control] = row;
+        if (Number.isInteger(x) && Number.isInteger(y) && Number.isInteger(base) &&
+            Number.isInteger(control) && [-16,0,64].includes(rise)) rampRows.set(`${x}:${y}`,row);
+    }
     let anchors = 0, unknownRoles = 0, missingSources = 0, missingFacings = 0, contextDependent = 0;
     progress('Resolving visible placement facings and explicit reference…');
     for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
@@ -2761,12 +3549,30 @@ function calculateHeights(input, progress = () => {}) {
                 a?.role === 'wall' && a.normals?.length === 1 && a.normals[0] === 'north');
         const planeFacing = wall && !a.context_dependent && normal ? facing ?? ({north:[0,-1],south:[0,1],east:[1,0],west:[-1,0]})[normal]?.map(
             (component,axis)=>component*(flips & (1<<axis)?-1:1)) : undefined;
+        const horizontalCornerNormal = a?.normals?.find(n => n === 'east' || n === 'west');
+        const verticalCornerNormal = a?.normals?.find(n => n === 'north' || n === 'south');
+        const cardinalCorner = fitFaces && a?.role === 'wall_corner' && !a.context_dependent && a.normals?.length === 2 &&
+            !!horizontalCornerNormal && !!verticalCornerNormal;
+        const cornerFacing = cardinalCorner ? [
+            (horizontalCornerNormal === 'east' ? 1 : -1)*(flips & 1 ? -1 : 1),
+            (verticalCornerNormal === 'south' ? 1 : -1)*(flips & 2 ? -1 : 1),
+        ] : undefined;
+        const key = `${x+x0}:${y+y0}`;
+        const candidate = rampRows.get(key);
+        const northWall = singleWall && normal === 'north' && !(flips & 2);
+        const dryGround = a?.role === 'floor' && !a.water && !a.context_dependent;
+        const northRamp = candidate && candidate[2] === tile?.placedId && candidate[3] === flips &&
+            (candidate[5] === -16 || (authoredHeights.get(key) ?? null) === candidate[7]) &&
+            (northWall || candidate[5] === 0 && (dryGround || water)) ? candidate : undefined;
         cells.push({north: north[i], east: east[i], facing, planeFacing, weight,
+            northRamp, publishedBase:northRamp && northRamp[5] !== -16 ? northRamp[4]/3 : undefined,
+            genericPreview:fitFaces,
             southDoorway:a?.role === 'doorway' && !a.context_dependent && a.normals?.length === 1 && a.normals[0] === 'south',
             placedId:tile?.placedId, flips, singleWall, southWall, obstacle:a?.role === 'obstacle',
             eastWall:singleWall && a.normals[0] === 'east',
             westWall:singleWall && a.normals[0] === 'west',
-            northWall:singleWall && a.normals[0] === 'north' && !(flips & 2),
+            northWall,
+            cardinalCorner, cornerFacing,
             mixedSouthCorner:a?.role === 'wall_corner' && !a.context_dependent &&
                 a.normals?.length === 2 && a.normals.includes('south') && a.normals.includes('east'),
             tileId:grid.getUint32(offset,true),diagonal:isDiagonal(a),
@@ -2777,12 +3583,30 @@ function calculateHeights(input, progress = () => {}) {
                 a.normals?.[0] === 'south_east' && !!facing && !a.context_dependent &&
                 (dirtFoot || DIRT_RAMP.has(tile.placedId) || (flips === 0 && SE_DIRT_END.has(tile.placedId))),
             northRow: northBankRole ? northRow : undefined, water,
-            dryGround: a?.role === 'floor' && !a.water && !a.context_dependent,
+            dryGround, contextualFloor:a?.role === 'floor' && !!a.context_dependent && !a.water,
             resolved: !!tile && knownRole && (!wall || !!knownNormals && (!isDiagonal(a) || !!facing))});
         if (preset ? x + x0 < 256 && y + y0 >= 492 && tile?.sand : x + x0 === ref.x && y + y0 === ref.y) {
             anchor[i] = 1; anchors++;
         }
     }
+    if (fitFaces) for (let i=0; i<cells.length; i++) {
+        // Verify the paired tread art and both rails on this row. The left
+        // tread is also used in other assemblies; its ID alone is not enough.
+        const x=i%width;
+        if (x<2 || x+3>=width || !STONE_STAIR_TREADS.every((id,n)=>
+            cells[i+n].dryGround && cells[i+n].placedId===id && cells[i+n].flips===0) ||
+            ![-2,-1,2,3].every(d=>cells[i+d].obstacle && STONE_STAIR_RAILS.has(cells[i+d].placedId))) continue;
+        for (const tread of [cells[i],cells[i+1]]) {
+            tread.stoneStair=true;
+            tread.dryGround=false;
+        }
+    }
+    if (rampRows.size) {
+        linkPublishedNorthRamps(cells,width);
+        linkShortNorthRampEnds(cells,width);
+    }
+    if (fitFaces) linkNorthStoneRims(cells,width);
+    const pillars = fitFaces ? identifyDirtPillars(cells,width) : [];
     progress('Propagating directional wavefront with diagonal wall crossings (no interpolation)…');
     const referenceHeight = preset ? 0 : ref.height;
     let result = diagonalWalk(width, height, cells, anchor, referenceHeight);
@@ -2805,13 +3629,13 @@ function calculateHeights(input, progress = () => {}) {
     if (fitFaces) {
         progress('Preview: fitting dirt-wall faces to lower ground contacts…');
         const traversal = traverseFits ? {heights:new Float64Array(cells.length).fill(NaN), proposals:new Map()} : undefined;
-        faceFit = fitGroundAnchoredFaces(width,height,cells,anchor,referenceHeight,result,traversal,x0);
+        faceFit = fitGroundAnchoredFaces(width,height,cells,anchor,referenceHeight,result,traversal,x0,pillars);
         if (traversal) {
             const seeds = new Map();
             let conflictingContacts = 0;
             for (const [i,values] of traversal.proposals) {
                 const [value] = values;
-                const fixed = cells[i].authoredHeight ?? (anchor[i] ? referenceHeight : traversal.heights[i]);
+                const fixed = cells[i].publishedBase ?? cells[i].authoredHeight ?? (anchor[i] ? referenceHeight : traversal.heights[i]);
                 if (values.size !== 1 || Number.isFinite(fixed) && Math.abs(fixed-value) > 1e-9) {
                     conflictingContacts++;
                     continue;
@@ -2822,11 +3646,26 @@ function calculateHeights(input, progress = () => {}) {
             progress('Preview: traversing from verified wall contacts…');
             result = diagonalWalk(width,height,cells,anchor,referenceHeight,{heights:traversal.heights,seeds});
             for (let i=0; i<cells.length; i++) if (Number.isFinite(traversal.heights[i])) {
-                result.heights[i] = cells[i].authoredHeight ?? (anchor[i] ? referenceHeight : traversal.heights[i]);
+                result.heights[i] = cells[i].publishedBase ?? cells[i].authoredHeight ?? (anchor[i] ? referenceHeight : traversal.heights[i]);
                 result.assigned[i] = 1;
             }
             adjacent = fillWalls(result);
+            for (const [i,h] of faceFit.isolatedFeet) {
+                result.heights[i]=h;result.assigned[i]=1;result.conflicts[i]=0;
+                for (const field of ['processed','stopReasons','firstArrival','acceptedArrivals','conflictArrivals']) result[field][i]=0;
+            }
             fittedWalk = {contacts:seeds.size, conflictingContacts};
+        }
+        // Keep existing tread pins visible without using them as flat seeds.
+        for (let i=0; i<cells.length; i++) if ((cells[i].stoneStair || cells[i].dirtPillar) && cells[i].authoredHeight!==undefined) {
+            result.heights[i]=cells[i].authoredHeight;
+            result.assigned[i]=1;
+        }
+        // Clipped ramp rows can lack a legal arrival. Their guarded bases
+        // are still known, but do not launch an extra traversal from them.
+        for (let i = 0; i < cells.length; i++) if (!result.assigned[i] && cells[i].publishedBase !== undefined) {
+            result.heights[i] = cells[i].publishedBase;
+            result.assigned[i] = 1;
         }
         for (let i = 0; i < cells.length; i++) if (faceFit.faceStatus[i] === 1) {
             adjacent.count -= adjacent.filled[i];
@@ -2857,7 +3696,7 @@ function calculateHeights(input, progress = () => {}) {
         unknownRoles, missingSources, missingFacings, contextDependent, validatedGeometry: false}};
 }
 
-if (typeof module !== 'undefined') module.exports = {heightDeltas, isDiagonal, crossingFacing, eastwardSteps, westwardSteps, traversalDelta, diagonalWalk, filterContributions, anchoredWalk, calculateHeights, SAND_HASHES, ARRIVAL_OFFSETS};
+if (typeof module !== 'undefined') module.exports = {heightDeltas, isDiagonal, crossingFacing, eastwardSteps, westwardSteps, traversalDelta, groundAnchoredDelta, diagonalWalk, filterContributions, anchoredWalk, calculateHeights, SAND_HASHES, ARRIVAL_OFFSETS};
 if (typeof module !== 'undefined') module.exports.fillAdjacentWallHeights=fillAdjacentWallHeights;
 if (typeof module !== 'undefined') module.exports.wallPlaneRise=wallPlaneRise;
 if (typeof self !== 'undefined' && typeof self.postMessage === 'function') {

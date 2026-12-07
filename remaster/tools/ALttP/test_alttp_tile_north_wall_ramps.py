@@ -125,7 +125,7 @@ class NorthWallRampTest(unittest.TestCase):
             self.assertNotIn(509*512+outer, rows)
         pinned, counts = compile_ramps(*snapshot, {'offsets': {'light:435:510': 80}}, calculated)
         self.assertEqual(counts['clipped_end_authored_pins'], 1)
-        self.assertNotIn(509*512+436, pinned)
+        self.assertEqual(pinned[509*512+436][4:8], (160, 64, 64, 'none'))
         self.assertNotIn(510*512+435, pinned)
         self.assertIn(510*512+439, pinned)
 

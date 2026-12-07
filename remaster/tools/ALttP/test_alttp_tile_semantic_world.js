@@ -131,7 +131,7 @@ async function main(){
     assert.equal(vm.runInContext('readWorldWorkspace().worlds.light.view',reloaded),undefined);
     assert.equal(vm.runInContext('readWorldWorkspace().worlds.light.reference',reloaded),undefined);
     assert.equal(vm.runInContext('readWorldWorkspace().worlds.light.previousArea',reloaded),undefined);
-    reloaded.window.localStorage.getItem=()=>JSON.stringify({heightView:{worldHeight:'false',heightOpacity:2,heightAlgorithm:'unknown',worldWeights:true,worldCalculatedHeights:true}});
+    reloaded.window.localStorage.getItem=()=>JSON.stringify({heightView:{worldHeight:'false',heightOpacity:2,heightAlgorithm:'unknown',worldWeights:true,worldCalculatedHeights:true,hideNorthWallLabels:true}});
     assert.deepEqual(JSON.parse(vm.runInContext('JSON.stringify(readWorldWorkspace().heightView)',reloaded)),{worldWeights:false,worldCalculatedHeights:true});
     reloaded.window.localStorage={getItem(){throw Error('blocked');},setItem(){throw Error('blocked');}};
     vm.runInContext('readWorldWorkspace();saveWorldWorkspace();',reloaded);

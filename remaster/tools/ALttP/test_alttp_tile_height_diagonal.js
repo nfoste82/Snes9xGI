@@ -1,8 +1,122 @@
 'use strict';
 const assert = require('node:assert/strict');
-const {calculateHeights, crossingFacing, eastwardSteps, westwardSteps, traversalDelta, diagonalWalk, wallPlaneRise} = require('./alttp_tile_height_worker.js');
+const {calculateHeights, crossingFacing, eastwardSteps, westwardSteps, traversalDelta, groundAnchoredDelta, diagonalWalk, wallPlaneRise} = require('./alttp_tile_height_worker.js');
 const {heightPreviewColor,heightArrivalEdges,heightArrivalLabels} = require('./alttp_tile_height_ui.js');
 const floor = () => ({resolved:true,facing:null,north:0,east:0,weight:1});
+// A tall south bank can use a paired stone rim in place of the usual cap.
+// The lower body row still rises eight units from the independently pinned foot.
+for (const algorithm of ['ground-anchored','ground-anchored-walk']) {
+    const rows = [
+        ['caa7ae7d5137d3a4','north'], ['a17916435c3822e6','south'],
+        ['2603a210d0b621ac','south'], ['83925106af5bba01','south'], ['dfeb451b1999a076','south'],
+        ['1c3ad3ebef625776','south'], ['2603a210d0b621ac','south'], ['83925106af5bba01','south'],
+        ['dfeb451b1999a076','south'], ['7bcdc9d5b7243306','south'], [null,null],
+    ];
+    const tiles = rows.map(([id,normal]) => id ?
+        {placedId:`v1:4bpp:${id}`,annotation:{role:'wall',normals:[normal]}} : {annotation:{role:'floor'}});
+    const grid = new ArrayBuffer(rows.length*8), view = new DataView(grid);
+    for (let y=0; y<rows.length; y++) view.setUint32(y*8,y,true);
+    const input = {world:'light',algorithm,mode:'manual',grid,tiles,
+        bounds:{x0:0,y0:0,width:1,height:rows.length},reference:{world:'light',x:0,y:10,height:32},
+        authoredHeights:[{x:0,y:1,height:96},{x:0,y:9,height:32}]};
+    const result = calculateHeights(input);
+    assert.equal(result.heights[8],40);
+    assert.equal(result.conflicts[8],0);
+    const incompatible = calculateHeights({...input,authoredHeights:[{x:0,y:1,height:104},{x:0,y:9,height:32}]});
+    assert.equal(incompatible.heights[1],104);
+    assert.notEqual(incompatible.faceStatus[8],1);
+}
+// A pinned tread cannot establish the lower terrace's flat-floor height.
+// The same artwork without its paired rails remains ordinary floor.
+{
+    const width=6, height=4, grid=new ArrayBuffer(width*height*8), view=new DataView(grid);
+    const tiles=[null,
+        {placedId:'v1:4bpp:0f6b3286621fb511',annotation:{role:'floor'}},
+        {placedId:'v1:4bpp:ba65ff095c61d062',annotation:{role:'floor'}},
+        {placedId:'v1:4bpp:88cd234aa3f911b7',annotation:{role:'obstacle'}},
+        {annotation:{role:'floor'}},
+    ];
+    const set=(x,y,tile)=>view.setUint32((y*width+x)*8,tile,true);
+    set(2,0,4);
+    set(2,3,4);
+    for (const y of [1,2]) [3,3,1,2,3,3].forEach((tile,x)=>set(x,y,tile));
+    const input={world:'light',mode:'manual',grid,tiles,bounds:{x0:0,y0:0,width,height},
+        reference:{world:'light',x:2,y:0,height:64},authoredHeights:[{x:2,y:1,height:64}]};
+    for (const algorithm of ['ground-anchored','ground-anchored-walk']) {
+        const r=calculateHeights({...input,algorithm});
+        assert.equal(r.heights[width+2],64);
+        assert.equal(r.assigned[3*width+2],0);
+        const lower=calculateHeights({...input,algorithm,reference:{world:'light',x:2,y:3,height:32}});
+        assert.equal(lower.assigned[2],0);
+        assert.equal(lower.heights[3*width+2],32);
+    }
+    assert.equal(calculateHeights({...input,algorithm:'directional'}).heights[3*width+2],64);
+    set(0,1,0);
+    set(0,2,0);
+    assert.equal(calculateHeights({...input,algorithm:'ground-anchored-walk'}).heights[3*width+2],64);
+}
+// A corner uses the pitch of its matching cardinal face and ends the walk.
+{
+    const normals=['east','south'];
+    const tiles=[null,{annotation:{role:'wall',normals:['east']}},
+        {annotation:{role:'wall',normals:['south']}},
+        {annotation:{role:'wall_corner',normals}}, {annotation:{role:'floor'}}];
+    for (const algorithm of ['ground-anchored','ground-anchored-walk']) {
+        for (const [wall,dx,dy,flips,rise] of [[1,-1,0,0,16],[1,1,0,0,-16],
+            [1,1,0,1,16],[2,0,-1,0,8],[2,0,1,0,-8],[2,0,1,2,16]]) {
+            const grid=new ArrayBuffer(25*8), view=new DataView(grid);
+            const step=dx+5*dy, source=12, corner=source+step, beyond=corner+step;
+            view.setUint32(source*8,wall,true);
+            view.setUint32(corner*8,3,true);
+            view.setUint32(beyond*8,4,true);
+            view.setUint8(source*8+7,flips);
+            view.setUint8(corner*8+7,flips);
+            const input={world:'light',mode:'manual',algorithm,grid,tiles,
+                bounds:{x0:0,y0:0,width:5,height:5},reference:{world:'light',x:2,y:2,height:32}};
+            const result=calculateHeights(input);
+            assert.equal(result.heights[corner],32+rise);
+            assert.equal(result.stopReasons[corner]&128,128);
+            assert.equal(result.processed[corner],0);
+            assert.equal(result.assigned[beyond],0);
+            const pinned=calculateHeights({...input,authoredHeights:[{x:2+dx,y:2+dy,height:64}]});
+            assert.equal(pinned.heights[corner],64);
+            assert.equal(pinned.assigned[beyond],0);
+            view.setUint8(corner*8+7,flips^(dx ? 1 : 2));
+            assert.equal(calculateHeights(input).assigned[corner],0);
+        }
+    }
+}
+// The obstacle restriction is directional and uses the placed wall normal.
+// With every other tile blocked, the target can only receive a direct step.
+{
+    const bounds = {x0:0,y0:0,width:3,height:3};
+    const obstacle = {annotation:{role:'obstacle'}};
+    const probe = (normal, flips, dx, dy, algorithm, reverse=false) => {
+        const grid = new ArrayBuffer(9*8), view = new DataView(grid);
+        const wall = {annotation:{role:normal.length===1 ? 'wall' : 'wall_corner',normals:normal}};
+        const wallIndex=4+dx+3*dy;
+        view.setUint32(4*8,1,true);
+        view.setUint32(wallIndex*8,2,true);
+        view.setUint8(wallIndex*8+7,flips);
+        const source=reverse ? wallIndex : 4, target=reverse ? 4 : wallIndex;
+        const result=calculateHeights({world:'light',mode:'manual',algorithm,bounds,grid,tiles:[null,obstacle,wall],
+            reference:{world:'light',x:source%3,y:Math.floor(source/3),height:32}});
+        return {assigned:!!result.assigned[target], blocked:!!(result.stopReasons[source]&64)};
+    };
+    for (const algorithm of ['ground-anchored','ground-anchored-walk']) {
+        for (const normal of ['north','south','east','west']) {
+            for (const [dx,dy] of [[0,-1],[0,1],[-1,0],[1,0]]) {
+                const tangent=normal==='north'||normal==='south' ? dy===0 : dx===0;
+                assert.deepEqual(probe([normal],3,dx,dy,algorithm),{assigned:!tangent,blocked:tangent});
+                assert.deepEqual(probe([normal],3,dx,dy,algorithm,true),{assigned:true,blocked:false});
+            }
+        }
+        assert.deepEqual(probe(['north_east'],0,1,-1,algorithm),{assigned:true,blocked:false});
+        assert.deepEqual(probe(['north_east'],1,1,1,algorithm),{assigned:true,blocked:false});
+        assert.deepEqual(probe(['south','east'],0,1,0,algorithm),{assigned:true,blocked:false});
+    }
+    assert.deepEqual(probe(['south'],0,1,0,'directional'),{assigned:true,blocked:false});
+}
 for (const [fx,fy,step] of [[0,1,8],[1,0,16],[-1,0,16],[0,-1,16],[1,1,8],[-1,1,8],[1,-1,16],[-1,-1,16]]) {
     assert.equal(wallPlaneRise(fx,fy,0,0),0);
     assert.equal(wallPlaneRise(fx,fy,-fx,-fy),step*(Math.abs(fx)+Math.abs(fy)));
@@ -11,6 +125,14 @@ for (const [fx,fy,step] of [[0,1,8],[1,0,16],[-1,0,16],[0,-1,16],[1,1,8],[-1,1,8
         assert.equal(wallPlaneRise(fx,fy,0,-fy),step);
         assert.equal(wallPlaneRise(fx,fy,-fx,fy),0);
     }
+}
+for (const [fx,fy,step] of [[1,1,8],[-1,1,8],[1,-1,16],[-1,-1,16]]) {
+    const cell={wall:true,planeFacing:[fx,fy]};
+    assert.equal(groundAnchoredDelta(cell,cell,-fx,-fy),2*step);
+    assert.equal(groundAnchoredDelta(cell,cell,-fx,fy),0);
+    assert.equal(groundAnchoredDelta(cell,cell,fx,fy),-2*step);
+    assert.equal(groundAnchoredDelta({wall:false},cell,-fx,0),0);
+    assert.equal(groundAnchoredDelta(cell,{wall:false},fx,0),0);
 }
 // Phase two is radius-two, exact-ID, noncascading and conflict preserving.
 {
@@ -155,6 +277,119 @@ for (const world of ['light','dark']) for (const algorithm of ['directional','gr
         }
     }
 }
+// Preview traversal is independent of saved weights in both worlds, from
+// either end, with dry contacts at the foot and directional wall pitches.
+for (const world of ['light','dark']) for (const algorithm of ['ground-anchored','ground-anchored-walk']) {
+    for (const [normal,flips,low,rise] of [
+        ['south',0,4,8],['south',2,0,16],['north',0,0,16],['north',2,4,8],
+        ['east',0,4,16],['east',1,0,16],['west',0,0,16],['west',1,4,16]]) {
+        const horizontal=normal==='east'||normal==='west',width=horizontal?5:1,height=horizontal?1:5;
+        const grid=new ArrayBuffer(40),view=new DataView(grid);
+        for(let i=1;i<=3;i++){view.setUint32(i*8,i,true);view.setUint8(i*8+7,flips);}
+        const run=(weights,reverse=false)=>calculateHeights({world,algorithm,mode:'manual',grid,bounds:{x0:0,y0:0,width,height},
+            tiles:[{annotation:{role:'floor'}},...weights.map(weight=>({placedId:'generic-test',annotation:{role:'wall',normals:[normal]},weight}))],
+            reference:{world,x:(reverse?4-low:low)%width,y:Math.floor((reverse?4-low:low)/width),height:reverse?2*rise:0}});
+        for (const weights of [[0,4,32],[16,0,1]]) for (const reverse of [false,true]) {
+            const r=run(weights,reverse),step=low===0?1:-1;
+            assert.deepEqual([0,1,2,3,4].map(j=>r.heights[low+j*step]),[0,0,rise,2*rise,2*rise]);
+        }
+    }
+    const normal='east',grid=new ArrayBuffer(40),view=new DataView(grid);
+    for(let i=1;i<=3;i++)view.setUint32(i*8,i,true);
+    const pinned=calculateHeights({world,algorithm,mode:'manual',grid,bounds:{x0:0,y0:0,width:5,height:1},
+        tiles:[{annotation:{role:'floor'}},...[4,8,4].map(weight=>({annotation:{role:'wall',normals:[normal]},weight}))],
+        reference:{world,x:4,y:0,height:0},authoredHeights:[{x:2,y:0,height:25}]});
+    assert.equal(pinned.heights[2],25);
+}
+// Published Light World controls are not physical offsets. Both passes use
+// the fractional tile bases, including a reversible step onto the landing.
+for (const algorithm of ['ground-anchored','ground-anchored-walk']) {
+    const foot='v1:4bpp:412326bd8a38e2e5', body='v1:4bpp:6bf486568c0399ca', cap='v1:4bpp:b5feff4c50e80514';
+    const floor={placedId:'floor',annotation:{role:'floor'}};
+    const wall=placedId=>({placedId,annotation:{role:'wall',normals:['north']}});
+    const grid=new ArrayBuffer(5*8),view=new DataView(grid);
+    [1,2,3].forEach((id,i)=>view.setUint32((i+1)*8,id,true));
+    const northWallRamps=[[0,1,foot,0,0,64,0,null],[0,2,body,0,64,64,32,null],
+        [0,3,cap,0,128,64,64,null],[0,4,'floor',0,192,0,64,null]];
+    const input={world:'light',algorithm,mode:'manual',grid,tiles:[floor,wall(foot),wall(body),wall(cap)],
+        bounds:{x0:0,y0:0,width:1,height:5},northWallRamps};
+    const run=(y,height,more={})=>calculateHeights({...input,reference:{world:'light',x:0,y,height},...more});
+    for (const [y,h] of [[0,0],[4,64]]) {
+        const r=run(y,h);
+        [0,0,64/3,128/3,64].forEach((value,i)=>assert(Math.abs(r.heights[i]-value)<1e-9));
+        assert.equal(r.stats.conflictCount,0);
+    }
+    const pin=run(0,0,{authoredHeights:[{x:0,y:2,height:27}]});
+    assert.equal(pin.heights[2],27,'a changed pin invalidates the published row');
+    const wrongIdentity = northWallRamps.map((row,i)=>i===1 ? [0,2,cap,0,64,64,32,null] : row);
+    assert.equal(run(0,0,{northWallRamps:wrongIdentity}).heights[2],16);
+    const dark={world:'dark',reference:{world:'dark',x:0,y:0,height:0}};
+    assert.deepEqual(run(0,0,dark).heights,run(0,0,{...dark,northWallRamps:[]}).heights);
+    const mismatch=run(0,8);
+    assert.equal(mismatch.heights[1],0);
+    assert.equal(mismatch.conflicts[1],1,'publication does not hide an incompatible lower contact');
+    const legacy=run(0,0,{algorithm:'directional'});
+    assert.deepEqual(legacy.heights,run(0,0,{algorithm:'directional',northWallRamps:[]}).heights);
+
+    // A published cap can join its landing vertically. Its exact thirds
+    // must not leak sideways into an unpublished copy of the same artwork,
+    // either through the walk or the nearby-wall fill.
+    const clippedGrid=new ArrayBuffer(2*5*8), clippedView=new DataView(clippedGrid);
+    for (let y=0; y<5; y++) {
+        clippedView.setUint32(y*16,y>0 && y<4 ? y : 0,true);
+        clippedView.setUint32(y*16+8,y===3 ? 3 : 4,true);
+    }
+    const clipped=run(0,0,{grid:clippedGrid,tiles:[...input.tiles,null],bounds:{x0:0,y0:0,width:2,height:5}});
+    assert.equal(clipped.heights[6],128/3);
+    assert.equal(clipped.heights[8],64);
+    assert.equal(clipped.assigned[7],0);
+
+    // At a published waterline ramp the foot is flush with the water, but
+    // the same artwork without publication keeps the normal north entry.
+    const waterFoot='v1:4bpp:2fd949479cbccda8';
+    const waterGrid=grid.slice(0);
+    new DataView(waterGrid).setUint8(7,2);
+    const wetRamp={grid:waterGrid,
+        tiles:[{placedId:'v1:4bpp:f27f1b88ca1911bf',annotation:{role:'floor',water:true}},wall(waterFoot),wall(body),wall(cap),floor],
+        northWallRamps:[[0,1,waterFoot,0,-96,64,-32,-16],[0,2,body,0,-32,64,0,null],
+            [0,3,cap,0,32,64,32,null],[0,4,'floor',0,96,0,32,null]],
+        authoredHeights:[{x:0,y:1,height:-16}]};
+    new DataView(waterGrid).setUint32(32,4,true);
+    for (const [y,h] of [[0,-32],[4,32]]) {
+        const r=run(y,h,wetRamp);
+        assert.deepEqual(Array.from(r.heights),[-32,-32,-32/3,32/3,32]);
+        assert.equal(r.stats.conflictCount,0);
+    }
+    const wetMismatch=run(0,-48,wetRamp);
+    assert.equal(wetMismatch.heights[0],-48);
+    assert.equal(wetMismatch.conflicts[1],1);
+    const unpublished=run(0,-32,{...wetRamp,northWallRamps:[],authoredHeights:[]});
+    assert.equal(unpublished.heights[1],-16);
+
+    const shortGrid=new ArrayBuffer(4*8),shortView=new DataView(shortGrid);
+    shortView.setUint32(8,1,true);shortView.setUint32(16,3,true);
+    const short={grid:shortGrid,bounds:{x0:0,y0:0,width:1,height:4},
+        northWallRamps:[[0,2,cap,0,0,-16,16,null]]};
+    for (const [y,h] of [[0,0],[3,32]]) {
+        const r=run(y,h,short);
+        assert.deepEqual(Array.from(r.heights),[0,0,16,32]);
+        assert.equal(r.stats.conflictCount,0);
+    }
+}
+// A matched north rail rises 32 from the foot, even when approached from
+// the pinned rail. Unrelated artwork in the trim slot keeps the normal pitch.
+for (const algorithm of ['ground-anchored','ground-anchored-walk']) {
+    const grid=new ArrayBuffer(4*8), view=new DataView(grid);
+    for (let i=0;i<4;i++) view.setUint32(i*8,i,true);
+    const wall=(id,normal)=>({placedId:'v1:4bpp:'+id,annotation:{role:'wall',normals:[normal]}});
+    const tiles=[{annotation:{role:'floor'}}, wall('412326bd8a38e2e5','north'),
+        wall('30029981baa773cd','north'),wall('cf668c7525b21b47','south')];
+    const input={world:'light',algorithm,mode:'manual',grid,tiles,
+        bounds:{x0:0,y0:0,width:1,height:4},reference:{world:'light',x:0,y:2,height:96},
+        authoredHeights:[{x:0,y:2,height:96}]};
+    assert.equal(calculateHeights(input).heights[1],64);
+    assert.equal(calculateHeights({...input,tiles:[...tiles.slice(0,3),wall('other','south')]}).heights[1],80);
+}
 // Doors and north-facing doorways keep their weight. Other doorways use the
 // wall-plane rate for their placed facing, with the same traversal rules.
 for(const normal of ['north','south','east','west'])for(const flips of [0,1,2,3]) {
@@ -186,13 +421,14 @@ for (const world of ['light','dark']) for (const algorithm of ['directional','gr
         const grid=new ArrayBuffer(32),view=new DataView(grid);
         view.setUint32(8*(start+step),1,true);
         view.setUint32(8*(start+2*step),2,true);
+        const expected=algorithm==='directional'?[0,rise,2*rise,2*rise]:[0,0,rise,rise];
         for (const reverse of [false,true]) {
             const ref=reverse?start+3*step:start;
             const r=calculateHeights({world,algorithm,mode:'manual',grid,bounds:{x0:0,y0:0,width,height},
                 tiles:[{annotation:{role:'floor'}},{annotation:{role:'wall',normals:[normal]},weight:rise/2},
                     {annotation:{role:'doorway',normals:[normal]},weight:0}],
-                reference:{world,x:ref%width,y:Math.floor(ref/width),height:reverse?2*rise:0}});
-            assert.deepEqual([0,1,2,3].map(j=>r.heights[start+j*step]),[0,rise,2*rise,2*rise]);
+                reference:{world,x:ref%width,y:Math.floor(ref/width),height:reverse?expected[3]:0}});
+            assert.deepEqual([0,1,2,3].map(j=>r.heights[start+j*step]),expected);
         }
     }
 }
@@ -621,7 +857,6 @@ assert.deepEqual(heightPreviewColor(4,1,1,0,4,0,0),[255,145,0,255]);
             assert.equal(fit.heights[i],32+relative);assert.equal(fit.faceStatus[i],1);
             assert.equal(fit.firstArrival[i],0);
         }
-        for(let i=0;i<width*height;i++)if(!fit.faceStatus[i])assert.equal(fit.heights[i],baseline.heights[i]);
         // A conflicting pin farther along the face must not erase earlier
         // floor-to-wall NE arrivals or their assigned heights.
         const authoredHeights=[{x:mx(3),y:4,height:0}];
@@ -636,11 +871,8 @@ assert.deepEqual(heightPreviewColor(4,1,1,0,4,0,0),[255,145,0,255]);
         const noContact=calculateHeights({...withoutGround,algorithm});
         assert.equal(noContact.stats.faceFit.noGroundFaces,1);
         assert.equal(noContact.faceStatus[2*width+mx(1)],2);
-        for (const [preview, fallback] of [[disagree,calculateHeights(pinned)],[noContact,calculateHeights(withoutGround)]]) {
-            for (const field of ['heights','assigned','conflicts','firstArrival','acceptedArrivals','conflictArrivals',
-                'processed','stopReasons','adjacentWallFilled','adjacentWallConflicts'])
-                assert.deepEqual(preview[field],fallback[field],field);
-        }
+        // Unsolved preview faces retain their generic-walk arrivals rather
+        // than reverting to the separate weight-based directional algorithm.
     }
     assert.throws(()=>calculateHeights({world:'light',algorithm:'not-an-algorithm'}),/Invalid height algorithm/);
 }
@@ -658,11 +890,9 @@ assert.deepEqual(heightPreviewColor(4,1,1,0,4,0,0),[255,145,0,255]);
     const input={world:'light',mode:'manual',bounds:{x0:0,y0:0,width,height},grid,tiles,
         reference:{world:'light',x:3,y:4,height:0}};
     const result=calculateHeights({...input,algorithm:'ground-anchored'});
-    const baseline=calculateHeights(input);
     assert.deepEqual([at(3,3),at(2,2),at(2,1)].map(i=>result.heights[i]),[0,16,24]);
     assert.equal(result.stats.faceFit.solvedTiles,3);
     assert.equal(result.faceStatus[at(1,2)],0);
-    assert.equal(result.heights[at(1,2)],baseline.heights[at(1,2)]);
     // Corner-only floor contact cannot set the datum, even if it's the seed.
     for (const [x,y] of [[3,4],[4,3]]) view.setUint32(8*at(x,y),4,true);
     const cornerOnly=calculateHeights({...input,algorithm:'ground-anchored',reference:{world:'light',x:4,y:4,height:3}});
@@ -695,14 +925,14 @@ assert.deepEqual(heightPreviewColor(4,1,1,0,4,0,0),[255,145,0,255]);
         assert.equal(preview.heights[at(x,5-row)],8*row);
         assert.equal(preview.faceStatus[at(x,5-row)],1);
     }
-    assert.equal(preview.heights[at(1,0)],baseline.heights[at(1,0)]); // Unverified inland artwork.
+    assert.equal(preview.heights[at(1,0)],32); // Generic baseline, not weighted directional.
     // The dry crest rim shares the crest's base, but is not a flood-fill
     // seed for unrelated ground on the inland side.
     view.setUint32(8*at(1,0),tiles.length,true);
     tiles.push({placedId:'v1:4bpp:333c379178286bd3',annotation:{role:'floor'}});
     const rim=calculateHeights({...input,algorithm});
     assert.equal(rim.heights[at(1,0)],32);
-    assert.equal(rim.heights[at(0,0)],baseline.heights[at(0,0)]);
+    assert.equal(rim.heights[at(0,0)],preview.heights[at(0,0)]);
     const rimPin=calculateHeights({...input,algorithm,authoredHeights:[{x:1,y:0,height:48}]});
     assert.equal(rimPin.heights[at(1,0)],48);
     view.setUint32(8*at(1,0),tiles.length,true);
@@ -744,8 +974,7 @@ for (const flip of [0,1]) {
     assert.equal(r.heights[at(2,0)],24);
     assert.equal(r.heights[at(0,0)],32);
     view.setUint8(8*at(0,0)+7,flip);
-    assert.equal(calculateHeights({...input,algorithm:'ground-anchored'}).heights[at(0,0)],
-        calculateHeights(input).heights[at(0,0)]);
+    assert.notEqual(calculateHeights({...input,algorithm:'ground-anchored'}).heights[at(0,0)],32);
     // A matching dry border can join the same crest without a separate
     // plateau fit. The dry cap joins its own body, not a directional arrival.
     tiles[1].placedId='v1:4bpp:9c9b80f3ad126755';
@@ -837,9 +1066,9 @@ for (const flip of [0,1]) {
     assert.deepEqual(Array.from(r.heights.slice(at(0,1),at(0,3))),[32,32,32,32]);
     assert.equal(r.heights[at(0,0)],0);
     const conflict={...input,authoredHeights:[...input.authoredHeights.slice(0,2),{x:1,y:1,height:40}]};
-    const fallback=calculateHeights({...conflict,algorithm:'directional'});
     const preview=calculateHeights(conflict);
-    assert.deepEqual(preview.heights.slice(at(0,1),at(0,3)),fallback.heights.slice(at(0,1),at(0,3)));
+    assert.equal(preview.heights[at(0,1)],32);
+    assert.equal(preview.heights[at(1,1)],40);
 }
 // Tall dry south walls repeat the body after a splice. The depth (not the
 // repeated artwork's row index) determines connectivity and the 8-unit rise.
@@ -1022,6 +1251,68 @@ for (const repeats of [1,2,3]) {
     const incomplete=calculateHeights({...input,algorithm,reference:{world:'light',x:5,y:0,height:-32}});
     assert.equal(incomplete.stats.faceFit.solvedTiles,4);
     assert.equal(incomplete.faceStatus[width+3],0);
+}
+// A clipped cardinal contour continues sideways from an independently
+// fitted face. Exercise both preview entry points and all placed facings.
+{
+    const floor = ['8b4910f87dcaa021','floor'];
+    const water = ['f27f1b88ca1911bf','water',2];
+    const turn = ['turn','wall','south'];
+    const side = (id, normal, flip=0) => [id,'wall',normal,flip];
+    const build = (rows, ref, pins=[]) => {
+        const width=rows[0].length, height=rows.length;
+        const grid=new ArrayBuffer(width*height*8), view=new DataView(grid);
+        const tiles=rows.flat().map(([id,role,normal,flip=0],i)=>{
+            view.setUint32(i*8,i,true);
+            view.setUint8(i*8+7,role==='water' ? normal : flip);
+            return {placedId:'v1:4bpp:'+id, annotation:{role:role==='water' ? 'floor' : role,
+                water:role==='water', normals:role==='wall' ? [normal] : []}};
+        });
+        const [x,y,heightAtRef]=ref;
+        return {world:'light',mode:'manual',bounds:{x0:0,y0:0,width,height},grid,tiles,
+            reference:{world:'light',x,y,height:heightAtRef},authoredHeights:pins};
+    };
+    const north = build([
+        [water,water], [side('2fd949479cbccda8','north'),side('side','east')],
+        [side('e637c1c99bcd2d65','north'),side('6bf486568c0399ca','north',1)],
+        [side('b5feff4c50e80514','north'),floor], [['c6f437bf9945c543','floor'],floor],
+    ],[0,0,-32]);
+    const southBody = side('83925106af5bba01','south');
+    const south = build([
+        [floor,floor],
+        [side('2efc39498638ed87','south'),floor],
+        [side('2603a210d0b621ac','south'),side('side','east')],
+        [southBody,side('efcff172dbcd3719','south')],
+        [side('dfeb451b1999a076','south'),floor], [side('7bcdc9d5b7243306','south'),floor],
+        [floor,floor],
+    ],[0,6,0]);
+    for (const west of [false,true]) {
+        const flip=Number(west);
+        const facing=west ? 'west' : 'east';
+        const crest=side(west?'007992cecbf383de':'243048c6e737fd58',facing);
+        const row=[floor,crest,side('a638767899667c89','east',flip),side('69272a8645efaafa','east',flip),floor];
+        const clipped=[floor,turn,side('54830d0346150f1b','east',flip),floor,floor];
+        const orient = rows => west ? rows.map(r=>r.slice().reverse()) : rows;
+        const input=build(orient([row,clipped]),[west?0:4,0,0]);
+        // Opposing fitted donors on a graded bank disagree about the
+        // intervening strip. The contour pass must leave it unresolved.
+        const graded=build(orient([row,clipped,row]),[west?0:4,0,0],
+            [{x:west?0:4,y:2,height:8},{x:west?4:0,y:2,height:40}]);
+        for (const algorithm of ['ground-anchored','ground-anchored-walk']) {
+            for (const [fixture,i,base] of [[north,5,0],[south,7,16],[input,7,16]]) {
+                const r=calculateHeights({...fixture,algorithm});
+                assert.equal(r.faceStatus[i],1,`${algorithm}: tile ${i}`);
+                assert.equal(r.heights[i],base);
+                assert.equal(r.conflicts[i],0);
+            }
+            const ambiguous=calculateHeights({...graded,algorithm});
+            assert.equal(ambiguous.heights[2],16);
+            assert.equal(ambiguous.heights[12],24);
+            assert.notEqual(ambiguous.faceStatus[7],1);
+            const baked=calculateHeights({...input,algorithm,authoredHeights:[{x:2,y:1,height:72}]});
+            assert.notEqual(baked.faceStatus[7],1);
+        }
+    }
 }
 // Open water replaces the narrow edge strip beside an alternating east bank.
 // The turn retains two cardinal toes, not the diagonal pitch of the return.
@@ -1366,14 +1657,30 @@ for (const count of [2,3,5,7,10,20]) {
     const pin = {x:370,y:434,height:-20}; // Neither complete profile agrees.
     const conflict = {...input,reference,authoredHeights:[pin]};
     const fallback = calculateHeights({...conflict,algorithm:'ground-anchored'});
-    const directional = calculateHeights(conflict);
     for (let y=3;y<=7;y++) for (let x=6;x<=13;x++) {
         const i = y*width+x;
         assert.equal(fallback.faceStatus[i],3);
-        assert.equal(fallback.heights[i],directional.heights[i]);
-        assert.equal(fallback.acceptedArrivals[i],directional.acceptedArrivals[i]);
     }
     assert.equal(fallback.stats.faceFit.solvedTiles,36); // Both diagonals still fit independently.
+}
+// A grass-backed diagonal bank is a distinct face from the dry wall above.
+// Its toe starts eight units above the water, and the rim meets grass at 0.
+for (const algorithm of ['ground-anchored','ground-anchored-walk']) {
+    const tiles = [
+        ['913d0774333ea503', 'floor', [], true],
+        ...['e015e2b9b61ccc83','80431d942160a300','810e488de1dc27cb','4f671d5585dfd329']
+            .map(id => [id,'wall',['south_east']]),
+        ['9c9b80f3ad126755', 'floor', []],
+    ].map(([id,role,normals,water])=>({placedId:'v1:4bpp:'+id,annotation:{role,normals,water}}));
+    const grid=new ArrayBuffer(6*8), view=new DataView(grid);
+    for (let x=0; x<6; x++) view.setUint32(x*8,5-x,true);
+    view.setUint8(7,1);
+    const input={world:'light',mode:'manual',algorithm,grid,tiles,bounds:{x0:0,y0:0,width:6,height:1},
+        reference:{world:'light',x:5,y:0,height:-32},authoredHeights:[{x:0,y:0,height:0}]};
+    const r=calculateHeights(input);
+    assert.deepEqual(Array.from(r.heights.slice(1)),[0,-8,-16,-24,-32]);
+    assert.deepEqual(Array.from(r.faceStatus.slice(1,5)),[1,1,1,1]);
+    assert.equal(r.stats.conflictCount,0);
 }
 // A shelf-backed north turn: two mirrored returns and the staggered end
 // feet meet a short straight bank. None of the walls has a saved offset.
@@ -2052,6 +2359,20 @@ for (const flip of [0,1]) {
         const conflict=calculateHeights({...input,authoredHeights:[{x:16,y:6,height:88}]});
         assert.equal(conflict.faceStatus[6*width+16],3);
         assert.equal(conflict.heights[6*width+16],88);
+        // Shared roof art is also annotated as a contextual floor in the
+        // live catalog. The outdoor bank pattern still verifies the shelf.
+        const sharedShelf = tiles.map((tile,i) => i===6 ? {...tile,
+            annotation:{role:'floor', normals:[], context_dependent:true}} : tile);
+        for (const reference of [input.reference,{world:'light',x:6,y:5,height:96}]) {
+            const contextual = calculateHeights({...input,tiles:sharedShelf,reference,
+                authoredHeights:[...input.authoredHeights,{x:11,y:1,height:32}]});
+            for (const [x,y] of [[15,4],[14,5]]) {
+                const i=y*width+x;
+                assert.equal(contextual.faceStatus[i],1);
+                assert.equal(contextual.heights[i],48);
+                assert.equal(contextual.conflicts[i],0);
+            }
+        }
     }
 }
 // At a shelf-backed short splice, the cap beside the straight foot verifies
@@ -2129,6 +2450,146 @@ for (const mirror of [false,true]) {
         const conflict=calculateHeights({...input,authoredHeights:[...authoredHeights,{x:6,y:1,height:40}]});
         assert.equal(conflict.heights[width+6],40);
         assert.equal(conflict.faceStatus[width+6],3);
+    }
+}
+// A tiled rim and an exposed crest cap the same repeated south-facing bank.
+// Their authored bases constrain the wall without becoming body tiles.
+{
+    const art = ['2efc39498638ed87', 'a17916435c3822e6', '2603a210d0b621ac',
+        '83925106af5bba01', 'dfeb451b1999a076', '1c3ad3ebef625776', '7bcdc9d5b7243306', '8b4910f87dcaa021'];
+    const tiles = art.map((id,i) => ({placedId:'v1:4bpp:'+id, annotation:{
+        role:i===1 ? 'obstacle' : i===7 ? 'floor' : 'wall', normals:i===1 || i===7 ? [] : ['south'],
+    }}));
+    const rows = [[0,1], [2,2], [3,3], [4,4], [5,5], [2,2], [3,3], [4,4], [6,6], [7,7]];
+    const width = 2, height = rows.length, grid = new ArrayBuffer(width*height*8), view = new DataView(grid);
+    rows.flat().forEach((id,i) => view.setUint32(i*8,id,true));
+    const authoredHeights = [{x:0,y:0,height:64},{x:1,y:0,height:64},{x:0,y:9,height:0},{x:1,y:9,height:0}];
+    for (const algorithm of ['ground-anchored','ground-anchored-walk']) {
+        const input = {world:'light',mode:'manual',algorithm,grid,tiles,authoredHeights,bounds:{x0:0,y0:0,width,height}};
+        for (const [y,h] of [[9,0],[0,64]]) {
+            const result = calculateHeights({...input,reference:{world:'light',x:0,y,height:h}});
+            for (let row=1;row<=8;row++) for (let x=0;x<width;x++) {
+                const i = row*width+x;
+                assert.equal(result.faceStatus[i],1);
+                assert.equal(result.heights[i],8*(8-row));
+                assert.equal(result.conflicts[i],0);
+            }
+        }
+        const mismatch = calculateHeights({...input,reference:{world:'light',x:0,y:9,height:0},
+            authoredHeights:authoredHeights.map(pin=>pin.y===0 ? {...pin,height:72} : pin)});
+        assert.equal(mismatch.faceStatus[8*width],3);
+        assert.equal(mismatch.heights[0],72);
+    }
+}
+// A short bank can reach a pinned stone rail tagged as a wall. Along the
+// clipped end, use the matching row of the complete column, not the side wall.
+{
+    const rows = ['WRR', 'WAD', 'WKB', 'WWV', 'WWF', 'GGG'];
+    const art = {W:'2246afa6b07ea180',R:'a17916435c3822e6',A:'b3725264f64fffd2',
+        D:'2603a210d0b621ac',K:'e4825cdae86d59e0',B:'83925106af5bba01',
+        V:'dfeb451b1999a076',F:'7bcdc9d5b7243306',G:'8b4910f87dcaa021'};
+    const width=3, height=rows.length, grid=new ArrayBuffer(width*height*8), view=new DataView(grid);
+    const tiles=[...rows.join('')].map((key,i)=>{
+        view.setUint32(i*8,i,true);
+        return {placedId:'v1:4bpp:'+art[key], annotation:{role:key==='G' ? 'floor' : key==='K' ? 'wall_corner' : 'wall',
+            normals:key==='G' ? [] : key==='W' ? ['east'] : key==='K' ? ['south','east'] : ['south']}};
+    });
+    for (const algorithm of ['ground-anchored','ground-anchored-walk']) {
+        const input={world:'light',mode:'manual',algorithm,grid,tiles,bounds:{x0:0,y0:0,width,height},
+            reference:{world:'light',x:2,y:5,height:32},authoredHeights:[{x:2,y:0,height:64}]};
+        const result=calculateHeights(input);
+        for (const [i,h] of [[4,56],[5,56],[7,48],[8,48],[11,40],[14,32]]) {
+            assert.equal(result.faceStatus[i],1);
+            assert.equal(result.heights[i],h);
+            assert.equal(result.conflicts[i],0);
+        }
+        const mismatch=calculateHeights({...input,authoredHeights:[{x:2,y:0,height:72}]});
+        assert.equal(mismatch.faceStatus[14],3);
+        assert.notEqual(mismatch.faceStatus[4],1);
+        assert.equal(mismatch.heights[2],72);
+    }
+}
+// A four-tile statue base can cover a pinned south crest and the end of
+// an adjoining side plane. Both faces retain their own pitch and contact.
+{
+    const rows = ['GGGGGGGG', 'GFECLLLL', 'GfecLLLL', 'GFECLLLL', 'GfeOLLLL', 'GFEOLLLL',
+        'GfeOLLLL', 'GFETUXTS', 'GGODDDDD', 'GGOBBBBB', 'GGOVVVVV', 'GGOAAAAA', 'GGGGGGGG'];
+    const art = {F:'34a2dd0fc9330d92',f:'69272a8645efaafa',E:'54830d0346150f1b',e:'a638767899667c89',
+        C:'007992cecbf383de',c:'007992cecbf383de',T:'a1cb65ab4df909db',U:'68b32b1ce1574cff',
+        X:'68b32b1ce1574cff',D:'2603a210d0b621ac',B:'83925106af5bba01',V:'dfeb451b1999a076',
+        A:'7bcdc9d5b7243306',G:'8b4910f87dcaa021',S:'2efc39498638ed87'};
+    const width=rows[0].length, height=rows.length;
+    const grid=new ArrayBuffer(width*height*8), view=new DataView(grid);
+    const tiles=[...rows.join('')].map((key,i)=>{
+        view.setUint32(i*8,i,true);
+        const flip='FEfe'.includes(key) ? 1 : key==='C' ? 2 : key==='X' || i===7*width+6 ? 1 : 0;
+        view.setUint8(i*8+7,flip);
+        const normals='FEfe'.includes(key) ? ['east'] : 'Cc'.includes(key) ? ['west'] : 'SDBVA'.includes(key) ? ['south'] : [];
+        return {placedId:art[key] ? 'v1:4bpp:'+art[key] : undefined,
+            annotation:{role:normals.length ? 'wall' : key==='G' || key==='L' ? 'floor' : 'obstacle',normals}};
+    });
+    const authoredHeights=[...[2,3,4,5,6].map(y=>({x:3,y,height:160})),
+        ...[3,4,5,6,7].map(x=>({x,y:7,height:160}))];
+    for (const algorithm of ['ground-anchored','ground-anchored-walk']) {
+        const input={world:'light',mode:'manual',algorithm,grid,tiles,bounds:{x0:0,y0:0,width,height},
+            reference:{world:'light',x:4,y:12,height:128},authoredHeights};
+        const result=calculateHeights(input);
+        for (let y=8;y<=11;y++) for (let x=3;x<=6;x++) {
+            const i=y*width+x;
+            assert.equal(result.faceStatus[i],1);
+            assert.equal(result.heights[i],128+8*(11-y));
+            assert.equal(result.conflicts[i],0);
+        }
+        assert.equal(result.faceStatus[6*width+2],1);
+        assert.equal(result.heights[6*width+2],144);
+        const mismatch=calculateHeights({...input,reference:{...input.reference,height:120}});
+        assert.notEqual(mismatch.faceStatus[11*width+4],1);
+        assert.equal(mismatch.heights[7*width+4],160);
+    }
+}
+// At a stepped turn, incomplete columns inherit the fitted south-wall
+// contour. The stone rim and exposed lip use the crest's placement base.
+{
+    const rows = ['GGGGGGG', 'WTTTTLG', 'WRRRRCG', 'WADDDDD', 'WKBBBBB', 'WWQVVVV',
+        'WWJSSSS', 'WWWADDD', 'WWWKBBB', 'WWWWQVV', 'WWWWJFF', 'WWWWGGG'];
+    const art = {
+        G:'8b4910f87dcaa021', L:'333c379178286bd3', W:'2246afa6b07ea180',
+        T:'caa7ae7d5137d3a4', R:'a17916435c3822e6', C:'2efc39498638ed87',
+        D:'2603a210d0b621ac', B:'83925106af5bba01', A:'b3725264f64fffd2',
+        Q:'359af86d26cb0246', S:'1c3ad3ebef625776', F:'7bcdc9d5b7243306',
+        K:'e4825cdae86d59e0', J:'bf9b2cc06dc809e8', V:'dfeb451b1999a076',
+    };
+    const width=rows[0].length, height=rows.length;
+    for (const mirrored of [false,true]) {
+        const xAt=x=>mirrored ? width-1-x : x;
+        const at=(x,y)=>y*width+xAt(x);
+        const grid=new ArrayBuffer(width*height*8), view=new DataView(grid);
+        const tiles=[];
+        rows.forEach((row,y)=>[...row].forEach((k,x)=>{
+            const normals=k==='W' ? ['east'] : 'KJ'.includes(k) ? ['south','east'] :
+                'CDBAQSFV'.includes(k) ? ['south'] : [];
+            const role='GL'.includes(k) ? 'floor' : 'TR'.includes(k) ? 'obstacle' :
+                normals.length===2 ? 'wall_corner' : 'wall';
+            view.setUint32(at(x,y)*8,tiles.length,true);
+            view.setUint8(at(x,y)*8+7,Number(mirrored));
+            tiles.push({placedId:'v1:4bpp:'+art[k],annotation:{role,normals}});
+        }));
+        const authoredHeights=[1,2,3,4,5].map(x=>({x:xAt(x),y:2,height:64}));
+        authoredHeights.push({x:xAt(5),y:11,height:0});
+        for (const algorithm of ['ground-anchored','ground-anchored-walk']) for (const [y,h] of [[11,0],[2,64]]) {
+            const input={world:'light',mode:'manual',algorithm,grid,tiles,authoredHeights,
+                bounds:{x0:0,y0:0,width,height},reference:{world:'light',x:xAt(5),y,height:h}};
+            const result=calculateHeights(input);
+            for (const [x,row,base] of [[1,3,56],[1,4,48],[2,5,40],[2,6,32],[3,7,24],
+                [3,8,16],[4,9,8],[4,10,0],[1,1,64],[2,1,64],[5,1,64],[5,0,64]]) {
+                assert.equal(result.heights[at(x,row)],base,`${algorithm}: (${x},${row})`);
+                assert.equal(result.conflicts[at(x,row)],0);
+                if (row>=3) assert.equal(result.faceStatus[at(x,row)],1);
+            }
+            const pinned=calculateHeights({...input,authoredHeights:[...authoredHeights,{x:xAt(1),y:3,height:72}]});
+            assert.equal(pinned.faceStatus[at(1,3)],0);
+            if (pinned.assigned[at(1,3)]) assert.equal(pinned.heights[at(1,3)],72);
+        }
     }
 }
 // An inset doorway fits its jambs and lintel, not the opening. The lower
@@ -2265,7 +2726,7 @@ for (const mirror of [false,true]) {
     const baseline=calculateHeights({...input,algorithm:'directional'});
     assert.notEqual(baseline.heights[0],0);
     assert.equal(result.heights[0],0);
-    assert.deepEqual(result.heights.slice(1,width),baseline.heights.slice(1,width));
+    assert.deepEqual(Array.from(result.heights.slice(1,width)),[0,0,0,0,0,64,80]);
     // The hybrid feeds that verified contact back into the ordinary walk.
     // It reaches beyond the crest without rewriting the authored grade.
     for (const world of ['light','dark']) {
@@ -2407,7 +2868,7 @@ for (const mirror of [false,true]) {
         const r=calculateHeights(input);
         for (let y=5;y<=20;y++) for (let x=0;x<9;x++) {
             const i=y*width+x, toe=y-15;
-            const expected=y<15 || x>toe ? 32 : y===20 && x===0 ? 96 : 32+16*(toe-x);
+            const expected=y<15 || x>toe ? 32 : y===20 && x===0 ? (algorithm==='ground-anchored'?64:96) : 32+16*(toe-x);
             assert.equal(r.heights[i],expected,`map-edge terrace ${algorithm} ${x},${y}`);
             if (y>=15 && x<=toe && !(y===20 && x===0)) assert.equal(r.faceStatus[i],1);
         }
@@ -2455,6 +2916,52 @@ for (const mirror of [false,true]) {
         const conflict=calculateHeights({...input,algorithm,authoredHeights:[{x:5,y:4,height:-48}]});
         assert.equal(conflict.faceStatus[3*width+5],3);
         assert.equal(conflict.heights[4*width+5],-48);
+    }
+}
+// Both facings of a clipped tall bank rise one step per tile, even when no
+// horizontal row contains the whole profile.
+for (const mirrored of [false,true]) {
+    const column = x => mirrored ? 6-x : x;
+    const rows=['ABCDDDD','FgBCDDD','HijBCDD','SkmgBXX','AnpijAA',
+        'FgqkmRF','HijnpSH','TkmgqUA','WwpijAA','YYwkmRF','YYYwpSH'];
+    const ids={
+        A:'f061aa03f7444669',B:'e72874d8f7f650dd',C:'9c9b80f3ad126755',D:'e2feef1e682d8ac0',
+        F:'efcff172dbcd3719',H:'2e8256ffe7c20016',S:'dfeb451b1999a076',R:'83925106af5bba01',U:'1c3ad3ebef625776',
+        T:'1d7b4127520356bc',X:'2efc39498638ed87',W:'f27f1b88ca1911bf',w:'913d0774333ea503',
+        Y:'2b9251914af32089',g:'2e33ab61cc3dd0b6',i:'80431d942160a300',j:'810e488de1dc27cb',
+        k:'90f8e1170ad1de20',m:'64daa9c9f0e46711',n:'6e70b4203c061340',p:'e015e2b9b61ccc83',q:'61c85815dc57111b',
+    };
+    const width=7, height=rows.length, grid=new ArrayBuffer(width*height*8), view=new DataView(grid), tiles=[];
+    for (const [y,row] of rows.entries()) {
+        assert.equal(row.length,width);
+        for (const [x,key] of [...row].entries()) {
+            const diagonal='gijkmnpq'.includes(key), water='WwY'.includes(key);
+            const normals=diagonal ? ['south_east'] : key==='B' ? ['south_west'] :
+                water || 'CD'.includes(key) ? [] : ['south'];
+            const offset=8*(y*width+column(x));
+            view.setUint32(offset,tiles.length,true);
+            const flip=Number(diagonal || water);
+            view.setUint8(offset+7,mirrored && (diagonal || water || key==='C') ? flip^1 : flip);
+            if (mirrored && key==='B') normals[0]='south_east';
+            const id=mirrored && key==='B' ? '4f671d5585dfd329' : ids[key];
+            tiles.push({placedId:'v1:4bpp:'+id,annotation:{role:normals.length ? 'wall' : 'floor',normals,water}});
+        }
+    }
+    const input={world:'light',mode:'manual',grid,tiles,bounds:{x0:0,y0:0,width,height},
+        reference:{world:'light',x:column(1),y:8,height:-32},
+        authoredHeights:[{x:column(1),y:0,height:32},{x:column(2),y:0,height:32}]};
+    for (const algorithm of ['ground-anchored','ground-anchored-walk']) {
+        const result=calculateHeights({...input,algorithm});
+        for (let y=1;y<=10;y++) for (let x=1;x<=4;x++) {
+            if (!'gijkmnpq'.includes(rows[y][x])) continue;
+            const i=y*width+column(x);
+            assert.deepEqual([result.heights[i],result.faceStatus[i],result.conflicts[i]],
+                [-24+8*(x-y+6),1,0]);
+        }
+        const incompatible=calculateHeights({...input,algorithm,authoredHeights:[
+            input.authoredHeights[0], {x:column(2),y:0,height:40},
+        ]});
+        assert.equal(incompatible.faceStatus[width+column(1)],3);
     }
 }
 // Full southwest shore: the exact grass-backed rim shares the crest base,
@@ -2611,6 +3118,107 @@ for (const mirror of [false,true]) {
         view.setUint8(8*at(5,1)+7,0);
         assert.notEqual(calculateHeights(input).faceStatus[at(3,1)],1);
         view.setUint8(8*at(5,1)+7,1);
+    }
+}
+// A vertically flipped, explicitly pinned dry crest may terminate against
+// floor or an explicitly pinned shelf. The foot's own floor is independent.
+{
+    const art={g:['8b4910f87dcaa021','floor',0],f:['34a2dd0fc9330d92','east',1],
+        b:['54830d0346150f1b','east',1],c:['243048c6e737fd58','east',3],
+        s:['bf195744703b8e49','obstacle',1]};
+    const width=6,height=3,rows=['gggggg','gfbcsg','gggggg'],
+        grid=new ArrayBuffer(width*height*8),view=new DataView(grid),at=(x,y)=>y*width+x;
+    const tiles=rows.join('').split('').map((k,i)=>{
+        const [id,role,flip]=art[k];view.setUint32(i*8,i,true);view.setUint8(i*8+7,flip);
+        return {placedId:'v1:4bpp:'+id,annotation:{role:role==='east'?'wall':role,normals:role==='east'?['east']:[]}};
+    });
+    for (const algorithm of ['ground-anchored','ground-anchored-walk']) {
+        const input={world:'light',mode:'manual',algorithm,grid,tiles,bounds:{x0:0,y0:0,width,height},
+            reference:{world:'light',x:0,y:1,height:0},
+            authoredHeights:[{x:0,y:1,height:0},{x:3,y:1,height:32},{x:4,y:1,height:32}]};
+        let r=calculateHeights(input);
+        assert.equal(r.heights[at(1,1)],0);assert.equal(r.heights[at(2,1)],16);
+        assert.equal(r.heights[at(3,1)],32);assert.equal(r.faceStatus[at(1,1)],1);
+        r=calculateHeights({...input,authoredHeights:[{x:0,y:1,height:0},{x:3,y:1,height:48},{x:4,y:1,height:48}]});
+        assert.notEqual(r.faceStatus[at(1,1)],1);
+        r=calculateHeights({...input,authoredHeights:[{x:0,y:1,height:0},{x:3,y:1,height:32},{x:4,y:1,height:24}]});
+        assert.notEqual(r.faceStatus[at(1,1)],1);
+        r=calculateHeights({...input,authoredHeights:[{x:0,y:1,height:0},{x:4,y:1,height:32}]});
+        assert.notEqual(r.faceStatus[at(1,1)],1);
+    }
+}
+// The clipped straight north foot meets its own pinned floor, even when
+// the preceding shelf's globally shared metadata is context-dependent.
+{
+    const art={g:['8b4910f87dcaa021','floor',0],s:['ac442a5e11290261','mixed',0],
+        e:['59b4550f7d1390a3','floor',0],p:['412326bd8a38e2e5','north',0],
+        f:['b9de4310e8207ed5','north',0],d:['7a0f2426248a0c4d','north_east',1],
+        b:['6bf486568c0399ca','north',0]};
+    const width=5,height=3,rows=['gseg g'.replace(' ',''),'gpf dg'.replace(' ',''),'ggbgg'],
+        grid=new ArrayBuffer(width*height*8),view=new DataView(grid),at=(x,y)=>y*width+x;
+    const tiles=rows.join('').split('').map((k,i)=>{
+        const [id,role,flip]=art[k];view.setUint32(i*8,i,true);view.setUint8(i*8+7,flip);
+        return {placedId:'v1:4bpp:'+id,annotation:{role:role==='mixed'?'floor':role==='floor'?role:'wall',
+            context_dependent:role==='mixed',normals:['north','north_east'].includes(role)?[role]:[]}};
+    });
+    for (const algorithm of ['ground-anchored','ground-anchored-walk']) {
+        const input={world:'light',mode:'manual',algorithm,grid,tiles,bounds:{x0:0,y0:0,width,height},
+            reference:{world:'light',x:0,y:0,height:0},authoredHeights:[{x:1,y:0,height:0},{x:2,y:0,height:0}]};
+        let r=calculateHeights(input);
+        assert.equal(r.heights[at(2,1)],0);assert.equal(r.faceStatus[at(2,1)],1);
+        r=calculateHeights({...input,authoredHeights:[{x:1,y:0,height:8},{x:2,y:0,height:0}]});
+        assert.notEqual(r.faceStatus[at(2,1)],1);
+        r=calculateHeights({...input,authoredHeights:[...input.authoredHeights,{x:2,y:1,height:8}]});
+        assert.equal(r.heights[at(2,1)],8);
+        view.setUint8(at(3,1)*8+7,0);
+        assert.notEqual(calculateHeights(input).faceStatus[at(2,1)],1);
+        view.setUint8(at(3,1)*8+7,1);
+    }
+}
+// A mirrored freestanding mound's north and side feet share independently
+// reached outer floor; the fitted feet must not propagate into inner artwork.
+{
+    const art={g:['8b4910f87dcaa021','floor',0],
+        l:['413d14c7a8246310','north_east',1],r:['413d14c7a8246310','north_east',0],
+        n:['412326bd8a38e2e5','north',0],m:['b9de4310e8207ed5','north',0],
+        c:['b5feff4c50e80514','north',0],a:['c3a30a166bdae080','north_east',1],
+        z:['c3a30a166bdae080','north_east',0],b:['0b1ce67e241f42cf','north_east',1],
+        d:['0b1ce67e241f42cf','north_east',0],f:['34a2dd0fc9330d92','east',1],
+        F:['34a2dd0fc9330d92','east',0],e:['54830d0346150f1b','east',1],
+        E:['54830d0346150f1b','east',0],w:['007992cecbf383de','west',2],
+        W:['243048c6e737fd58','east',2]};
+    const rows=['gggggggggg','ggglnmrggg','gglgccgrgg',
+        'gabggggdzg','gfewggWEFg','gfewggWEFg','gggggggggg'];
+    const width=10,height=rows.length,grid=new ArrayBuffer(width*height*8),view=new DataView(grid),at=(x,y)=>y*width+x;
+    const tiles=rows.join('').split('').map((k,i)=>{
+        const [id,role,flip]=art[k];view.setUint32(i*8,i,true);view.setUint8(i*8+7,flip);
+        return {placedId:'v1:4bpp:'+id,weight:'fFwW'.includes(k)?4:8,
+            annotation:{role:role==='floor'?'floor':'wall',normals:role==='floor'?[]:[role]}};
+    });
+    for (const row of rows) assert.equal(row.length,width);
+    for (const algorithm of ['ground-anchored','ground-anchored-walk']) {
+        const input={world:'light',mode:'manual',algorithm,grid,tiles,bounds:{x0:0,y0:0,width,height},
+            reference:{world:'light',x:0,y:1,height:32}};
+        const r=calculateHeights(input);
+        for (const [x,y] of [[3,1],[4,1],[5,1],[6,1],[2,2],[7,2],[1,3],[8,3],[1,4],[8,4],[1,5],[8,5]]) {
+            assert.equal(r.heights[at(x,y)],32,`${algorithm} ${x},${y}`);
+            assert.equal(r.faceStatus[at(x,y)],1);
+        }
+        for (const y of [4,5]) for (const [x,h] of [[1,32],[2,48],[3,64],[6,64],[7,48],[8,32]]) {
+            assert.equal(r.heights[at(x,y)],h,`${algorithm} side profile ${x},${y}`);
+            assert.equal(r.faceStatus[at(x,y)],1);
+        }
+        const sideConflict=calculateHeights({...input,authoredHeights:[{x:2,y:4,height:56}]});
+        assert.equal(sideConflict.heights[at(2,4)],56);
+        assert.notEqual(sideConflict.faceStatus[at(1,4)],1);
+        const pinned=calculateHeights({...input,authoredHeights:[{x:4,y:1,height:48}]});
+        assert.equal(pinned.heights[at(4,1)],48);
+        assert.notEqual(pinned.faceStatus[at(3,1)],1);
+        const graded=calculateHeights({...input,authoredHeights:[{x:0,y:4,height:40}]});
+        assert.notEqual(graded.faceStatus[at(3,1)],1,'Disagreeing outer contacts cannot flatten the mound');
+        view.setUint8(at(8,3)*8+7,1);
+        assert.notEqual(calculateHeights(input).faceStatus[at(3,1)],1);
+        view.setUint8(at(8,3)*8+7,0);
     }
 }
 console.log('Symmetric crossings, perpendicular propagation, barriers, bounds and conflicts passed.');

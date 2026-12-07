@@ -40,6 +40,11 @@ class CalculatedHeights(unittest.TestCase):
             self.assertEqual(list(CELL.iter_unpack(raw[at:at+9])), [(0, 0), (3, 0), (1, 7)])
             self.assertEqual(list(CELL.iter_unpack(raw[WORLD_BYTES+at:WORLD_BYTES+at+9])), [(1, -12), (2, 0), (1, 7)])
             self.assertEqual(path.read_text(), authored)
+            ramps = Path(str(path) + '.north-wall-ramps')
+            ramps.write_text(f'ALTPNW1 {ROM_SHA256}\n50 10 v1:4bpp:0000000000000001 0 96 64 0 none\n')
+            with self.assertRaisesRegex(CalculatedHeightConflict, 'north-wall ramps changed'):
+                store.save(dict(request, ramp_revision=patched['ramp_revision']), patched['revision'])
+            self.assertEqual(store.config()['revision'], patched['revision'])
             path.write_text(authored + '# changed\n')
             with self.assertRaises(CalculatedHeightConflict):
                 store.save(request, patched['revision'])

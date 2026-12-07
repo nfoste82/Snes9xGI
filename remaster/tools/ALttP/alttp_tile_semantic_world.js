@@ -6,7 +6,9 @@ function readWorldWorkspace() {
     try{raw=JSON.parse(window.localStorage?.getItem(worldWorkspaceKey)||'null');}catch{}
     const state={tab:raw?.tab==='world'?'world':'grid',world:raw?.world==='dark'?'dark':'light',worlds:{},heightView:{}};
     const heightView=raw?.heightView;
-    for(const key of ['heightViewControls','worldHeight','worldWeights','worldCalculatedHeights','worldHeightArrows'])
+    // The old hideNorthWallLabels preference was for the yellow overlay.
+    // Start the new control-height view at its default for those workspaces.
+    for(const key of ['heightViewControls','worldHeight','worldWeights','worldCalculatedHeights','worldHeightArrows','showNorthWallTileBases'])
         if(typeof heightView?.[key]==='boolean')state.heightView[key]=heightView[key];
     if(state.heightView.worldCalculatedHeights&&state.heightView.worldWeights)state.heightView.worldWeights=false;
     if(Number.isFinite(heightView?.heightOpacity)&&heightView.heightOpacity>=0&&heightView.heightOpacity<=1)
@@ -112,6 +114,7 @@ function drawWorld() {
         }
         if (group.has(key)) { c.strokeStyle = '#fff'; c.lineWidth = 1; c.strokeRect(px, py, s, s); }
     }
+    window.experimentalHeightUI?.drawWallMismatches?.(c);
     window.experimentalHeightUI?.drawHeightLabels(c);
     window.experimentalHeightUI?.drawTraversal(c);
     if (worldLocationMode) {

@@ -90,10 +90,12 @@ world, and **Height controls** (open/closed, overlays, opacity and algorithm) in
 browser-local storage. Height controls are shared across both worlds. Each world
 separately remembers its map position, zoom, reference tile, reference height and
 last successfully calculated area.
-Refreshing the page or restarting the server restores that workspace; **recalc
-heights (prev area)** is available for a saved area without first calculating the
-current viewport. Calculated height arrays, tile selections and unsaved edits are
-not restored, and no calculation runs automatically. These preferences are not
+Refreshing the page restores that workspace. If it opens on the **World map**
+with a previous calculation, the editor reruns that area using the restored
+reference and selected algorithm. The automatic run refreshes the display and
+traversal arrows without writing the saved height layer. **Recalc previous area**
+is still available for a manual rerun. Tile selections and unsaved edits are
+not restored. These preferences are not
 written into the profile. Use the same browser/profile and server address/port;
 clearing site storage resets them. If browser storage is blocked, editing still
 works but preferences cannot persist.
@@ -134,12 +136,13 @@ Worker/result-version and rendering errors are displayed rather than silently
 leaving a nonworking overlay. Reload the page after updating editor scripts;
 the server sends HTML/JavaScript with `Cache-Control: no-store`.
 
-With a profile selected, a successful integer calculation also saves a separate
-`<profile>.calculated-heights.bin` next to the TOML. It replaces calculated values
-only inside that rectangle and world; it does not edit authored offsets or use
-previous calculations as traversal seeds. Reopening the editor loads the
-combined map automatically but respects your **Heightmap (raw)** setting.
-Traversal arrows still require a fresh calculation.
+With a profile selected, **Directional walk** saves successful integer results
+automatically to `<profile>.calculated-heights.bin` next to the TOML. For either
+ground-anchored mode, **Publish calculated heights** saves the reviewed result
+after confirmation. Both replace calculated values only inside that rectangle
+and world; neither edits baked offsets or uses prior calculations as traversal
+seeds. Reopening the editor loads the combined map automatically but respects
+your **Heightmap (raw)** setting. Traversal arrows require a fresh calculation.
 After upgrading to the 2× overworld scale, recalculate each area you want to
 update. Existing saved results are not rescaled or cleared automatically. Use the
 approved authored offsets with the new calculation, and enter the reference
@@ -153,9 +156,9 @@ base is **authored offset (including 0) → saved calculated offset → 0**.
 Per-pixel terrain and local tile relief are applied separately. Reload the
 profile in Snes9x after recalculating; the app does not watch the file for changes.
 Keep the generated file beside its matching profile when copying or sharing it.
-Existing authored offsets are not migrated; recalculate the desired area to
-create the generated layer. Use **Bake Current Offset** only for values you intend
-to keep as explicit authored overrides.
+**Save offset** and **Bake Current Offset** write the authored layer directly to
+the selected TOML, retaining precedence over calculated values, including for
+baked zero. Use baking only for values you intend to keep as explicit overrides.
 
 For a separate review of **baked Light World floor and wall relief** (not placement
 offsets), run `alttp_scale_light_world_relief.py` with `--source` pointing to the
@@ -417,8 +420,36 @@ in Snes9x; stale profile revisions reject writes and calculation results.
 Use **Height algorithm** above **Recalculate heights** to select **Directional
 walk** (the default, with existing save behavior), **Ground-anchored (preview)**,
 or **Ground-anchored walk (preview)**. To compare, keep the same reference and
-choose **Recalc previous area** after switching. Neither preview overwrites the
-saved calculated layer.
+choose **Recalc previous area** after switching. When the calculated result is
+ready for runtime, click **Publish calculated heights** and confirm the world
+and tile bounds. The button requires a fresh result and a selected profile with
+runtime overworld offsets enabled. Changed inputs or a changed calculated layer
+require recalculation. Published north-wall ramp data remains separate; its
+runtime-supplied bases and pixel detail are preserved without baking their
+editor control labels. Other calculated bases must fit the existing signed
+integer format; publishing rejects fractional or out-of-range values without
+writing. Reload the same profile in Snes9x after publishing.
+
+Both ground-anchored algorithms ignore saved wall weights in their baseline
+and contact walks. A dry floor or non-wall support shares the adjoining wall
+base; within a wall, cardinal south rises 8 per tile, cardinal north/east/west
+rise 16, and diagonal axes each contribute 8 for southern or 16 for northern
+faces. Water entry remains +0 for S/E/W, +8 for SE/SW and +16 for N/NE/NW.
+Explicit authored heights still take precedence, and differing arrivals remain
+conflicts. Directional walk remains weight-based and keeps its save behavior.
+
+**Highlight wall–ground mismatches** in the left-panel **Height controls**
+scans the current world and marks candidate walls in green. It checks adjacent
+floor on the wall's placed facing side (including flips); diagonal and corner
+walls check each facing cardinal edge. It skips water, unresolved floors,
+conflicted ground, and pairs without known heights. Authored scalar offsets
+(including baked zero) take precedence over calculated bases. The comparison
+uses physical bases at active published ramp placements, regardless of how
+the ramp controls are labeled.
+Per-pixel relief is separate and does not cause a scalar mismatch highlight.
+The current calculation takes precedence in its bounds; elsewhere the scan
+uses saved data. Pan or zoom to inspect the marks, and press the button again
+to clear them. It does not recalculate, save, or change review flags.
 
 **Ground-anchored walk** uses the same wall fits as **Ground-anchored** and then
 reruns directional traversal across the calculation area from the original
@@ -428,9 +459,22 @@ join. Authored heights still win, unverified walls use the directional rules,
 and disagreeing contact proposals are not used as seeds. The extra walk does
 not refit faces or invent contacts for incomplete ones.
 
+Both previews can complete a clipped cardinal wall at a turn from a fitted
+tile with the same placed facing and matching wall artwork. North and south
+walls check along their row; east and west walls check along their column.
+The turn identifies the interruption, and the fitted contour supplies the
+height. Disagreeing fits are left unresolved, and authored offsets and
+published ramp bases retain precedence.
+During traversal, both previews block obstacle-to-wall steps along a
+single-facing wall's contour. Steps across the wall still use the existing
+traversal rules.
+When a straight wall enters a two-facing cardinal corner along a matching
+placed face, the corner takes that face's signed pitch. The walk records the
+arrival and ends at the corner, without passing its height to the next tile.
+
 **Ground-anchored** fits verified dirt-wall artwork variants from lower ground contacts,
-using the placement-flipped facing and an 8-unit slope per uphill cardinal
-step. Within a verified face, diagonal steps combine the two cardinal deltas;
+using the placement-flipped facing and the direction-dependent wall-plane
+pitch. Within a verified face, diagonal steps combine the two cardinal deltas;
 neither kind of step transfers height to a cardinal-facing wall. Verified
 southeast end pieces participate in the same fit. The ground datum is checked
 with those faces blocked in a separate walk.
@@ -442,7 +486,7 @@ Alternate south-wall feet use the same rise when their lower rows match the
 placed artwork in order and the foot touches dry ground.
 When the crest is offscreen, a matching run with a visible dry foot contact
 and at least one body row can still fit, without proposing an inland height.
-Incomplete sequences inside the view retain the directional result unless the verified
+Incomplete sequences inside the view retain the generic-walk result unless the verified
 southeast foot interrupts the cap or splice between two complete straight
 runs at matching depths. In that case only the straight foot and body join
 their neighbors; the diagonal face is evaluated separately.
@@ -503,6 +547,18 @@ The short west-facing shoreline uses mirrored foot and body artwork with a
 dedicated crest. Its foot shares the water base, then rises 16 per tile to the
 crest. It fits from either the water or the verified land contact; saved
 heights that disagree with the profile remain conflicts.
+For a dry side bank whose terminal crest is vertically flipped, an explicit
+crest pin and independent foot contact can fit the same 16-unit side profile;
+a matching pinned shelf can bridge the crest to inland floor. The isolated fit
+does not block or donate heights to a neighboring diagonal face.
+At a clipped north return, a straight foot can use its directly pinned dry
+floor when the adjoining pinned shelf and diagonal artwork agree. It does not
+assign or infer the unverified north-wall body.
+For a freestanding mound with matching mirrored north returns and paired dry
+side banks, the outer feet meet their independently reached, agreeing floor.
+The matched cardinal side cross-sections rise 16 per tile from that foot;
+unverified inner artwork and adjoining returns are not projected. Conflicting
+foot or side pins, or differing floor contacts, reject the complete fit.
 When a submerged toe is replaced by water artwork, matching alternating
 body, crest and inland-shelf rows identify the same 16-unit profile. The
 water contact anchors it; the adjacent shelf and floor meet the crest.
@@ -521,7 +577,7 @@ faces fit separately from the same water or upper plateau, with a cap 32 units
 above water. The fit checks the placed artwork and flips;
 where a diagonal meets the straight wall it checks the neighboring artwork
 without using the neighboring wall as a height source. Conflicting authored
-profiles retain the directional fallback.
+profiles retain the generic-walk fallback.
 Tall southwest banks can repeat the diagonal tiers beyond the usual grass
 rim. Alternating water-edge rows and a matching staggered cap identify this
 shape; the normal southwest pitch applies from the verified water contact,
@@ -555,16 +611,19 @@ base, not an additional entry step. A multi-level floor is not flattened to
 fit the wall: when a whole face disagrees, complete sections with explicit,
 consistent foot heights can still fit. Other sections retain their fallback.
 
-The published Light World `.north-wall-ramps` layer is separate from traversal
-and authored offsets. On recognized two-row walls, the numeric overlay marks
-the crest at foot +32 without replacing the underlying bases. Published
-three-row walls show foot / midpoint / crest (`0 / 32 / 64` relative to the
-foot); placement details show the actual row bases and spans. The runtime uses
-exact thirds for the bases and adds one third of the original north ramp at
-the marked coordinates, leaving shared tile relief and normals untouched.
+The published Light World `.north-wall-ramps` layer stores ramp controls
+separately from ordinary placement offsets. The normal map labels for a
+three-row wall show foot / midpoint / crest (`0 / 32 / 64` relative to the
+foot). Both ground-anchored previews use the guarded physical bases
+(`0 / 21⅓ / 42⅔`) and step onto the crest floor at `64`. A recognized two-row
+wall uses `0 / 16` with a final step to the crest floor at `32`. Placement
+details show the physical bases and spans. The runtime uses exact thirds for
+the stretched bases and adds one third of the original north ramp, leaving
+other local height detail and normals untouched.
 The layer is bound to the ROM, placed tile hash, flip, and original authored
-scalar. Later edits at a placement take precedence. The traversal and its saved
-results remain independent; recalculation does not republish this layer.
+scalar. Later edits at a placement take precedence. Directional walk and its
+saved results remain independent; recalculation does not republish
+this layer.
 Regenerate from a fresh full-world editor snapshot with
 `alttp_publish_north_wall_ramps.py SNAPSHOT --output CANDIDATE`, and review
 conflict counts before replacing the published sidecar.
@@ -616,8 +675,11 @@ edge. The intact middle columns keep nominal tile bases in the preview but
 meet the same full-height landing; the published ramp owns the local stretch.
 At a verified clipped end, the published inner body and cap continue the
 adjacent stretched column. The outer cap uses its unstretched base one step
-below the landing, but its yellow label still shows the crest. Review these
+below the landing, but its control height still shows the crest. Review these
 candidate rows before merging them into the published sidecar.
+For inspection, enable **Show north-wall tile bases** under **Height controls**.
+This browser-local setting switches the labels to physical bases without
+changing traversal or the mismatch check.
 The reverse taper can instead leave the foot and a north-facing middle splice,
 then just the foot. Publish those surviving rows at their original ramp tiers
 only where the matching diagonal return, continuous lower shelf and verified
@@ -645,8 +707,8 @@ At verified turns, a clipped run can use an agreeing
 neighbor on the same face; fitted heights do not cross into the adjoining
 cardinal or diagonal wall. Authored offsets are not removed by the preview.
 Faces without a usable contact or with disagreeing constraints keep the
-directional result and its traversal arrows, with a fallback reason shown in
-placement details. Unrelated tiles also retain the directional result;
+generic ground-anchored walk and its traversal arrows, with a fallback reason
+shown in placement details. Unrelated tiles also retain that generic result;
 the preview does not transfer fitted heights into crest, turn, or cave tiles.
 
 **Directional walk** (`diagonal-propagation-v37-3`) uses paths crossing explicit diagonal faces.

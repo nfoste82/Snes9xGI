@@ -40,8 +40,80 @@ static void checkContextDependentFloorSeam()
  }
 }
 
+static void checkLadderSupport()
+{
+ // The reported Light World ladder occupies Map8 columns 77–78, rows 341–345.
+ // It crosses Map16 boundaries in both directions and has mirrored stair art.
+ std::vector<uint8_t> wram(0x4000), rom(0x80000), vram(0x10000);
+ auto put=[](auto &bytes, unsigned at, unsigned value) {
+  bytes[at]=value&255;bytes[at+1]=value>>8;
+ };
+ put(wram,0x708,2560);put(wram,0x70a,0x1f0);
+ put(wram,0x70c,64);put(wram,0x70e,0x3e);
+ for (int x : {77,78}) for (int y=340;y<=346;++y) {
+  const int dx=x-64,dy=y-320;
+  const unsigned mapIndex=dy/2*64+dx/2;
+  put(wram,0x2000+mapIndex*2,mapIndex);
+  const unsigned word=y==340 ? 0x06d : y==346 ? 0x08b : 0x07f|(x==78?0x4000:0);
+  put(rom,0x78000+mapIndex*8+2*((y%2)*2+x%2),word);
+ }
+ rom[0x71459+0x7f]=0x22;
+ rom[0x71459+0x8b]=0x48;
+ for (unsigned y=0;y<8;++y) {
+  vram[0x4000+0x6d*32+y*2]=255;
+  vram[0x4000+0x8b*32+y*2+1]=255;
+ }
+ RemasterProfile p;
+ RemasterContextLocation north{320,77,340,1},south{320,77,346,1};
+ for (uint8_t color : {1,2}) {
+  uint8_t indices[64];std::fill_n(indices,64,color);
+  auto &asset=p.assets[{S9xRemasterHashTile(4,indices),1,4}];
+  asset.tileRole=RemasterTileRole::Floor;
+  asset.hasHeight=true;
+  asset.height.fill(0);
+ }
+ p.overworldOffsets[north]=24;
+ p.overworldOffsets[south]=-8;
+ north.x=south.x=78;
+ p.overworldOffsets[north]=24;
+ p.overworldOffsets[south]=-8;
+
+ RemasterFrame f;f.area.id=320;f.width=128;f.height=24; // both landings may be offscreen
+ f.tileInstances.resize(2);
+ auto &body=f.tileInstances[0];body.source=RemasterSourceType::Object;body.sourceIndex=102;body.vramAddress=0x8000;
+ auto &shield=f.tileInstances[1];shield.source=RemasterSourceType::Object;shield.sourceIndex=103;
+ RemasterDungeonFloorContext c;c.verifiedAlttpRom=true;c.module=9;c.graphicsBase=0x4000;
+ c.overworldWram=wram.data();c.overworldRom=rom.data();c.graphics=vram.data();
+ c.backgroundScrollX=560;c.backgroundScrollY=2736;
+ for (int x : {77*8+7,78*8}) for (int direction : {1,-1}) for (int step=0;step<40;++step) {
+  const int row=direction>0 ? step : 39-step;
+  c.linkX=x-8;c.linkY=341*8+row-20;
+  wram[0x2a]=128;
+  body.heightOffset=2;body.terrainOffset={};shield.heightOffset=0;shield.terrainOffset={};
+  float height;
+  check(S9xRemasterApplyOverworldLinkSupport(f,c,&height,&p),"ladder supports every pixel in both directions");
+  const float expected=24.f-32.f*(row+1.5f)/41.f;
+  check(std::abs(height-expected)<.00001f &&
+   std::abs(body.heightOffset+body.terrainOffset.height[0]-2-height)<.00001f &&
+   std::abs(shield.heightOffset+shield.terrainOffset.height[0]-height)<.00001f,
+   "signed fractional ladder support shared by Link and his equipment");
+ }
+
+ c.linkX=78*8-8;c.linkY=343*8-20;
+ float height;
+ c.submodule=1;check(!S9xRemasterOverworldLinkSupport(f,c,height,&p),"no climb on a partially loaded map");c.submodule=0;
+ c.linkZ=8;check(!S9xRemasterOverworldLinkSupport(f,c,height,&p),"no climb while airborne");c.linkZ=-1;
+ rom[0x71459+0x7f]=2;
+ check(!S9xRemasterOverworldLinkSupport(f,c,height,&p),"identical artwork with solid collision does not support a climb");
+ rom[0x71459+0x7f]=0x22;
+ const unsigned southMapIndex=(346-320)/2*64+(78-64)/2;
+ put(wram,0x2000+southMapIndex*2,0xffff);
+ check(!S9xRemasterOverworldLinkSupport(f,c,height,&p),"invalid live landing does not invent a climb height");
+}
+
 int main(int argc,char**argv){
- checkContextDependentFloorSeam();
+  checkContextDependentFloorSeam();
+  checkLadderSupport();
  RemasterFrame f;RemasterDungeonFloorContext c;c.verifiedAlttpRom=true;c.linkX=16;c.linkY=0;
  f.width=f.height=64;f.area.id=320;f.observedBgPixels[1].resize(4096);f.tileInstances.resize(3);
  auto &ground=f.tileInstances[0];ground.source=RemasterSourceType::Background;ground.sourceIndex=1;ground.savedPlacementOffsetStatus=2;ground.heightOffset=40;ground.tileId.hash=1;

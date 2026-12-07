@@ -962,6 +962,10 @@ void S9xEndScreenRefresh (void)
 			const bool worldCoordinatesSupported=dungeonFloor.verifiedAlttpRom && !dungeonFloor.indoors &&
 				remasterWorldIdentity==area.id && PPU.BGMode==1 && !IPPU.PseudoHires && !IPPU.Interlace &&
 				!PPU.BG[1].BGSize && PPU.BG[1].SCSize==3 && raster_event_count==0;
+			if (worldCoordinatesSupported) {
+				dungeonFloor.overworldWram = Memory.RAM;
+				dungeonFloor.overworldRom = Memory.ROM;
+			}
 			const uint8_t remasterCapture = S9xRemasterEndFrame(
 				reinterpret_cast<const uint16_t *>(GFX.Screen), GFX.RealPPL,
 				IPPU.RenderedScreenWidth, IPPU.RenderedScreenHeight, nullptr, &dungeonFloor, &heldLamp, &area,

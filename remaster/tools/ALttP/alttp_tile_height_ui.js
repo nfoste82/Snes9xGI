@@ -22,6 +22,24 @@ function heightPreviewColor(value, assigned, conflict, min, max, x, y) {
     return [gray, gray, gray, 255];
 }
 if (typeof module !== 'undefined') module.exports.heightPreviewColor = heightPreviewColor;
+// Ground-facing edges of the placed wall. Diagonal/corner walls can touch
+// floor along either cardinal edge, not just at the diagonal tile's corner.
+function heightGroundContactOffsets(annotation, flips) {
+    if (!['wall','wall_corner','door','doorway'].includes(annotation?.role) ||
+        annotation.context_dependent || !annotation.normals?.length) return [];
+    const components={north:[0,-1],south:[0,1],east:[1,0],west:[-1,0]}, offsets=new Map();
+    for (const normal of annotation.normals) {
+        if (!/^(north|south|east|west|(?:north|south)_(?:east|west))$/.test(normal)) return [];
+        for (const part of normal.split('_')) {
+            let [dx,dy]=components[part];
+            if (flips&1 && dx) dx=-dx;
+            if (flips&2 && dy) dy=-dy;
+            offsets.set(`${dx}:${dy}`,[dx,dy]);
+        }
+    }
+    return [...offsets.values()];
+}
+if (typeof module !== 'undefined') module.exports.heightGroundContactOffsets = heightGroundContactOffsets;
 const HEIGHT_ARRIVAL_OFFSETS = [[0,-1],[1,-1],[1,0],[1,1],[0,1],[-1,1],[-1,0],[-1,-1]];
 const HEIGHT_ARRIVAL_NAMES = ['N','NE','E','SE','S','SW','W','NW'];
 function heightArrivalLabels(mask) {
@@ -118,14 +136,18 @@ if (typeof document !== 'undefined') (() => {
       <label class="height-opacity"><span>Opacity</span><input id="heightOpacity" type="range" min="0" max="1" step=".05" value=".85"></label>
        <label title="Show wall weights at zoom 3× or higher"><input id="worldWeights" type="checkbox"><span>Wall weights (≥3×)</span></label>
        <label title="Show height labels at zoom 3× or higher"><input id="worldCalculatedHeights" type="checkbox"><span>Heights (≥3×)</span></label>
+       <label title="Show physical tile bases instead of north-wall ramp controls"><input id="showNorthWallTileBases" type="checkbox"><span>Show north-wall tile bases</span></label>
        <label title="Show height traversal arrows at zoom 2× or higher"><input id="worldHeightArrows" type="checkbox"><span>Traversal arrows (≥2×)</span></label>
        <span>Scope: Visible area</span>
        <label for="heightAlgorithm"><span>Height algorithm</span></label>
         <select id="heightAlgorithm"><option value="directional">Directional walk</option><option value="ground-anchored">Ground-anchored (preview)</option><option value="ground-anchored-walk">Ground-anchored walk (preview)</option></select>
-         <button id="heightRun">Recalculate heights</button><button id="heightRunPrevious" disabled>Recalc previous area</button><button id="heightCancel" disabled>Cancel</button></div>
+          <button id="heightRun">Recalculate heights</button><button id="heightRunPrevious" disabled>Recalc previous area</button><button id="heightCancel" disabled>Cancel</button>
+         <button id="heightPublish" type="button" disabled title="Replace the selected profile's calculated layer in the preview area. Keeps baked offsets.">Publish calculated heights</button></div>
         <div id="heightActivity" role="status" aria-live="polite" style="height:1.4em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex-shrink:0;font-weight:bold">Idle — no calculation yet</div>
        <div class="height-reference-controls"><button id="heightAnchor" title="Use the selected tile as the height calculation reference">Use selected reference</button>
-        <label><span>Reference height</span><input id="heightReference" type="number" step="any" value="0"></label></div></details>
+        <label><span>Reference height</span><input id="heightReference" type="number" step="any" value="0"></label>
+        <button id="heightFindWallMismatches" type="button" aria-pressed="false" title="Compare wall heights with adjacent dry floor on the placed facing side">Highlight wall–ground mismatches</button>
+        <div id="heightWallMismatchStatus" class="hint" role="status"></div></div></details>
        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><span id="heightOffsetCell">Select a map cell</span>
         <label>Authored height offset <input id="heightOffset" type="number" min="-32767" max="32767" step="1" style="width:90px"></label>
         <label><input id="heightOffsetAll" type="checkbox"> Apply to all instances in this world</label>
@@ -145,8 +167,9 @@ if (typeof document !== 'undefined') (() => {
        <div style="height:180px;overflow:auto;padding:6px 0">
        <div id="heightAnchorInfo" class="hint"></div><div id="heightBounds" class="hint"></div>
           <div class="hint">All three algorithms work in both worlds and require an explicit reference in the calculation area.
-          Ground-anchored walls is preview-only. It fits supported dry dirt-wall and shoreline patterns. Dry bank feet match verified floor or shelf contacts; separately pinned sections can follow a graded floor without flattening it. The fit never steps directly between diagonal and cardinal walls. Unverified terrain and fits without usable, agreeing constraints retain the directional result. Authored heights are preserved.
-         The following traversal rules describe the current directional walk and the preview's baseline:
+           Ground-anchored calculations remain previews until you publish. Publish calculated heights replaces the calculated layer in the reviewed rectangle and world. Save offset and Bake Current Offset write the separate authored layer in the selected profile. Reload that profile in Snes9x after publishing.
+           Ground-anchored walks ignore saved wall weights: dry ground and an adjoining wall share a base, cardinal south rises 8 per tile, north/east/west rise 16, and diagonal axes each contribute 8 south or 16 north. Water entry uses 0 for south/east/west, 8 for southeast/southwest and 16 for north/northeast/northwest. Supported wall fits use independent contacts; disagreements remain conflicts. No height transfers directly between diagonal and cardinal walls. Authored heights are preserved.
+         The following weighted traversal rules describe Directional walk only:
         Authored BG2 placement offsets are absolute traversal heights: incoming heights reset to the authored value, then propagation continues. Only reached tiles reset; offsets do not launch independent seeds. A saved zero is an explicit reset. Remove offset restores automatic traversal.
          Saved offsets use native profile units (no scaling). Per-tile bases drive traversal; per-pixel terrain is independent additive detail and never blocks scalar propagation. Saving an offset enables the native authored-overworld-offsets mode.
           Adjust by adds a signed integer to each selected location's own scalar base and saves the result as an authored offset. Authored bases take precedence over calculated values; stale/conflicting numeric values and display-default zero are accepted just like baking. Missing scalar bases or unrepresentable results reject the whole adjustment. Per-pixel detail is preserved, not baked into the base.
@@ -166,7 +189,7 @@ if (typeof document !== 'undefined') (() => {
        Boundaries and unresolved metadata stop paths. No automatic filling of missed tiles.
        No smoothing, reconciliation or runtime geometry. Weight 0 disables a wall contribution.</div>
        <div id="heightArrowLegend" class="hint">Traversal arrows: cyan = first arrival; white = agreeing arrival; red = conflicting arrival. Arrowheads point toward the reached tile. Recalculate to record paths.</div>
-       <div id="heightStatusDetail" class="hint"></div><div id="heightStorage" class="hint" style="overflow-wrap:anywhere"></div>
+        <div id="heightStatusDetail" class="hint"></div><div id="heightRuntimeStorage" class="hint" style="overflow-wrap:anywhere"></div><div id="heightStorage" class="hint" style="overflow-wrap:anywhere"></div>
        <div id="heightPlacement" class="hint"></div></div></details>`;
     worldPane.insertBefore(controls, document.getElementById('worldViewport'));
     const sidebar=document.getElementById('worldHeightSidebar');
@@ -179,6 +202,7 @@ if (typeof document !== 'undefined') (() => {
     // The closed help panel takes only its summary row; open content has a
     // fixed scroll area so changing diagnostics cannot resize the map.
     let config = null, result = null, image = null, generation = 0, resultGeneration = -1;
+    let wallMismatchAudit = null, resultEditGeneration = -1;
     let calculated = null;
     const calculatedImages = new Map();
     function installCalculated(value) {
@@ -187,6 +211,8 @@ if (typeof document !== 'undefined') (() => {
         calculated = {...value, raw, northWalls:new Map((value.northWallRamps ?? []).map(row=>[`${row[0]}:${row[1]}`,row]))};
         calculatedImages.clear();
         terrainImages.clear();
+        clearWallMismatchAudit();
+        showRuntimeStorage();
     }
     async function readCalculated() {
         const response = await fetch('/api/calculated-heights', {cache:'no-store'}), value = await response.json();
@@ -211,6 +237,12 @@ if (typeof document !== 'undefined') (() => {
     // View/layout changes stale overlay scope, not explicit saves of captured numbers.
     let editGeneration = 0;
     let offsetConfig = null, offsetSelection = '', offsetBusy = false;
+    function showRuntimeStorage() {
+        const path = offsetConfig?.path;
+        el('heightRuntimeStorage').textContent = path ?
+            `Baked offsets: ${path} · Calculated heights: ${calculated?.path ?? 'no companion file selected'}${offsetConfig.enabled ? '' : ' · Runtime overworld offsets disabled'}` :
+            'Select a profile to save runtime height layers.';
+    }
     const pendingOffsets=[];
     let offsetSaveError=null;
     function applyOffsetEdit(edit){
@@ -343,12 +375,14 @@ if (typeof document !== 'undefined') (() => {
         offsetSelection = selectionKey;
         el('heightOffsetCell').textContent = locations.length > 1 ? `${worldName} · ${locations.length} selected locations · BG2` : key ? `${worldName} cell (${worldCell.x}, ${worldCell.y}) · BG2` : 'Select a map cell';
         const values = locations.map(({x,y})=>offsetConfig?.offsets[`${worldName}:${x}:${y}`]);
+        const ramp = locations.length === 1 ? publishedNorthWall(worldName,locations[0].x,locations[0].y) : null;
         const mixed = values.some(value=>value!==values[0]);
         const value = mixed ? undefined : values[0];
         el('heightOffset').placeholder = mixed ? '–' : '';
         el('heightOffset').value = value === undefined ? '' : String(value);
         el('heightOffsetState').textContent = !offsetConfig?.path ? 'Requires a loaded profile' :
             locations.length > 1 ? `${mixed ? 'Mixed scalar offsets' : value === undefined ? 'No authored scalar offsets' : `Authored scalar offset ${value}`} · Save/remove applies to all ${locations.length} locations; per-pixel terrain preserved` :
+            ramp && ramp[5] !== -16 ? `Published ramp control ${ramp[6]} · physical base ${Number((ramp[4]/3).toFixed(3))}. The scalar field edits the separate placement offset.` :
             terrainRange(key) ? `Per-pixel heights: ${terrainRange(key).min}-${terrainRange(key).max}; scalar base ${scalarHeight(worldCell.x,worldCell.y).value} (authored, calculated or display-default). Pixel detail does not affect traversal. Remove per-pixel heights preserves normals and scalar.` :
             Object.hasOwn(offsetConfig.heights, key) ? `Authored traversal height ${offsetConfig.heights[key]}${offsetConfig.enabled ? '' : ' (native offset mode disabled)'}` : 'Automatic traversal (no authored height)';
     }
@@ -356,7 +390,7 @@ if (typeof document !== 'undefined') (() => {
         const response = await fetch('/api/height-offsets', {cache:'no-store'}), value = await response.json();
         if (!response.ok) throw Error(value.error);
         if (meta && value.revision !== meta.revision) throw Error('Profile/metadata changed elsewhere; reload before editing or calculating.');
-        offsetConfig = value; terrainImages.clear(); refreshHeightImage(); showOffset(true); drawWorld();
+        offsetConfig = value; showRuntimeStorage(); terrainImages.clear(); refreshHeightImage(); showOffset(true); drawWorld();
         return value;
     }
     async function saveOffset(remove, bake = false, adjust = false) {
@@ -397,6 +431,9 @@ if (typeof document !== 'undefined') (() => {
                     if(!locations.length)throw Error(`No authored scalar heights in the target area; ${skipped} unauthored locations skipped. Nothing changed.`);
                 }
                 values=locations.map(({x,y})=>{
+                    const ramp = publishedNorthWall(world,x,y);
+                    if (!authoredOnly && ramp && ramp[5] !== -16)
+                        throw Error(`Cell (${x}, ${y}) uses a published ramp. Its control height is not a scalar offset.`);
                     const height=authoredOnly?offsetConfig.offsets[`${world}:${x}:${y}`]:scalarHeight(x,y).value;
                     if(!Number.isFinite(height))throw Error(`Cell (${x}, ${y}) shows ?; there is no numeric height to ${adjust?'adjust':'bake'}.`);
                     const scalar=height+delta;
@@ -488,15 +525,29 @@ if (typeof document !== 'undefined') (() => {
     let runID = 0, runTimer = null, started = 0, phase = '';
     const workspace=window.tileSemanticWorkspace;
     const heightView=workspace?.getHeightView() ?? {};
-    const checkboxes=['worldHeight','worldWeights','worldCalculatedHeights','worldHeightArrows'];
+    const checkboxes=['worldHeight','worldWeights','worldCalculatedHeights','worldHeightArrows','showNorthWallTileBases'];
     for(const id of checkboxes)if(heightView[id]!==undefined)el(id).checked=heightView[id];
     if(heightView.heightOpacity!==undefined)el('heightOpacity').value=String(heightView.heightOpacity);
     if(heightView.heightAlgorithm!==undefined)el('heightAlgorithm').value=heightView.heightAlgorithm;
     if(heightView.heightViewControls!==undefined)el('heightViewControls').open=heightView.heightViewControls;
     const previousAreas = Object.fromEntries(['light','dark'].map(name=>[name,workspace?.getWorld(name)?.previousArea||null]));
+    let restoreWorld = worldActive && previousAreas[worldName] ? worldName : null;
+    let restoreInputsReady = false;
+    function restoreCalculation() {
+        if (!restoreWorld || !restoreInputsReady || !worldActive || !worldGrid || !worldManifest ||
+            worldName !== restoreWorld || el('worldChoice').value !== restoreWorld) return;
+        restoreWorld = null;
+        if (!runID) void recalculate(true, {restoring: true});
+    }
     function showPreviousArea() {
         el('heightRunPrevious').disabled = running || !previousAreas[worldName];
     }
+    function publishable() {
+        return !running && worldActive && result?.world === worldName && el('worldChoice').value === worldName &&
+            resultGeneration === generation && result.stats.algorithm === (el('heightAlgorithm').value || 'directional') &&
+            !result.persisted && !!result.publication;
+    }
+    function updatePublishButton() { el('heightPublish').disabled = !publishable(); }
     showPreviousArea();
     function setPhase(text) { phase = text; el('heightActivity').textContent = `${text} · ${((Date.now() - started) / 1000).toFixed(1)}s`; }
     function finishRun(text) {
@@ -507,6 +558,7 @@ if (typeof document !== 'undefined') (() => {
         el('heightAlgorithm').disabled = false;
         showPreviousArea();
         el('heightCancel').disabled = true;
+        updatePublishButton();
         setPhase(text);
     }
     el('heightCancel').onclick = () => {
@@ -613,20 +665,24 @@ if (typeof document !== 'undefined') (() => {
         el('heightAnchorInfo').textContent = ref ? `${worldName} reference: cell (${ref.x}, ${ref.y}), pixel (${ref.x * 8}, ${ref.y * 8}), height ${referenceValues[worldName]}.${warning}` : `${worldName}: no reference. Select a visible tile, then use it as reference (height defaults to 0).`;
     }
     function viewChanged() {
+        restoreCalculation();
         showPreviousArea();
         const next = visibleBounds();
         if (worldName === viewWorld && heightSameBounds(next, viewBounds)) return;
         if (worldName !== viewWorld) el('heightReference').value = referenceValues[worldName];
         viewWorld = worldName; viewBounds = next;
         generation++;
+        updatePublishButton();
         el('heightBounds').textContent = `Visible ${worldName}: ${describeBounds(next)} (end-exclusive).${result ? ` Last calculated ${result.world}: ${describeBounds(result.bounds)}.` : ''}`;
         showReference();
         if (result || running) status('STALE — view/world changed; result covers previous bounds. Recalculate for this view.');
     }
     function invalidate() {
         clearGradientPreview();
+        clearWallMismatchAudit();
         generation++;
         editGeneration++;
+        updatePublishButton();
         if (result || running) status('STALE — semantics/weights/reference/world changed; recalculate to update raw heights.');
         showReference();
         drawWorld();
@@ -799,21 +855,21 @@ if (typeof document !== 'undefined') (() => {
         const raw = inBounds ? (result.assigned[i] ? `${result.heights[i]}${result.adjacentWallFilled?.[i]?' (phase 2 adjacent same-ID wall copy)':''}` : result.adjacentWallConflicts?.[i]?'UNSET — adjacent wall donors disagree':'UNSET — no path assigned a height') : flag===1 || flag===2 ? `${saved} (saved calculation${flag===2?', conflicting first arrival':''})` : flag===3 ? 'UNSET — saved calculation did not reach this tile; runtime defaults to 0' : 'unknown / outside calculated bounds';
         const current = inBounds && resultGeneration === generation;
         const face = inBounds ? result.faceStatus?.[i] : 0;
-        const fitNote = ['',' · Ground-anchored face fit',' · Directional fallback: no independent ground contact',' · Directional fallback: ground or authored heights disagree'][face || 0];
+        const fitNote = ['',' · Ground-anchored face fit',' · Generic-walk fallback: no independent ground contact',' · Generic-walk fallback: ground or authored heights disagree'][face || 0];
         const source = inBounds ? ` · ${algorithmLabels[s.algorithm]}` : '';
         const actual = source + fitNote + (current && result.conflicts[i] ? ' · CONFLICT: another path disagreed; first arrival retained' : '');
         let diagnostics = '';
         if (inBounds && face !== 1) {
             const directions = [[1,'N'],[2,'S'],[4,'E'],[8,'W']].filter(([bit]) => result.processed[i] & bit).map(([,name]) => name);
-            const reasons = [[1,'view boundary'],[2,'direction already processed'],[4,'unresolved metadata'],[8,'conflicting height'],[16,'lateral diagonal-to-diagonal step blocked; no matching diagonal continuation'],[32,'cardinal/diagonal wall boundary; outgoing step stopped before height transfer']].filter(([bit]) => result.stopReasons[i] & bit).map(([,name]) => name);
+            const reasons = [[1,'view boundary'],[2,'direction already processed'],[4,'unresolved metadata'],[8,'conflicting height'],[16,'lateral diagonal-to-diagonal step blocked; no matching diagonal continuation'],[32,'cardinal/diagonal wall boundary; outgoing step stopped before height transfer'],[64,'sideways step from obstacle to wall blocked'],[128,'traversal ends at cardinal wall corner']].filter(([bit]) => result.stopReasons[i] & bit).map(([,name]) => name);
             diagnostics = ` · processed directions: ${directions.join('/') || 'none'} · stops here: ${reasons.join(', ') || 'none recorded (an unset tile may never have been reached)'}`;
             diagnostics += ` · arrivals FROM: first ${heightArrivalLabels(result.firstArrival[i])}; agreeing ${heightArrivalLabels(result.acceptedArrivals[i] & ~result.firstArrival[i])}; conflicting ${heightArrivalLabels(result.conflictArrivals[i])}`;
         }
         const ramp = publishedNorthWall(worldName,x,y);
         const format = h => Number(h.toFixed(3));
-        const rampInfo = !ramp ? '' : ramp[5] === -16 ? ' · map label marks the north-wall crest (base + 16)' :
-            ` · Published north wall: actual base ${format(ramp[4]/3)}${ramp[5] ? ` · span ${format(ramp[4]/3)} → ${format((ramp[4]+ramp[5])/3)} · ramp ×4/3 · map label ${ramp[6]}` : wall ? ` · unstretched cap · map label ${ramp[6]}` : ' · crest ground'}${ramp[7] !== null && 3*ramp[7] !== ramp[4] ? ` · supersedes saved base ${ramp[7]} (authored value retained)` : ''}`;
-        el('heightPlacement').textContent = `Selected placement: ${weightInfo} · cardinal-axis ΔN ${n} · ΔE ${e} ${face === 1 ? '(directional baseline only)' : '(diagonal crossings use one signed contribution)'} · raw height ${raw}${actual}${diagnostics}${resultGeneration !== generation ? ' (STALE/not calculated)' : ''}${rampInfo}`;
+        const rampInfo = !ramp ? '' : ramp[5] === -16 ? ' · Two-row north wall: crest control = cap base + 16' :
+            ` · Published north wall: control height ${ramp[6]} · physical base ${format(ramp[4]/3)}${ramp[5] ? ` · span ${format(ramp[4]/3)} → ${format((ramp[4]+ramp[5])/3)} · ramp ×4/3` : wall ? ' · unstretched cap' : ' · crest ground'}${ramp[7] !== null && 3*ramp[7] !== ramp[4] ? ` · supersedes saved base ${ramp[7]} (authored value retained)` : ''}`;
+        el('heightPlacement').textContent = `Selected placement: ${weightInfo} · cardinal-axis ΔN ${n} · ΔE ${e} ${s?.algorithm && s.algorithm!=='directional' ? '(directional diagnostics only; preview ignores weights)' : face === 1 ? '(directional baseline only)' : '(diagonal crossings use one signed contribution)'} · raw height ${raw}${actual}${diagnostics}${resultGeneration !== generation ? ' (STALE/not calculated)' : ''}${rampInfo}`;
     }
     function drawTraversal(c) {
         if (!el('worldHeightArrows').checked) return;
@@ -859,6 +915,68 @@ if (typeof document !== 'undefined') (() => {
         const key=`${world}:${x}:${y}`;
         return offsetConfig?.heights[key];
     }
+    const wallMismatchLabel = 'Highlight wall–ground mismatches';
+    function clearWallMismatchAudit() {
+        wallMismatchAudit = null;
+        const button = el('heightFindWallMismatches');
+        button.textContent = wallMismatchLabel;
+        button.setAttribute('aria-pressed', 'false');
+        el('heightWallMismatchStatus').textContent = '';
+    }
+    el('heightFindWallMismatches').onclick = () => {
+        if (wallMismatchAudit?.world === worldName) { clearWallMismatchAudit(); drawWorld(); return; }
+        const note = el('heightWallMismatchStatus');
+        if (running || !worldActive || !worldGrid || !worldManifest || !offsetConfig || !calculated || el('worldChoice').value !== worldName) {
+            note.textContent = 'Wait for the map and height data to finish loading or calculating.';
+            return;
+        }
+        // Panning changes the visible bounds, but not the height inputs for
+        // the cells already calculated. Keep using that snapshot as we pan.
+        const world = worldName;
+        // Compare underlying scalar bases, including an in-memory calculation
+        // even if stale. Display-only labels do not enter the comparison.
+        const active = result?.world === world ? result : null;
+        const placement = new Map();
+        const annotationAt = (x,y) => {
+            const id = worldRecord(x,y).id;
+            if (!placement.has(id)) placement.set(id,worldTarget(worldManifest.content_ids[id])?.annotation);
+            return placement.get(id);
+        };
+        const matches = new Set();
+        let compared = 0;
+        for (let y=0; y<512; y++) for (let x=0; x<512; x++) {
+            const offsets=heightGroundContactOffsets(annotationAt(x,y),worldRecord(x,y).flips);
+            if (!offsets.length) continue;
+            const wall=scalarHeight(x,y);
+            if (!wall.known || !Number.isFinite(wall.value)) continue;
+            for (const [dx,dy] of offsets) {
+                const gx=x+dx,gy=y+dy;
+                if (gx<0 || gx>=512 || gy<0 || gy>=512) continue;
+                const neighbor=annotationAt(gx,gy);
+                if (neighbor?.role !== 'floor' || neighbor.water || neighbor.context_dependent) continue;
+                const ground=scalarHeight(gx,gy);
+                if (ground.conflict || !ground.known || !Number.isFinite(ground.value)) continue;
+                compared++;
+                if (Math.abs(wall.value-ground.value)>1e-9) matches.add(y*512+x);
+            }
+        }
+        wallMismatchAudit = {world,matches};
+        el('heightFindWallMismatches').textContent = 'Clear wall–ground highlights';
+        el('heightFindWallMismatches').setAttribute('aria-pressed', 'true');
+        const stale = active && (resultEditGeneration !== editGeneration || active.stats.algorithm !== (el('heightAlgorithm').value || 'directional'));
+        note.textContent = `${matches.size} green highlights / ${compared} contacts checked · ${active ? `${stale ? 'STALE ' : ''}${algorithmLabels[active.stats.algorithm]} in calculated area; saved heights elsewhere` : 'Saved heights'}.` +
+            (compared ? '' : ' Recalculate an area with wall–floor contacts to check for mismatches.');
+        drawWorld();
+    };
+    function drawWallMismatches(c) {
+        if (wallMismatchAudit?.world !== worldName || !wallMismatchAudit.matches.size) return;
+        const {matches} = wallMismatchAudit, v = visibleBounds(), size = 8*worldScale;
+        c.save(); c.fillStyle = '#70ff36'; c.globalAlpha = .65;
+        for (let y=v.y0; y<v.y0+v.height; y++) for (let x=v.x0; x<v.x0+v.width; x++) {
+            if (matches.has(y*512+x)) c.fillRect(worldX+x*size,worldY+y*size,size,size);
+        }
+        c.restore();
+    }
     function makeHeightImage(data) {
         const s=data.stats,canvas=document.createElement('canvas');
         const scale=heightDisplayScale(s,data.world);
@@ -866,6 +984,11 @@ if (typeof document !== 'undefined') (() => {
         const context=canvas.getContext('2d'),pixels=context.createImageData(s.width,s.height);
         for(let i=0;i<data.heights.length;i++) {
             const x=i%s.width,y=Math.floor(i/s.width);
+            const ramp = s.algorithm !== 'directional' ? publishedNorthWall(data.world,x+s.x0,y+s.y0) : null;
+            if (ramp && ramp[5] !== -16) {
+                pixels.data.set(heightPreviewColor(ramp[4]/3,true,data.conflicts[i],scale.min,scale.max,x,y),i*4);
+                continue;
+            }
             const authored=authoredDisplayHeight(data.world,x+s.x0,y+s.y0);
              // Shade unreached authored heights on the same scale, without
              // claiming traversal coverage (their numeric label stays magenta).
@@ -883,14 +1006,19 @@ if (typeof document !== 'undefined') (() => {
         const s=result?.world===worldName?result.stats:null;
         const i=s&&x>=s.x0&&x<s.x0+s.width&&y>=s.y0&&y<s.y0+s.height?(y-s.y0)*s.width+x-s.x0:-1;
         const [flag,value] = calculatedCell(worldName,x,y);
-        if(Number.isFinite(authored))return {value:authored,color:(i>=0?!result.assigned[i]:flag===3)?'#ff66ee':'#66ffff',alpha:1};
+        const conflict=i>=0 ? !!result.conflicts[i] || result.faceStatus?.[i]===3 : flag===2;
+        const ramp=publishedNorthWall(worldName,x,y);
+        if (ramp && ramp[5] !== -16 && (i<0 || s.algorithm!=='directional')) {
+            return {value:ramp[4]/3,color:conflict?'#ff9100':'#fff',alpha:1,known:true,conflict};
+        }
+        if(Number.isFinite(authored))return {value:authored,color:(i>=0?!result.assigned[i]:flag===3)?'#ff66ee':'#66ffff',alpha:1,known:true,conflict};
         if(i>=0){
             if (!result.authoredKeys?.has(`${x}:${y}`)) return {value:result.assigned[i]?result.heights[i]:NaN,
-                color:!result.assigned[i]?'#ff66ee':result.conflicts[i]?'#ff9100':'#fff',alpha:resultGeneration===generation?1:.45};
+                color:!result.assigned[i]?'#ff66ee':result.conflicts[i]?'#ff9100':'#fff',alpha:resultGeneration===generation?1:.45,known:!!result.assigned[i],conflict};
         }
-        if(flag===1 || flag===2) return {value,color:flag===2?'#ff9100':'#fff',alpha:1};
-        if(flag===3) return {value:NaN,color:'#ff66ee',alpha:1};
-        return {value:0,color:'#aaa',alpha:1};
+        if(flag===1 || flag===2) return {value,color:flag===2?'#ff9100':'#fff',alpha:1,known:true,conflict:flag===2};
+        if(flag===3) return {value:NaN,color:'#ff66ee',alpha:1,known:false,conflict:false};
+        return {value:0,color:'#aaa',alpha:1,known:false,conflict:false};
     }
     function savedHeightImage(world) {
         if (calculatedImages.has(world)) return calculatedImages.get(world);
@@ -911,12 +1039,22 @@ if (typeof document !== 'undefined') (() => {
         const overlay={canvas,min:Number.isFinite(min)?min:0,max:Number.isFinite(max)?max:0};
         calculatedImages.set(world,overlay);return overlay;
     }
+    function northWallControlHeight(ramp, base) {
+        if (!ramp) return undefined;
+        if (ramp[5] !== -16) return ramp[6];
+        return Number.isFinite(base) ? base+16 : undefined;
+    }
     function displayedHeight(x,y) {
-        const label=scalarHeight(x,y),range=terrainRange(`${worldName}:${x}:${y}`);
+        const label=scalarHeight(x,y);
         const ramp=publishedNorthWall(worldName,x,y);
-        const northWallLabelColor = '#ffdf45';
-        if (ramp?.[5] === -16 && Number.isFinite(label.value)) return {...label,text:String(label.value+16),color:northWallLabelColor};
-        if (ramp && ramp[5] !== -16) return {text:String(ramp[6]),color:northWallLabelColor,alpha:1};
+        if (ramp) {
+            const base = ramp[5] === -16 ? label.value : ramp[4]/3;
+            const showBase = el('showNorthWallTileBases').checked;
+            const value = showBase ? base : northWallControlHeight(ramp,base);
+            const text = Number.isFinite(value) ? String(Number(value.toFixed(3))) : '?';
+            return {...label,text,color:showBase && Number.isFinite(value) ? '#ffdf45' : label.color};
+        }
+        const range=terrainRange(`${worldName}:${x}:${y}`);
         return range?{...label,text:`${range.min}-${range.max}`,color:'#99bbff'}:label;
     }
     function drawHeightLabels(c) {
@@ -986,7 +1124,68 @@ if (typeof document !== 'undefined') (() => {
             c.beginPath(); c.moveTo(x - 9, y); c.lineTo(x + 9, y); c.moveTo(x, y - 9); c.lineTo(x, y + 9); c.stroke();
         }
     }
-    async function recalculate(usePreviousArea = false) {
+    function calculatedCells(data, keepPublishedRamps) {
+        const {x0,y0,width} = data.bounds;
+        return Array.from(data.heights, (height,i) => {
+            const x = x0+i%width, y = y0+Math.floor(i/width);
+            const ramp = keepPublishedRamps ? publishedNorthWall(data.world,x,y) : null;
+            // A live ramp already supplies its physical base (including thirds).
+            // Keep its fallback too, for live placements that fail the ramp guard.
+            if (ramp && ramp[5] !== -16) {
+                const previous = calculatedCell(data.world,x,y);
+                return previous[0] ? previous : null;
+            }
+            if (!data.assigned[i]) return [3,0];
+            if (data.authoredKeys.has(`${x}:${y}`)) return null;
+            if (!Number.isInteger(height) || Math.abs(height)>32767)
+                throw Error(`Calculated base at (${x}, ${y}) must be an integer in −32767…32767 to save (got ${height}).`);
+            return [data.conflicts[i] || data.faceStatus?.[i] === 3 ? 2 : 1,height];
+        });
+    }
+    async function saveCalculated(data, cells, snapshot) {
+        const response = await fetch('/api/calculated-heights', {method:'PUT',
+            headers:{'Content-Type':'application/json','If-Match':snapshot.layerRevision},
+            body:JSON.stringify({world:data.world,bounds:data.bounds,cells,input_revision:snapshot.inputRevision,
+                ramp_revision:snapshot.rampRevision})});
+        const value = await response.json();
+        if (!response.ok) throw Error(value.error);
+        installCalculated(value);
+        data.persisted = true;
+    }
+    el('heightPublish').onclick = async () => {
+        viewChanged();
+        if (!publishable()) return;
+        const data = result, snapshot = data.publication;
+        const scope = `${data.world} ${describeBounds(data.bounds)}`;
+        let cells;
+        try {
+            cells = calculatedCells(data, data.stats.algorithm !== 'directional');
+        } catch (error) {
+            status(`Calculated layer not published: ${error.message}`);
+            return;
+        }
+        const conflicts = cells.filter(cell => cell?.[0] === 2).length;
+        const missing = cells.filter(cell => cell?.[0] === 3).length;
+        if (!window.confirm(`Publish ${algorithmLabels[data.stats.algorithm]} for ${scope}?\n\n` +
+            `This replaces calculated values in that rectangle in ${snapshot.path}. Baked offsets and other areas stay intact.\n` +
+            `${conflicts} conflicting cells retain their displayed height; ${missing} unreached cells supply no calculated base.`)) return;
+        running = true;
+        started = Date.now();
+        el('heightRun').disabled = el('heightAlgorithm').disabled = true;
+        showPreviousArea();
+        updatePublishButton();
+        setPhase('Publishing calculated heights');
+        try {
+            await saveCalculated(data, cells, snapshot);
+            drawWorld();
+            status(`Published calculated heights for ${scope}. Reload the selected profile in Snes9x.`);
+            finishRun('Published — reload profile in Snes9x');
+        } catch (error) {
+            status(`Calculated layer not published: ${error.message}`);
+            finishRun('Publish failed — see details below');
+        }
+    };
+    async function recalculate(usePreviousArea = false, {restoring = false} = {}) {
         if (running) return;
         const algorithm = el('heightAlgorithm').value || 'directional';
         const previousArea = usePreviousArea ? previousAreas[worldName] : null;
@@ -995,10 +1194,11 @@ if (typeof document !== 'undefined') (() => {
         running = true; el('heightRun').disabled = true;
         el('heightAlgorithm').disabled = true;
         showPreviousArea();
+        updatePublishButton();
         started = Date.now(); el('heightCancel').disabled = false;
         el('heightRun').textContent = 'Calculating…';
         setPhase('Preparing — waiting for saved edits');
-        status('Preparing calculation; waiting for pending saves…');
+        status(restoring ? 'Recalculating the previous area after refresh…' : 'Preparing calculation; waiting for pending saves…');
         runTimer = setInterval(() => { if (requestID === runID && running) setPhase(phase); }, 250);
         try {
             if (!worldActive || !worldGrid || el('worldChoice').value !== worldName) throw Error('Wait for the selected world map to load.');
@@ -1016,7 +1216,7 @@ if (typeof document !== 'undefined') (() => {
             if (config.semantic_revision !== meta.revision) throw Error('Semantics/profile changed externally; reload the page.');
             if (!worldActive || el('worldChoice').value !== worldName) throw Error('Wait for the selected world map to load.');
             viewChanged();
-            const token = generation, name = worldName;
+            const token = generation, editToken = editGeneration, name = worldName;
             const snapshotView = visibleBounds();
             const bounds = previousArea ? {...previousArea} : snapshotView, ref = references[name];
             referenceValues[name] = el('heightReference').value;
@@ -1038,7 +1238,7 @@ if (typeof document !== 'undefined') (() => {
                 compact.setUint32(offset, ids.get(key), true); compact.setUint8(offset + 7, cell.flips);
             }
             setPhase('Starting height worker');
-            worker = new Worker('/height-worker.js?v=ground-anchored-preview-72');
+            worker = new Worker('/height-worker.js?v=ground-anchored-preview-92');
             worker.onmessage = async event => {
                 if (requestID !== runID) return;
                 try {
@@ -1074,35 +1274,36 @@ if (typeof document !== 'undefined') (() => {
                 }
                 const authoredKeys = new Set(authoredHeights.map(({x,y})=>`${x}:${y}`));
                 data.authoredKeys = authoredKeys;
+                const snapshot = {path:persisted.path, layerRevision:persisted.revision, inputRevision:revision,
+                    rampRevision:persisted.ramp_revision};
+                if (snapshot.path && offsets.enabled) data.publication = snapshot;
                 let persistence = ' · Preview only (no selected profile)';
                 if (algorithm !== 'directional') {
-                    persistence = ' · Preview only — saved heights unchanged';
+                    persistence = ' · Preview only — saved heights unchanged' +
+                        (data.publication ? ' until published' : snapshot.path ? ' (runtime placement offsets disabled)' : ' (no selected profile)');
+                } else if (restoring) {
+                    persistence = ' · Restored preview — saved heights unchanged';
                 } else if (persisted.path) {
-                    const cells = Array.from(data.heights, (height,i) => !data.assigned[i] ? [3,0] :
-                        authoredKeys.has(`${bounds.x0+i%bounds.width}:${bounds.y0+Math.floor(i/bounds.width)}`) ? null :
-                        [data.conflicts[i]?2:1,height]);
-                    if (cells.some(cell=>cell&&(!Number.isInteger(cell[1])||Math.abs(cell[1])>32767))) {
-                        persistence = ' · Preview only: calculated bases must be integers in −32767…32767 to save';
-                    } else {
+                    let cells;
+                    try { cells = calculatedCells(data, false); }
+                    catch (error) { persistence = ' · Preview only: '+error.message; }
+                    if (cells) {
                         setPhase('Saving calculated heights');
                         el('heightCancel').disabled = true; // atomic commit has started
                         try {
-                            const saved = await fetch('/api/calculated-heights',{method:'PUT',
-                                headers:{'Content-Type':'application/json','If-Match':persisted.revision},
-                                body:JSON.stringify({world:name,bounds,cells,input_revision:revision})});
-                            const value = await saved.json();
-                            if (!saved.ok) throw Error(value.error);
-                            installCalculated(value);
-                            data.persisted = true;
+                            await saveCalculated(data, cells, snapshot);
                             persistence = ' · Calculated layer saved';
                         } catch (error) { persistence = ' · CALCULATED LAYER NOT SAVED: '+error.message; }
                     }
                 }
                 setPhase('Rendering heightmap');
                 const nextImage = makeHeightImage(data), s = data.stats;
-                result = data; resultGeneration = token; image = nextImage;
-                el('worldHeight').checked = true;
-                workspace?.updateHeightView({worldHeight:true});
+                result = data; resultGeneration = token; resultEditGeneration = editToken; image = nextImage;
+                clearWallMismatchAudit();
+                if (!restoring) {
+                    el('worldHeight').checked = true;
+                    workspace?.updateHeightView({worldHeight:true});
+                }
                 const scale=heightDisplayScale(data.persisted?savedHeightImage(name):s,name);
                 const f = s.faceFit;
                 const walk = s.fittedWalk;
@@ -1131,7 +1332,8 @@ if (typeof document !== 'undefined') (() => {
                 finishRun('Worker communication failed');
             };
             status('Calculating raw heights in worker…');
-            worker.postMessage({id: token, input: {world: name, bounds, mode: 'manual', algorithm, reference, grid: buffer, tiles, authoredHeights}}, [buffer]);
+            const northWallRamps = name === 'light' && algorithm !== 'directional' ? persisted.northWallRamps : undefined;
+            worker.postMessage({id: token, input: {world: name, bounds, mode: 'manual', algorithm, reference, grid: buffer, tiles, authoredHeights, northWallRamps}}, [buffer]);
         } catch (error) {
             if (requestID !== runID) return;
             worker?.terminate(); worker = null;
@@ -1140,7 +1342,7 @@ if (typeof document !== 'undefined') (() => {
     }
     el('heightRun').onclick = () => recalculate();
     el('heightRunPrevious').onclick = () => recalculate(true);
-    for (const id of ['worldHeight', 'worldHeightArrows']) el(id).oninput = () => {
+    for (const id of ['worldHeight', 'worldHeightArrows', 'showNorthWallTileBases']) el(id).oninput = () => {
         workspace?.updateHeightView({[id]:el(id).checked});
         drawWorld();
     };
@@ -1158,16 +1360,24 @@ if (typeof document !== 'undefined') (() => {
     el('heightAlgorithm').onchange = () => {
         const algorithm = el('heightAlgorithm').value;
         workspace?.updateHeightView({heightAlgorithm:algorithm});
-        if (result?.world !== worldName || result.stats.algorithm === algorithm) return;
+        const wasHighlighting = !!wallMismatchAudit;
+        clearWallMismatchAudit();
+        updatePublishButton();
+        if (result?.world !== worldName || result.stats.algorithm === algorithm) {
+            if (wasHighlighting) drawWorld();
+            return;
+        }
         generation++;
+        updatePublishButton();
         status(`STALE — showing ${algorithmLabels[result.stats.algorithm]}. Use Recalc previous area to apply ${algorithmLabels[algorithm]} to the same tiles.`);
         drawWorld();
     };
     el('heightViewControls').ontoggle = () => workspace?.updateHeightView({heightViewControls:el('heightViewControls').open});
     el('worldChoice').addEventListener('change', () => {
+        restoreWorld = null;
         invalidate();
     });
-    window.experimentalHeightUI = {drawHeight, drawHeightLabels, drawTraversal, showPlacement, weight, viewChanged,
+    window.experimentalHeightUI = {drawHeight, drawHeightLabels, drawWallMismatches, drawTraversal, showPlacement, weight, viewChanged,
         prepareProfileSwitch:async()=>{
             if(running)throw Error('Finish or cancel the height calculation before opening another profile.');
             await saveQueue;
@@ -1182,18 +1392,32 @@ if (typeof document !== 'undefined') (() => {
         },
         selectionChanged:()=>{offsetSelection='';}};
     viewChanged();
-    readConfig().then(renderWeightPanel).catch(error => status(error.message));
-    readOffsets().catch(error => status(error.message));
-    readCalculated().then(value=>{
-        if(running)return;
+    if (restoreWorld) status('Waiting for editor data to recalculate the previous area…');
+    const initialWeights = readConfig().then(renderWeightPanel).catch(error => { if (!runID) status(error.message); });
+    const initialOffsets = readOffsets().catch(error => { if (!runID) status(error.message); });
+    const initialCalculated = readCalculated().then(value=>{
+        if(runID)return;
         installCalculated(value);
         if(value.cells){
             // Preserve the old default only until the user has a preference,
             // including changes made while the saved layer was loading.
             if(heightView.worldHeight===undefined)el('worldHeight').checked=true;
-            status('Saved calculated heights restored. Recalculate to refresh heights and traversal arrows.');drawWorld();
+            if (!restoreWorld) status('Saved calculated heights restored. Recalculate to refresh heights and traversal arrows.');
+            drawWorld();
         }
-    }).catch(error=>{if(!running)status(error.message);});
+    }).catch(error=>{if(!runID)status(error.message);});
+    if (restoreWorld) {
+        Promise.all([catalogReady, initialWeights, initialOffsets, initialCalculated]).then(() => {
+            if (!restoreWorld || runID) return;
+            if (!meta) {
+                restoreWorld = null;
+                status('Could not recalculate the previous area: tile catalog is unavailable.');
+                return;
+            }
+            restoreInputsReady = true;
+            restoreCalculation();
+        });
+    }
     // External weight-only edits do not change the semantic revision polled by
     // the original editor. Mark stale but never overwrite local unsaved controls.
     setInterval(async () => {
@@ -1202,7 +1426,7 @@ if (typeof document !== 'undefined') (() => {
             const response = await fetch('/api/weights', {cache: 'no-store'});
             const value = await response.json();
             if (!response.ok || value.revision !== config.revision) {
-                if (resultGeneration === generation) invalidate();
+                if (resultGeneration === generation || resultEditGeneration === editGeneration || wallMismatchAudit) invalidate();
                 status('STALE — weights/profile/semantics changed elsewhere. Reload before editing; recalculate to use current data.');
             }
         } catch (error) { /* A transient connection failure must not erase edits. */ }

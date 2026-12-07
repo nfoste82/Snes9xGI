@@ -10018,9 +10018,8 @@ static NSScrollView *S9xProfileControlsInstallScrollView(NSPanel *panel, NSView 
 	if (!remasterEditingProfileLoaded || remasterVariants.empty() || !remasterTilePixelSelected ||
 		(layer != RemasterEditorOcclusion && layer != RemasterEditorHeight && layer != RemasterEditorEmission))
 		return;
-	std::string before;
-	std::vector<RemasterProfileDiagnostic> diagnostics;
-	S9xRemasterSerializeProfile(remasterEditingProfile, before, diagnostics);
+	// Like brush painting, snapshot only the affected tile and its contexts.
+	auto snapshot = CaptureRemasterAssetSnapshot({remasterSelectedTile});
 	RemasterAssetMetadata &metadata = remasterEditingProfile.assets[remasterSelectedTile];
 	metadata.tileId = remasterSelectedTile;
 	const RemasterFrameAssetMetadata *captured = S9xRemasterFrameMetadataForTile(remasterReplayFrame, remasterSelectedTile);
@@ -10060,13 +10059,11 @@ static NSScrollView *S9xProfileControlsInstallScrollView(NSPanel *panel, NSView 
 	}
 	remasterEditingProfile.schemaVersion = std::max<uint32_t>(remasterEditingProfile.schemaVersion,
 		layer == RemasterEditorEmission ? 3 : 2);
-	[remasterUndoManager registerUndoWithTarget:self selector:@selector(restoreRemasterProfileFromText:)
-		object:[NSString stringWithUTF8String:before.c_str()]];
+	[remasterUndoManager registerUndoWithTarget:self selector:@selector(restoreRemasterAssetSnapshot:) object:snapshot];
 	[remasterUndoManager setActionName:layer == RemasterEditorOcclusion ? @"Change Occlusion" :
 		(layer == RemasterEditorHeight ? @"Change Height" : @"Change Emission Intensity")];
-	std::string current;
-	if (S9xRemasterSerializeProfile(remasterEditingProfile, current, diagnostics))
-		UpdateRemasterEditingProfileDirty(current);
+	remasterMetadataNeedsSync = remasterNonSceneDirty = remasterEditingProfileDirty = true;
+	[remasterNpcPoseView setNeedsDisplay:YES];
 	[self showRemasterVariantAtIndex:remasterVariantIndex];
 }
 

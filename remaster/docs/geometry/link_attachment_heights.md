@@ -9,6 +9,15 @@ enabled saved offsets, and explicit Floor metadata. Walls/obstacles, missing
 observations and unresolved geometry do not supply support; no nearest/highest
 floor search or previous-frame base is used.
 
+For outdoor ladders and stairs, the live Map16 collision buffer identifies the
+traversable column (USA Map8 attribute `$22`), independent of the artwork role.
+The two ends are the adjacent north and south floor pixels in that column. Their
+current profile heights, including local relief and placement offsets, set the
+endpoints of a continuous ramp sampled at Link's subpixel Y. The calculation
+works in both directions and with offscreen landings. It requires both floors
+and a settled overworld map; ordinary walls and unverified endpoints do not
+provide climbing support.
+
 The runtime uses the authored asset role even if the asset is marked
 context-dependent. Named tile contexts can replace local relief but do not
 override the role used to decide whether the pixel supports Link.

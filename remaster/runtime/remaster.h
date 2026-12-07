@@ -4290,7 +4290,7 @@ inline uint8_t S9xRemasterEndFrame (const uint16_t *screen = nullptr, size_t scr
 		RemasterLightingTrace::Scope actorTimer(&lightingTrace,RemasterLightingTrace::Actors);
 		float overworldLinkBase=0;
 		const bool hasOverworldLinkBase=fullGeometry && dungeonFloor && state.activeProfile.authoredOverworldOffsets &&
-			S9xRemasterApplyOverworldLinkSupport(frame,*dungeonFloor,&overworldLinkBase);
+			S9xRemasterApplyOverworldLinkSupport(frame,*dungeonFloor,&overworldLinkBase,&state.activeProfile);
 		if(fullGeometry) {
 		S9xRemasterAlignGeneratedSpriteParts(frame, dungeonFloor);
 		// Compiled review geometry may render BGs but cannot attest actor floor

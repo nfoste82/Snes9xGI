@@ -209,10 +209,10 @@ def compile_ramps(manifest, catalog, grid, offsets, calculated):
             # The inner suffix has the same fractional bases as the intact
             # ramp. The outer cap is one *nominal* tile below the landing.
             suffix = ((inner+w, 64, 64, 32), (inner+2*w, 128, 64, 64), (outer+2*w, 144, 0, 64))
-            if any(j in pins for j, *_ in suffix):
-                counts['clipped_end_authored_pins'] += 1
-                continue
             for j, delta, rise, label in suffix:
+                if j in pins:
+                    counts['clipped_end_authored_pins'] += 1
+                    continue
                 put(j, base*3+delta, rise, base+label)
             counts['published_clipped_ends'] += 1
 

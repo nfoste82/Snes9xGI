@@ -16,10 +16,14 @@
       "note": ""
     },
     "v1:4bpp:00330e5433d678b1": {
-      "role": "obstacle",
-      "normals": [],
+      "role": "wall_corner",
+      "normals": [
+        "south",
+        "west"
+      ],
       "context_dependent": false,
-      "note": ""
+      "note": "",
+      "corner_type": "outside"
     },
     "v1:4bpp:0035fdecafdafc0c": {
       "role": "obstacle",
@@ -329,11 +333,12 @@
       "water": false
     },
     "v1:4bpp:03306e338e2fe8e9": {
-      "role": "floor",
-      "normals": [],
+      "role": "wall",
+      "normals": [
+        "south"
+      ],
       "context_dependent": false,
-      "note": "",
-      "water": false
+      "note": ""
     },
     "v1:4bpp:0333b9b012b0a7c9": {
       "role": "obstacle",
@@ -1697,10 +1702,14 @@
       "note": ""
     },
     "v1:4bpp:1308a609053703b8": {
-      "role": "obstacle",
-      "normals": [],
+      "role": "wall_corner",
+      "normals": [
+        "north",
+        "west"
+      ],
       "context_dependent": false,
-      "note": ""
+      "note": "",
+      "corner_type": "inside"
     },
     "v1:4bpp:13144b471f5e64b2": {
       "role": "floor",
@@ -3120,10 +3129,14 @@
       "note": ""
     },
     "v1:4bpp:23ed4fed34932793": {
-      "role": "obstacle",
-      "normals": [],
+      "role": "wall_corner",
+      "normals": [
+        "south",
+        "west"
+      ],
       "context_dependent": false,
-      "note": ""
+      "note": "",
+      "corner_type": "outside"
     },
     "v1:4bpp:23f277c8c16a59bd": {
       "role": "obstacle",
@@ -3606,10 +3619,14 @@
       "note": ""
     },
     "v1:4bpp:2a3d74df0cb8828a": {
-      "role": "obstacle",
-      "normals": [],
+      "role": "wall_corner",
+      "normals": [
+        "north",
+        "west"
+      ],
       "context_dependent": false,
-      "note": ""
+      "note": "",
+      "corner_type": "outside"
     },
     "v1:4bpp:2a52987353e8912a": {
       "role": "wall",
@@ -3933,6 +3950,13 @@
       "note": "",
       "water": false
     },
+    "v1:4bpp:2da9ec82ad897f31": {
+      "role": "floor",
+      "normals": [],
+      "context_dependent": false,
+      "note": "",
+      "water": false
+    },
     "v1:4bpp:2df724ba1b5483c4": {
       "role": "obstacle",
       "normals": [],
@@ -4162,8 +4186,10 @@
       "note": ""
     },
     "v1:4bpp:30029981baa773cd": {
-      "role": "obstacle",
-      "normals": [],
+      "role": "wall",
+      "normals": [
+        "north"
+      ],
       "context_dependent": false,
       "note": ""
     },
@@ -4203,8 +4229,10 @@
       "water": false
     },
     "v1:4bpp:30a4aba5c36375bd": {
-      "role": "obstacle",
-      "normals": [],
+      "role": "wall",
+      "normals": [
+        "north"
+      ],
       "context_dependent": false,
       "note": ""
     },
@@ -4411,6 +4439,13 @@
       "note": ""
     },
     "v1:4bpp:333c379178286bd3": {
+      "role": "floor",
+      "normals": [],
+      "context_dependent": false,
+      "note": "",
+      "water": false
+    },
+    "v1:4bpp:3353c7619fd9aad6": {
       "role": "floor",
       "normals": [],
       "context_dependent": false,
@@ -5152,10 +5187,14 @@
       "note": ""
     },
     "v1:4bpp:3b38d3398ac1427a": {
-      "role": "obstacle",
-      "normals": [],
+      "role": "wall_corner",
+      "normals": [
+        "north",
+        "west"
+      ],
       "context_dependent": false,
-      "note": ""
+      "note": "",
+      "corner_type": "outside"
     },
     "v1:4bpp:3b974a89213a8722": {
       "role": "door",
@@ -6203,10 +6242,14 @@
       "note": ""
     },
     "v1:4bpp:47308257ae7c8126": {
-      "role": "obstacle",
-      "normals": [],
+      "role": "wall_corner",
+      "normals": [
+        "south",
+        "west"
+      ],
       "context_dependent": false,
-      "note": ""
+      "note": "",
+      "corner_type": "outside"
     },
     "v1:4bpp:476b6c1ec784e7a3": {
       "role": "floor",
@@ -8553,8 +8596,10 @@
       "note": ""
     },
     "v1:4bpp:650d2685b78c7616": {
-      "role": "obstacle",
-      "normals": [],
+      "role": "wall",
+      "normals": [
+        "south"
+      ],
       "context_dependent": false,
       "note": ""
     },
@@ -9029,8 +9074,10 @@
       "note": ""
     },
     "v1:4bpp:6b570fb532e20571": {
-      "role": "obstacle",
-      "normals": [],
+      "role": "wall",
+      "normals": [
+        "east"
+      ],
       "context_dependent": false,
       "note": ""
     },
@@ -9216,11 +9263,12 @@
       "note": ""
     },
     "v1:4bpp:6de54c836164ce49": {
-      "role": "floor",
-      "normals": [],
+      "role": "wall",
+      "normals": [
+        "south"
+      ],
       "context_dependent": false,
-      "note": "",
-      "water": false
+      "note": ""
     },
     "v1:4bpp:6ded439b9adba522": {
       "role": "obstacle",
@@ -9768,10 +9816,14 @@
       "note": ""
     },
     "v1:4bpp:746ecb88ed4cf4da": {
-      "role": "obstacle",
-      "normals": [],
+      "role": "wall_corner",
+      "normals": [
+        "north",
+        "west"
+      ],
       "context_dependent": false,
-      "note": ""
+      "note": "",
+      "corner_type": "outside"
     },
     "v1:4bpp:74b92900d763d251": {
       "role": "floor",
@@ -9781,8 +9833,10 @@
       "water": false
     },
     "v1:4bpp:74c29be7c29634e4": {
-      "role": "obstacle",
-      "normals": [],
+      "role": "wall",
+      "normals": [
+        "north"
+      ],
       "context_dependent": false,
       "note": ""
     },
@@ -10250,10 +10304,14 @@
       "water": false
     },
     "v1:4bpp:7aa58a2a9db85591": {
-      "role": "obstacle",
-      "normals": [],
+      "role": "wall_corner",
+      "normals": [
+        "south",
+        "west"
+      ],
       "context_dependent": false,
-      "note": ""
+      "note": "",
+      "corner_type": "outside"
     },
     "v1:4bpp:7ab3464f686e701e": {
       "role": "obstacle",
@@ -11529,10 +11587,11 @@
       "note": "Kakariko experimental house: eave edge / timber bevel, raised top perimeter trim, roof rear hip. Geometry is location-bound; metadata is shared per tile ID. No automatic outdoor support solving is claimed."
     },
     "v1:4bpp:8ac2095165d05a61": {
-      "role": "obstacle",
+      "role": "floor",
       "normals": [],
       "context_dependent": true,
-      "note": "Kakariko experimental house: roof east hip, roof front hip, roof west hip. Geometry is location-bound; metadata is shared per tile ID. No automatic outdoor support solving is claimed."
+      "note": "Kakariko experimental house: roof east hip, roof front hip, roof west hip. Geometry is location-bound; metadata is shared per tile ID. No automatic outdoor support solving is claimed.",
+      "water": false
     },
     "v1:4bpp:8ac37ab994cfac49": {
       "role": "obstacle",
@@ -12108,10 +12167,14 @@
       "water": false
     },
     "v1:4bpp:91e90542d817f4fb": {
-      "role": "obstacle",
-      "normals": [],
+      "role": "wall_corner",
+      "normals": [
+        "south",
+        "west"
+      ],
       "context_dependent": false,
-      "note": ""
+      "note": "",
+      "corner_type": "outside"
     },
     "v1:4bpp:9202c5e67ac87def": {
       "role": "obstacle",
@@ -12851,10 +12914,14 @@
       "note": ""
     },
     "v1:4bpp:9afc613e8bddc047": {
-      "role": "obstacle",
-      "normals": [],
+      "role": "wall_corner",
+      "normals": [
+        "south",
+        "east"
+      ],
       "context_dependent": false,
-      "note": ""
+      "note": "",
+      "corner_type": "inside"
     },
     "v1:4bpp:9b21ba2dc8c6bcb3": {
       "role": "obstacle",
@@ -13411,8 +13478,10 @@
       "note": ""
     },
     "v1:4bpp:a17916435c3822e6": {
-      "role": "obstacle",
-      "normals": [],
+      "role": "wall",
+      "normals": [
+        "south"
+      ],
       "context_dependent": false,
       "note": ""
     },
@@ -13664,10 +13733,14 @@
       "note": ""
     },
     "v1:4bpp:a3f3ecbe3d0a94eb": {
-      "role": "obstacle",
-      "normals": [],
+      "role": "wall_corner",
+      "normals": [
+        "south",
+        "west"
+      ],
       "context_dependent": false,
-      "note": ""
+      "note": "",
+      "corner_type": "outside"
     },
     "v1:4bpp:a3fd5c6b63658179": {
       "role": "wall",
@@ -13906,10 +13979,14 @@
       "note": ""
     },
     "v1:4bpp:a669f6c6a74aded3": {
-      "role": "obstacle",
-      "normals": [],
+      "role": "wall_corner",
+      "normals": [
+        "south",
+        "west"
+      ],
       "context_dependent": false,
-      "note": ""
+      "note": "",
+      "corner_type": "outside"
     },
     "v1:4bpp:a684c79ac30a1954": {
       "role": "obstacle",
@@ -14319,10 +14396,11 @@
       "note": ""
     },
     "v1:4bpp:ac442a5e11290261": {
-      "role": "obstacle",
+      "role": "floor",
       "normals": [],
       "context_dependent": true,
-      "note": "Kakariko experimental house: roof east hip, roof front hip, roof west hip. Geometry is location-bound; metadata is shared per tile ID. No automatic outdoor support solving is claimed."
+      "note": "Kakariko experimental house: roof east hip, roof front hip, roof west hip. Geometry is location-bound; metadata is shared per tile ID. No automatic outdoor support solving is claimed.",
+      "water": false
     },
     "v1:4bpp:ac475e2c5d86c540": {
       "role": "wall",
@@ -14628,6 +14706,13 @@
       "context_dependent": false,
       "note": ""
     },
+    "v1:4bpp:afecb28d898dbfe1": {
+      "role": "floor",
+      "normals": [],
+      "context_dependent": false,
+      "note": "",
+      "water": false
+    },
     "v1:4bpp:b01c7bbd4f19f27b": {
       "role": "wall",
       "normals": [
@@ -14739,10 +14824,14 @@
       "note": ""
     },
     "v1:4bpp:b148e993598852f7": {
-      "role": "obstacle",
-      "normals": [],
+      "role": "wall_corner",
+      "normals": [
+        "south",
+        "east"
+      ],
       "context_dependent": false,
-      "note": ""
+      "note": "",
+      "corner_type": "inside"
     },
     "v1:4bpp:b17fd73a2253db78": {
       "role": "obstacle",
@@ -15812,10 +15901,14 @@
       "water": false
     },
     "v1:4bpp:be26870347053daa": {
-      "role": "obstacle",
-      "normals": [],
+      "role": "wall_corner",
+      "normals": [
+        "north",
+        "west"
+      ],
       "context_dependent": false,
-      "note": ""
+      "note": "",
+      "corner_type": "outside"
     },
     "v1:4bpp:be366666c5614f20": {
       "role": "floor",
@@ -16413,10 +16506,14 @@
       "note": ""
     },
     "v1:4bpp:c460f6f129109525": {
-      "role": "obstacle",
-      "normals": [],
+      "role": "wall_corner",
+      "normals": [
+        "north",
+        "west"
+      ],
       "context_dependent": false,
-      "note": ""
+      "note": "",
+      "corner_type": "outside"
     },
     "v1:4bpp:c46f49b14cb8d945": {
       "role": "obstacle",
@@ -16915,10 +17012,14 @@
       "water": false
     },
     "v1:4bpp:c9ec4b7c51b074a5": {
-      "role": "obstacle",
-      "normals": [],
+      "role": "wall_corner",
+      "normals": [
+        "north",
+        "west"
+      ],
       "context_dependent": false,
-      "note": ""
+      "note": "",
+      "corner_type": "outside"
     },
     "v1:4bpp:c9f4d8fe3190b47e": {
       "role": "wall_corner",
@@ -16985,8 +17086,10 @@
       "note": ""
     },
     "v1:4bpp:caa7ae7d5137d3a4": {
-      "role": "obstacle",
-      "normals": [],
+      "role": "wall",
+      "normals": [
+        "north"
+      ],
       "context_dependent": false,
       "note": ""
     },
@@ -17375,8 +17478,10 @@
       "note": ""
     },
     "v1:4bpp:cf668c7525b21b47": {
-      "role": "obstacle",
-      "normals": [],
+      "role": "wall",
+      "normals": [
+        "south"
+      ],
       "context_dependent": false,
       "note": ""
     },
@@ -17574,8 +17679,10 @@
       "water": false
     },
     "v1:4bpp:d14274329e82c651": {
-      "role": "obstacle",
-      "normals": [],
+      "role": "wall",
+      "normals": [
+        "east"
+      ],
       "context_dependent": false,
       "note": ""
     },
@@ -17951,10 +18058,14 @@
       "note": ""
     },
     "v1:4bpp:d5f17a14b81d7816": {
-      "role": "obstacle",
-      "normals": [],
+      "role": "wall_corner",
+      "normals": [
+        "south",
+        "west"
+      ],
       "context_dependent": false,
-      "note": ""
+      "note": "",
+      "corner_type": "outside"
     },
     "v1:4bpp:d60383c9a5331da3": {
       "role": "obstacle",
@@ -18418,10 +18529,14 @@
       "note": ""
     },
     "v1:4bpp:db86058016edca98": {
-      "role": "obstacle",
-      "normals": [],
+      "role": "wall_corner",
+      "normals": [
+        "north",
+        "west"
+      ],
       "context_dependent": false,
-      "note": ""
+      "note": "",
+      "corner_type": "inside"
     },
     "v1:4bpp:db8d108fe6d089ba": {
       "role": "obstacle",
@@ -18647,6 +18762,13 @@
       "normals": [],
       "context_dependent": false,
       "note": ""
+    },
+    "v1:4bpp:de5812b208e0f0c6": {
+      "role": "floor",
+      "normals": [],
+      "context_dependent": false,
+      "note": "",
+      "water": false
     },
     "v1:4bpp:de7762dc0a7ad335": {
       "role": "obstacle",
@@ -19760,8 +19882,10 @@
       "corner_type": "outside"
     },
     "v1:4bpp:ec6e2924a085bd47": {
-      "role": "obstacle",
-      "normals": [],
+      "role": "wall",
+      "normals": [
+        "south"
+      ],
       "context_dependent": false,
       "note": ""
     },

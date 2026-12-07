@@ -4,19 +4,32 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const {calculateHeights} = require('./alttp_tile_height_worker.js');
+const {heightGroundContactOffsets} = require('./alttp_tile_height_ui.js');
+const wallFacing = (normal,role='wall') => ({role,normals:[normal]});
+for (const [normal,flips,expected] of [
+    ['north',0,[[0,-1]]],['north',2,[[0,1]]],['south',2,[[0,-1]]],
+    ['east',0,[[1,0]]],['east',1,[[-1,0]]],['west',1,[[1,0]]],
+    ['south_east',0,[[0,1],[1,0]]],['south_east',3,[[0,-1],[-1,0]]],
+    ['north_west',1,[[0,-1],[1,0]]],
+]) assert.deepEqual(heightGroundContactOffsets(wallFacing(normal),flips),expected);
+assert.deepEqual(heightGroundContactOffsets({role:'wall_corner',normals:['south','east']},1),[[0,1],[-1,0]]);
+assert.deepEqual(heightGroundContactOffsets({role:'wall',normals:['north'],context_dependent:true},0),[]);
+assert.deepEqual(heightGroundContactOffsets({role:'wall',normals:[]},0),[]);
+assert.deepEqual(heightGroundContactOffsets(wallFacing('invalid'),0),[]);
 
 async function main() {
     const elements = new Map(), workers = [],heightImages=[];
     const element = id => {
         if (!elements.has(id)) elements.set(id, {value: '', checked: false, textContent: '',
-            style: {}, children:[], focus(){context.document.activeElement=this;}, append(...items) {this.children.push(...items);}, remove() {}, addEventListener(event, handler) { this[event] = handler; }});
+            style: {}, children:[], setAttribute(k,v){this[k]=v;}, focus(){context.document.activeElement=this;}, append(...items) {this.children.push(...items);}, remove() {}, addEventListener(event, handler) { this[event] = handler; }});
         return elements.get(id);
     };
     for (const [id, value] of [['worldChoice', 'light'], ['heightReference', '0'], ['heightOpacity', '.85']]) element(id).value = value;
     const drawing = new Proxy({}, {get: (target, key) => target[key] || (() => {})});
     const config = {revision: 'weights-1', semantic_revision: 'semantics-1', weights: {}, path: 'temporary-mock-only'};
     const offsets = {revision:'semantics-1',path:'mock-profile',enabled:true,offsets:{},heights:{},nonuniform:[],terrain:[]};
-    let persist = false, calculated = {path:null,revision:'empty',cells:null};
+    let persist = false, calculated = {path:null,revision:'empty',cells:null,ramp_revision:'ramps-1'};
+    let publishConfirmation = false, confirmationText = '', calculatedWrites = 0;
     const floor = {content_id: 'bg', annotation: {role: 'floor'}, aliases: ['bg']};
     const context = {
         console, setInterval() {}, clearInterval() {}, clearTimeout() {},
@@ -35,15 +48,16 @@ async function main() {
         fetch: async (url, options) => {
             if(url==='/api/calculated-heights') {
                 if(options?.method==='PUT') {
-                    assert.equal(options.headers['If-Match'],calculated.revision);
-                    const {world,bounds,cells,input_revision}=JSON.parse(options.body);
-                    assert.equal(input_revision,config.revision);
+                    calculatedWrites++;
+                    const {world,bounds,cells,input_revision,ramp_revision}=JSON.parse(options.body);
+                    if (options.headers['If-Match']!==calculated.revision || input_revision!==config.revision || ramp_revision!==calculated.ramp_revision)
+                        return {ok:false,json:async()=>({error:'Saved inputs changed; recalculate before saving'})};
                     const data=calculated.cells?Buffer.from(calculated.cells,'base64'):Buffer.alloc(2*512*512*3);
                     cells.forEach((cell,i)=>{
                         const at=3*((world==='dark'?512*512:0)+(bounds.y0+Math.floor(i/bounds.width))*512+bounds.x0+i%bounds.width);
                         data[at]=cell?.[0]??0;data.writeInt16LE(cell?.[1]??0,at+1);
                     });
-                    calculated={path:'mock-profile.calculated-heights.bin',revision:calculated.revision+'-saved',cells:data.toString('base64')};
+                    calculated={...calculated,path:'mock-profile.calculated-heights.bin',revision:calculated.revision+'-saved',cells:data.toString('base64')};
                 } else if(persist && !calculated.path) calculated.path='mock-profile.calculated-heights.bin';
                 return {ok:true,json:async()=>structuredClone(calculated)};
             }
@@ -89,7 +103,8 @@ async function main() {
     const workspace={light:{},dark:{}};
     const heightView={};
     const heightViewWorkspace=state=>({getHeightView:()=>state,updateHeightView:patch=>Object.assign(state,structuredClone(patch))});
-    context.window = {atob,tileSemanticWorkspace:{getWorld:name=>workspace[name],updateWorld:(name,patch)=>Object.assign(workspace[name],structuredClone(patch)),...heightViewWorkspace(heightView)}};
+    context.window = {atob,confirm:text=>{confirmationText=text;return publishConfirmation;},
+        tileSemanticWorkspace:{getWorld:name=>workspace[name],updateWorld:(name,patch)=>Object.assign(workspace[name],structuredClone(patch)),...heightViewWorkspace(heightView)}};
     context.drawWorld = () => {
         context.window.experimentalHeightUI?.viewChanged();
         context.window.experimentalHeightUI?.showPlacement();
@@ -100,7 +115,7 @@ async function main() {
     assert(element('worldHeightSidebar').children.includes(element('heightViewControls')));
     const markup=fs.readFileSync(require.resolve('./alttp_tile_height_ui.js'),'utf8');
     const sidebarMarkup=markup.split('controls.innerHTML = `')[1].split('</details>')[0];
-    for(const id of ['worldHeight','heightOpacity','worldWeights','worldCalculatedHeights','worldHeightArrows','heightAlgorithm','heightRun','heightRunPrevious','heightCancel','heightActivity','heightAnchor','heightReference'])
+    for(const id of ['worldHeight','heightOpacity','worldWeights','worldCalculatedHeights','worldHeightArrows','heightAlgorithm','heightRun','heightRunPrevious','heightCancel','heightActivity','heightAnchor','heightReference','heightFindWallMismatches'])
         assert(sidebarMarkup.includes(`id="${id}"`),`${id} must be inside the sidebar disclosure`);
     assert(sidebarMarkup.indexOf('id="heightAlgorithm"') < sidebarMarkup.indexOf('id="heightRun"'));
     assert(!sidebarMarkup.includes('id="heightOffset"'));
@@ -514,26 +529,63 @@ async function main() {
     assert.match(element('heightStatus').textContent,/Ground-anchored walk.*Preview only.*Traversal seeds/);
     assert.deepEqual(calculated,baselineCalculation);
     assert.equal(JSON.stringify(offsets),authored);
+    const publish = element('heightPublish');
+    assert.equal(publish.disabled,false);
+    const writesBeforePublish = calculatedWrites;
+    await publish.onclick();
+    assert.match(confirmationText,/light cells.*Baked offsets/s);
+    assert.equal(calculatedWrites,writesBeforePublish);
+    publishConfirmation = true;
+    calculated.ramp_revision = 'ramps-external';
+    await publish.onclick();
+    assert.match(element('heightStatus').textContent,/not published.*inputs changed/);
+    assert.equal(calculated.cells,baselineCalculation.cells);
+    await previous();
+    const reviewWorker = workers.at(-1), review = calculateHeights(reviewWorker.message.input);
+    const firstUnbaked = Array.from(review.assigned).findIndex((assigned,i)=>assigned &&
+        !Object.hasOwn(offsets.offsets,`light:${sameArea.x0+i%sameArea.width}:${sameArea.y0+Math.floor(i/sameArea.width)}`));
+    assert(firstUnbaked>=0);
+    review.heights[firstUnbaked] = 24.5;
+    await reviewWorker.onmessage({data:review});
+    await publish.onclick();
+    assert.match(element('heightStatus').textContent,/must be an integer/);
+    assert.equal(calculatedWrites,writesBeforePublish+1);
+    review.heights[firstUnbaked] = 24;
+    await publish.onclick();
+    const publishedAt = 3*((sameArea.y0+Math.floor(firstUnbaked/sameArea.width))*512+sameArea.x0+firstUnbaked%sameArea.width);
+    assert.equal(Buffer.from(calculated.cells,'base64').readInt16LE(publishedAt+1),24);
+    assert.equal(JSON.stringify(offsets),authored);
+    assert.equal(publish.disabled,true);
+    assert.match(element('heightStatus').textContent,/Published calculated heights.*Reload the selected profile in Snes9x/);
+    await previous();await workers.at(-1).finish();
     element('heightAlgorithm').value='directional';
+    assert.equal(publish.disabled,false);
+    element('heightAlgorithm').onchange();
+    assert.equal(publish.disabled,true);
+    await publish.onclick();
+    assert.equal(calculatedWrites,writesBeforePublish+2);
     await previous();await workers.at(-1).finish();
     assert.match(element('heightStatus').textContent,/Current directional walk.*Calculated layer saved/);
-    // A new UI instance restores both worlds without running the worker.
+    // Refresh restores the active world's last calculation once its data is ready.
     element('worldHeight').checked=false;element('worldHeight').oninput();
     element('heightOpacity').value='0';element('heightOpacity').oninput();
     element('worldWeights').checked=true;element('worldWeights').oninput();
     element('worldCalculatedHeights').checked=true;element('worldCalculatedHeights').oninput();
     element('worldHeightArrows').checked=true;element('worldHeightArrows').oninput();
+    element('showNorthWallTileBases').checked=true;element('showNorthWallTileBases').oninput();
     element('heightAlgorithm').value='ground-anchored';element('heightAlgorithm').onchange();
     element('heightViewControls').open=false;element('heightViewControls').ontoggle();
     const restoredElements=new Map();
     const restoredElement=id=>{
-        if(!restoredElements.has(id))restoredElements.set(id,{value:'',checked:false,style:{},append(){},remove(){},addEventListener(event,handler){this[event]=handler;}});
+        if(!restoredElements.has(id))restoredElements.set(id,{value:'',checked:false,style:{},append(){},remove(){},setAttribute(k,v){this[k]=v;},addEventListener(event,handler){this[event]=handler;}});
         return restoredElements.get(id);
     };
     restoredElement('worldChoice').value='light';
     for(const [id,prop,value] of [['worldWeights','checked',true],['heightOpacity','value','.85'],['heightAlgorithm','value','directional'],['heightViewControls','open',true]])
         restoredElement(id)[prop]=value;
-    const restored={...context,window:{atob,tileSemanticWorkspace:{...context.window.tileSemanticWorkspace,...heightViewWorkspace(JSON.parse(JSON.stringify(heightView)))}},
+    let resolveCatalog;
+    const restored={...context,worldGrid:null,catalogReady:new Promise(resolve=>{resolveCatalog=resolve;}),
+        window:{atob,tileSemanticWorkspace:{...context.window.tileSemanticWorkspace,...heightViewWorkspace(JSON.parse(JSON.stringify(heightView)))}},
         document:{...context.document,getElementById:restoredElement},
         update(){},save(){},renderDetail(){},renderGrid(){},changeRole(){},toggleNormal(){},scheduleSave(){}};
     restored.drawWorld=()=>{restored.window.experimentalHeightUI?.viewChanged();};
@@ -547,24 +599,149 @@ async function main() {
     assert.equal(restoredElement('worldWeights').checked,false);
     assert.equal(restoredElement('worldCalculatedHeights').checked,true);
     assert.equal(restoredElement('worldHeightArrows').checked,true);
+    assert.equal(restoredElement('showNorthWallTileBases').checked,true);
     assert.equal(restoredElement('heightAlgorithm').value,'ground-anchored');
     assert.equal(restoredElement('heightViewControls').open,false);
-    assert.match(restoredElement('heightStatus').textContent,/Saved calculated heights restored/);
+    assert.match(restoredElement('heightStatus').textContent,/Waiting for editor data to recalculate/);
     assert.equal(restoredElement('heightReference').value,'9');
     assert.equal(restoredElement('heightRunPrevious').disabled,false);
     assert.match(restoredElement('heightAnchorInfo').textContent,/light reference: cell \(101, 201\)/);
-    await restoredElement('heightRunPrevious').onclick();
+    resolveCatalog();
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(workers.length,workerCountBeforeRestore);
+    restored.worldGrid=context.worldGrid;
+    restored.drawWorld();
+    restored.drawWorld();
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(workers.length,workerCountBeforeRestore+1);
     assert.deepEqual(workers.at(-1).message.input.bounds,workspace.light.previousArea);
     assert.equal(workers.at(-1).message.input.reference.height,9);
     assert.equal(workers.at(-1).message.input.algorithm,'ground-anchored');
     await workers.at(-1).finish();
+    assert.match(restoredElement('heightStatus').textContent,/Ground-anchored.*Preview only/);
+    assert.equal(restoredElement('worldHeight').checked,false);
     restored.worldName='dark';restoredElement('worldChoice').value='dark';restored.drawWorld();
+    assert.equal(workers.length,workerCountBeforeRestore+1);
     assert.equal(restoredElement('heightReference').value,'-4');
     assert.equal(restoredElement('heightRunPrevious').disabled,false);
     await restoredElement('heightRunPrevious').onclick();
     assert.deepEqual(workers.at(-1).message.input.bounds,workspace.dark.previousArea);
     assert.equal(workers.at(-1).message.input.reference.height,-4);
     await workers.at(-1).finish();
+    // Wall audit uses underlying scalar heights, honors baked zero, ignores
+    // separate pixel relief, and scans beyond the viewport without writing.
+    {
+        const cells=Buffer.alloc(2*512*512*3);
+        const put=(x,y,flag,height)=>{const p=(y*512+x)*3;cells[p]=flag;cells.writeInt16LE(height,p+1);};
+        for(let x=0;x<9;x++){put(x,20,1,16);put(x,21,1,0);}
+        put(33,510,1,16);put(33,511,1,0);put(33,509,1,16);
+        put(34,510,1,16);put(34,511,1,16);put(34,509,1,0);
+        put(36,510,1,16);put(36,509,1,0);put(36,511,1,16); // Flipped north faces south.
+        put(38,510,1,16);put(38,509,1,16);put(38,511,1,0);
+        put(3,21,2,0); // Conflicted ground, even with an authored offset.
+        put(4,21,3,0); // Unassigned ground is not zero.
+        put(7,21,1,16); // Matching heights in the saved layer.
+        put(8,20,2,16); // A wall conflict does not disqualify the pair.
+        put(40,20,1,16);put(40,21,1,0); // Offscreen candidate.
+        const px=(row,h)=>Array.from({length:64},(_,i)=>Math.floor(i/8)===row?h:0);
+        const auditOffsets={...offsets,offsets:{},heights:{'light:1:20':0,'light:3:21':0,'light:5:20':0},
+            terrain_heights:{'light:0:20':px(7,-16),'light:5:20':px(7,8),'light:6:21':px(0,16)}};
+        const auditElements=new Map();
+        const auditElement=id=>{
+            if(!auditElements.has(id))auditElements.set(id,{value:'',checked:false,style:{},append(){},remove(){},
+                setAttribute(k,v){this[k]=v;},addEventListener(k,v){this[k]=v;}});
+            return auditElements.get(id);
+        };
+        auditElement('worldChoice').value='light';
+        auditElement('heightReference').value='0';
+        const audit={...restored,worldName:'light',worldX:0,worldY:-160,worldScale:1,worldCell:{x:7,y:21},
+            vp:{getBoundingClientRect:()=>({width:72,height:16})},worldManifest:{content_ids:['floor','wall','water','north']},
+            worldRecord:(x,y)=>({id:y===20&&(x<9||x===40)?1:y===21&&x===2?2:y===510&&[33,34,36,38].includes(x)?3:0,flips:y===510&&(x===36||x===38)?2:0}),
+            worldTarget:id=>({annotation:id==='wall'?{role:'wall',normals:['south']}:id==='north'?{role:'wall',normals:['north']}:{role:'floor',water:id==='water'}}),
+            document:{...context.document,getElementById:auditElement},
+            window:{atob},selected:null,pendingId:null,saving:false,drawWorld(){},
+            fetch:async(url,options)=>{
+                assert.notEqual(options?.method,'PUT');
+                return {ok:true,json:async()=>structuredClone(url==='/api/height-offsets'?auditOffsets:
+                    url==='/api/calculated-heights'?{path:'/mock',revision:'audit',cells:cells.toString('base64'),
+                        northWallRamps:[[0,20,'wall',0,64,64,0,null]]}:config)};
+            }};
+        vm.createContext(audit);
+        vm.runInContext(markup,audit);
+        await new Promise(resolve=>setImmediate(resolve));
+        const auditUI=audit.window.experimentalHeightUI, auditButton=auditElement('heightFindWallMismatches');
+        const marks=()=>{
+            const found=[];
+            auditUI.drawWallMismatches({save(){},restore(){},fillRect(x,y){found.push([x,y]);}});
+            return found;
+        };
+        const countBefore=workers.length;
+        auditElement('worldCalculatedHeights').checked=true;
+        audit.worldScale=3;
+        audit.worldY=-20*24;
+        const firstLabel=()=>{
+            const labels=[];
+            auditUI.drawHeightLabels({save(){},restore(){},strokeText(){},fillText(text){labels.push([text,this.fillStyle]);}});
+            return labels[0];
+        };
+        assert.deepEqual(firstLabel(),['0','#fff']);
+        auditElement('showNorthWallTileBases').checked=true;
+        auditElement('showNorthWallTileBases').oninput();
+        assert.deepEqual(firstLabel(),['21.333','#ffdf45']);
+        auditElement('showNorthWallTileBases').checked=false;
+        auditElement('showNorthWallTileBases').oninput();
+        assert.deepEqual(firstLabel(),['0','#fff']);
+        audit.worldScale=1;
+        audit.worldY=-160;
+        auditButton.onclick();
+        assert.equal(workers.length,countBefore);
+        assert.match(auditElement('heightWallMismatchStatus').textContent,/6 green highlights \/ 11 contacts checked/);
+        // The ramp control at x0 matches ground, but its physical base differs.
+        // Pixel detail at x5 cannot turn two equal scalar bases into a hit.
+        assert.deepEqual(marks(),[[0,0],[48,0],[64,0]]);
+        auditElement('showNorthWallTileBases').checked=true;
+        auditElement('showNorthWallTileBases').oninput();
+        assert.deepEqual(marks(),[[0,0],[48,0],[64,0]]);
+        auditElement('showNorthWallTileBases').checked=false;
+        auditElement('showNorthWallTileBases').oninput();
+        assert.deepEqual(marks(),[[0,0],[48,0],[64,0]]);
+        audit.worldX=-33*8;audit.worldY=-510*8;auditUI.viewChanged();
+        assert.deepEqual(marks(),[[8,0],[40,0]],'North wall checks placed facing, not the opposite side');
+        audit.worldY=-160;
+        audit.worldX=-320;auditUI.viewChanged();
+        assert.deepEqual(marks(),[[0,0]]);
+        auditButton.onclick();assert.deepEqual(marks(),[]);
+        assert.equal(auditButton['aria-pressed'],'false');
+        audit.worldX=0;
+        auditElement('heightAlgorithm').value='ground-anchored-walk';
+        auditElement('heightAnchor').onclick();
+        auditElement('heightReference').value='0';
+        await auditElement('heightRun').onclick();
+        const auditWorker=workers.at(-1), data=calculateHeights(auditWorker.message.input);
+        assert.deepEqual(JSON.parse(JSON.stringify(auditWorker.message.input.northWallRamps)),[[0,20,'wall',0,64,64,0,null]]);
+        data.assigned[0]=data.conflicts[0]=1;data.heights[0]=-32;
+        data.assigned[7]=data.assigned[16]=1;data.heights[7]=8;data.heights[16]=0;
+        await auditWorker.onmessage({data});
+        audit.worldScale=3;
+        audit.worldY=-20*24;
+        assert.deepEqual(firstLabel(),['0','#ff9100']);
+        auditElement('showNorthWallTileBases').checked=true;
+        auditElement('showNorthWallTileBases').oninput();
+        assert.deepEqual(firstLabel(),['21.333','#ffdf45']);
+        auditElement('showNorthWallTileBases').checked=false;
+        auditElement('showNorthWallTileBases').oninput();
+        assert.deepEqual(firstLabel(),['0','#ff9100']);
+        audit.worldScale=1;
+        audit.worldY=-160;
+        auditButton.onclick();
+        assert.match(auditElement('heightWallMismatchStatus').textContent,/Ground-anchored walk in calculated area/);
+        assert(marks().some(([x,y])=>x===56&&y===0));
+        auditElement('heightReference').oninput();
+        assert.deepEqual(marks(),[]);
+        auditButton.onclick();
+        assert.match(auditElement('heightWallMismatchStatus').textContent,/STALE Ground-anchored walk/);
+        assert(marks().some(([x,y])=>x===56&&y===0),'Stale displayed preview must outrank saved data');
+    }
     // All-instance saves include aliases and offscreen copies, with explicit consent.
     context.worldName='light';element('worldChoice').value='light';
     context.worldSelection=new Map([['100:200',{x:100,y:200}]]);context.worldCell={x:100,y:200};

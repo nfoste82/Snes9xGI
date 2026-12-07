@@ -39,12 +39,14 @@ class CalculatedHeightStore:
             raise ValueError(f'Invalid or ROM-mismatched calculated height sidecar: {path}')
         return header, raw[len(header):]
 
-    def _response(self, path, data):
+    def _ramps(self, path):
         ramps = []
+        raw = b''
         if path:
             ramp_path = path.with_name(path.name.removesuffix('.calculated-heights.bin') + '.north-wall-ramps')
             try:
-                lines = ramp_path.read_text().splitlines()
+                raw = ramp_path.read_bytes()
+                lines = raw.decode('utf-8').splitlines()
             except FileNotFoundError:
                 lines = None
             if lines is not None and (not lines or lines[0] != 'ALTPNW1 ' + self.annotations.rom_sha256):
@@ -53,15 +55,19 @@ class CalculatedHeightStore:
                 x, y, tile, flip, base, rise, label, pin = line.split()
                 ramps.append([int(x), int(y), tile, int(flip), int(base), int(rise), int(label),
                               None if pin == 'none' else int(pin)])
+        return ramps, hashlib.sha256(raw).hexdigest()
+
+    def _response(self, path, data, ramp_snapshot):
+        ramps, ramp_revision = ramp_snapshot
         return dict(path=str(path) if path else None, revision=hashlib.sha256(data or b'').hexdigest(),
                     cells=base64.b64encode(data).decode('ascii') if data is not None else None,
-                    northWallRamps=ramps)
+                    northWallRamps=ramps, ramp_revision=ramp_revision)
 
     def config(self):
         self.annotations.refresh()
         profile = self.annotations.profile_path
         path = Path(str(profile.resolve()) + '.calculated-heights.bin') if profile else None
-        return self._response(path, self._read(path)[1] if path else None)
+        return self._response(path, self._read(path)[1] if path else None, self._ramps(path))
 
     def save(self, request, expected):
         if not isinstance(request, dict):
@@ -96,6 +102,9 @@ class CalculatedHeightStore:
             header, old = self._read(path)
             if hashlib.sha256(old or b'').hexdigest() != expected:
                 raise CalculatedHeightConflict('Calculated layer changed elsewhere; recalculate before saving')
+            ramp_snapshot = self._ramps(path)
+            if 'ramp_revision' in request and request['ramp_revision'] != ramp_snapshot[1]:
+                raise CalculatedHeightConflict('Published north-wall ramps changed; recalculate before saving')
             data = bytearray(old) if old is not None else bytearray(2 * WORLD_BYTES)
             for row in range(h):
                 start = (WORLD_BYTES if world == 'dark' else 0) + 3*((y+row)*WIDTH + x)
@@ -108,8 +117,13 @@ class CalculatedHeightStore:
                     out.write(data)
                     out.flush()
                     os.fsync(out.fileno())
+                current = self.weights.config()
+                if current['revision'] != request['input_revision'] or self._target(current) != path:
+                    raise CalculatedHeightConflict('Calculation inputs changed; recalculate before saving')
+                if 'ramp_revision' in request and self._ramps(path)[1] != ramp_snapshot[1]:
+                    raise CalculatedHeightConflict('Published north-wall ramps changed; recalculate before saving')
                 os.replace(temporary, path)
             finally:
                 if temporary:
                     temporary.unlink(missing_ok=True)
-            return self._response(path, data)
+            return self._response(path, data, ramp_snapshot)

@@ -740,6 +740,19 @@ inline std::set<uint32_t> S9xRemasterContextSelection(const RemasterProfile &pro
 	return selected;
 }
 
+inline const RemasterTileContext *S9xRemasterTileContextAt(const RemasterProfile &profile,
+	const RemasterTileContentId &tile, const std::map<std::string, RemasterTileContext> &contexts,
+	const RemasterContextLocation *location)
+{
+	if (contexts.empty()) return nullptr;
+	if (contexts.size() == 1) return &contexts.begin()->second;
+	if (!location) return nullptr;
+	const auto binding = profile.contextBindings.find(*location);
+	if (binding == profile.contextBindings.end() || !(binding->second.tile == tile)) return nullptr;
+	const auto selected = contexts.find(binding->second.name);
+	return selected == contexts.end() ? nullptr : &selected->second;
+}
+
 inline void S9xRemasterApplyContextBindings(const RemasterProfile &profile, RemasterFrame &frame)
 {
 	frame.contextGeometry.clear();
@@ -747,14 +760,12 @@ inline void S9xRemasterApplyContextBindings(const RemasterProfile &profile, Rema
 		const auto &instance = frame.tileInstances[i];
 		if (instance.source != RemasterSourceType::Background) continue;
 		const auto contexts = profile.tileContexts.find(instance.tileId);
-		if (contexts == profile.tileContexts.end() || contexts->second.empty()) continue;
-		if (contexts->second.size() == 1) { frame.contextGeometry[i+1] = contexts->second.begin()->second; continue; }
-		const auto location = frame.contextLocations.find(i+1);
-		if (location == frame.contextLocations.end()) continue;
-		const auto binding = profile.contextBindings.find(location->second);
-		if (binding == profile.contextBindings.end() || !(binding->second.tile == instance.tileId)) continue;
-		const auto selected = contexts->second.find(binding->second.name);
-		if (selected != contexts->second.end()) frame.contextGeometry[i+1] = selected->second;
+		if (contexts == profile.tileContexts.end()) continue;
+		const auto id = static_cast<uint32_t>(i + 1);
+		const auto location = contexts->second.size() > 1 ? frame.contextLocations.find(id) : frame.contextLocations.end();
+		if (const auto *context = S9xRemasterTileContextAt(profile, instance.tileId, contexts->second,
+			location == frame.contextLocations.end() ? nullptr : &location->second))
+			frame.contextGeometry[id] = *context;
 	}
 }
 
@@ -979,6 +990,9 @@ struct RemasterDungeonFloorContext
 	uint16_t backgroundScrollX = 0;
 	uint16_t backgroundScrollY = 0;
 	const uint8_t *collisionAttributes = nullptr;
+	// Optional live USA overworld collision inputs; borrowed only during EndFrame.
+	const uint8_t *overworldWram = nullptr;
+	const uint8_t *overworldRom = nullptr;
 	// Complete constructed BG2 room, never a viewport inventory. Heights are
 	// canonical authored relief; flips are applied by the geometry solver.
 	const Placement *placements = nullptr;

@@ -119,7 +119,7 @@ FULL_EXTRA = (
     ("tile_type_overlay", "Authored metadata colors, unknown tiles, OBJ/HUD ownership and GI view cycle"),
     ("dungeon_oriented_obstacle", "Horizontal footprint support direction and mirrored/V-symmetric ownership"),
     ("link_stair_height", "Continuous Link assembly stair support, both orientations/planes and ambiguous landing rejection"),
-    ("overworld_link_support", "Exact-pixel overworld floor support shared by Link body, equipment and shadow"),
+    ("overworld_link_support", "Overworld floor sampling and continuous ladder support shared by Link's assembly"),
     ("dungeon_floor_continuity", "Cardinal same-BG floor relief bases, narrow strips, barriers and plane/level conflicts"),
     ("dungeon_threshold_support", "Traversed oriented threshold terminal support, independent planes and immutable relief"),
     ("door_opening_height", "Doorframe versus connected landing bases, signed heights, flips and plane ownership"),
