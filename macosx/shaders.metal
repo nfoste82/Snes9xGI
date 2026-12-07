@@ -361,12 +361,19 @@ static bool remasterMeshHit(float3 from, float3 ray, int2 cell, float center,
 				remasterTriangleHit(from, ray, edgeVertex - halfThickness, nextVertex + halfThickness,
 				edgeVertex + halfThickness, entry, exit)) return true;
 		}
-		if (sideCandidate && patch.solidWall > 0.5)
+		if (sideCandidate && patch.solidWall > 0.5 && max(edgeVertex.z, nextVertex.z) > patch.wallBase)
 		{
-			float3 bottomI = float3(edgeVertex.xy, patch.wallBase);
-			float3 bottomJ = float3(nextVertex.xy, patch.wallBase);
-			if (remasterTriangleHit(from, ray, bottomI, bottomJ, nextVertex, entry, exit) ||
-				remasterTriangleHit(from, ray, bottomI, nextVertex, edgeVertex, entry, exit)) return true;
+			// Signed relief can put the visible wall below its placement datum.
+			// Close only the part of the edge above the datum, never an upward face.
+			float3 a = edgeVertex, b = nextVertex;
+			if (a.z < patch.wallBase)
+				a = float3(mix(a.xy, b.xy, (patch.wallBase - a.z) / (b.z - a.z)), patch.wallBase);
+			else if (b.z < patch.wallBase)
+				b = float3(mix(b.xy, a.xy, (patch.wallBase - b.z) / (a.z - b.z)), patch.wallBase);
+			float3 bottomI = float3(a.xy, patch.wallBase);
+			float3 bottomJ = float3(b.xy, patch.wallBase);
+			if (remasterTriangleHit(from, ray, bottomI, bottomJ, b, entry, exit) ||
+				remasterTriangleHit(from, ray, bottomI, b, a, entry, exit)) return true;
 		}
 #ifndef REMASTER_REFERENCE_VISIBILITY
 		edgeVertex = nextVertex;

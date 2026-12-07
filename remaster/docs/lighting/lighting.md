@@ -443,7 +443,9 @@ receive this treatment.
 
 Structural wall faces/tops close their sides down to the placement floor base
 (`heightOffset × coordinateScale / 255`). The visible smooth ramp stays unchanged
-while the otherwise open space below it closes. Solid-wall endpoints always bias
+while the otherwise open space below it closes. Edges that cross the base are
+clipped there; signed relief below the base never generates an upward side face.
+Solid-wall endpoints always bias
 toward the exterior geometric normal, independently from artwork shading normals.
 Side closure uses the surface's opacity and participates in acceleration envelopes.
 

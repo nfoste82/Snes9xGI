@@ -66,8 +66,16 @@ inline std::vector<uint8_t> debugView(unsigned width, unsigned height,
 				Vertex lowA = a, lowB = b; lowA.z -= 2*half; lowB.z -= 2*half; center.z -= 2*half;
 				triangle(center,lowB,lowA,color); triangle(lowA,lowB,b,color); triangle(lowA,b,a,color);
 			}
-			if (m.solidWall > .5f)
+			if (m.solidWall > .5f && s.coverage > 0 &&
+				std::max(vertices[i].z, vertices[(i+1)%4].z) > m.wallBase)
 			{
+				a = vertices[i]; b = vertices[(i+1)%4];
+				auto clip = [&](Vertex &low, const Vertex &high) {
+					const float t = (m.wallBase - low.z) / (high.z - low.z);
+					low = {low.x + t * (high.x - low.x), low.y + t * (high.y - low.y), m.wallBase};
+				};
+				if (a.z < m.wallBase) clip(a, b);
+				else if (b.z < m.wallBase) clip(b, a);
 				Vertex lowA = a, lowB = b; lowA.z = lowB.z = m.wallBase;
 				triangle(lowA,lowB,b,color); triangle(lowA,b,a,color);
 			}

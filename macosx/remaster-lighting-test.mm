@@ -2502,6 +2502,17 @@ kernel void probePatch(const device PatchProbe *inputs [[buffer(0)]],
                 p.cellInterval = {x, y, entry, exit};
                 probes.push_back(p);
             }
+            // Cross the west edge, ending before the ray reaches the east edge.
+            // The first two rays would hit the old upward portion of the side.
+            const size_t closureCases = probes.size();
+            auto probeWallSide = [&](float y, float z, simd_float4 corners, float center) {
+                probes.push_back({{-1, y, z, 0}, {1.5f, 0, 0, 0}, corners,
+                    {center, 0, 1, 5}, {0, 0, 2.0f / 3.0f, 1}});
+            };
+            probeWallSide(0.5f, 3, simd_float4{2, 2, 2, 2}, 2);
+            probeWallSide(0.125f, 4, simd_float4{2, 2, 8, 8}, 5);
+            probeWallSide(0.875f, 6, simd_float4{2, 2, 8, 8}, 5);
+            probeWallSide(0.5f, 6, simd_float4{8, 8, 8, 8}, 8);
             id<MTLBuffer> probeInputs = [device newBufferWithBytes:probes.data()
                 length:probes.size() * sizeof(PatchProbe) options:MTLResourceStorageModeShared];
             id<MTLBuffer> probeOutputs[2];
@@ -2529,6 +2540,9 @@ kernel void probePatch(const device PatchProbe *inputs [[buffer(0)]],
             }
             std::printf("Patch candidate probes: %zu; reference hits=%u mismatches=%u\n", probes.size(), probeHits, probeMismatch);
             check("raw patch candidate rejection matches independent triangle expansion", probeMismatch == 0, {}, {});
+            check("wall closures stop at the visible surface for signed relief",
+                !actualProbes[closureCases] && !actualProbes[closureCases + 1] &&
+                actualProbes[closureCases + 2] && actualProbes[closureCases + 3], {}, {});
             // Captured authored lamp sources share the session sphere's physical
             // transport without requiring a debug light. A Link-height silhouette
             // between hand and receiver must shadow this source.
