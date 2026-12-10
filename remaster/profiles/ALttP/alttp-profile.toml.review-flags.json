@@ -3,617 +3,137 @@
   "rom_sha256": "66871d66be19ad2c34c927d6b14cd8eb6fc3181965b6e517cb361f7316009cfb",
   "groups": [
     {
-      "id": "0512e20a-6213-465f-90b9-3694a3178342",
-      "created_at": "2026-12-07T02:38:00.628747+00:00",
-      "message": "This wall is not raising by +8 at all steps. It's repeating values.",
+      "id": "da2630f4-8855-49f8-907e-28c0b55f7561",
+      "created_at": "2026-12-08T02:22:47.282093+00:00",
+      "message": "North-facing walls whose bases rest on water seem to have trouble when the crest different tiles than usual.\n\nThe wall should be -16 -> 0. The ground tiles above the wall should be 0.",
       "source": "world_map",
       "world": "light",
       "locations": [
         {
-          "x": 392,
-          "y": 128,
-          "content_id": "v1:4bpp:810e488de1dc27cb"
+          "x": 341,
+          "y": 247,
+          "content_id": "v1:4bpp:2fd949479cbccda8"
         },
         {
-          "x": 393,
-          "y": 128,
-          "content_id": "v1:4bpp:80431d942160a300"
+          "x": 342,
+          "y": 247,
+          "content_id": "v1:4bpp:2fd949479cbccda8"
         },
-        {
-          "x": 394,
-          "y": 128,
-          "content_id": "v1:4bpp:e015e2b9b61ccc83"
-        },
-        {
-          "x": 395,
-          "y": 128,
-          "content_id": "v1:4bpp:6e70b4203c061340"
-        },
-        {
-          "x": 390,
-          "y": 129,
-          "content_id": "v1:4bpp:4f671d5585dfd329"
-        },
-        {
-          "x": 391,
-          "y": 129,
-          "content_id": "v1:4bpp:2e33ab61cc3dd0b6"
-        },
-        {
-          "x": 392,
-          "y": 129,
-          "content_id": "v1:4bpp:64daa9c9f0e46711"
-        },
-        {
-          "x": 393,
-          "y": 129,
-          "content_id": "v1:4bpp:90f8e1170ad1de20"
-        },
-        {
-          "x": 394,
-          "y": 129,
-          "content_id": "v1:4bpp:61c85815dc57111b"
-        },
-        {
-          "x": 395,
-          "y": 129,
-          "content_id": "v1:4bpp:2e33ab61cc3dd0b6"
-        },
-        {
-          "x": 390,
-          "y": 130,
-          "content_id": "v1:4bpp:810e488de1dc27cb"
-        },
-        {
-          "x": 391,
-          "y": 130,
-          "content_id": "v1:4bpp:80431d942160a300"
-        },
-        {
-          "x": 392,
-          "y": 130,
-          "content_id": "v1:4bpp:e015e2b9b61ccc83"
-        },
-        {
-          "x": 393,
-          "y": 130,
-          "content_id": "v1:4bpp:6e70b4203c061340"
-        },
-        {
-          "x": 394,
-          "y": 130,
-          "content_id": "v1:4bpp:810e488de1dc27cb"
-        },
-        {
-          "x": 395,
-          "y": 130,
-          "content_id": "v1:4bpp:80431d942160a300"
-        },
-        {
-          "x": 388,
-          "y": 131,
-          "content_id": "v1:4bpp:4f671d5585dfd329"
-        },
-        {
-          "x": 389,
-          "y": 131,
-          "content_id": "v1:4bpp:2e33ab61cc3dd0b6"
-        },
-        {
-          "x": 390,
-          "y": 131,
-          "content_id": "v1:4bpp:64daa9c9f0e46711"
-        },
-        {
-          "x": 391,
-          "y": 131,
-          "content_id": "v1:4bpp:90f8e1170ad1de20"
-        },
-        {
-          "x": 392,
-          "y": 131,
-          "content_id": "v1:4bpp:61c85815dc57111b"
-        },
-        {
-          "x": 393,
-          "y": 131,
-          "content_id": "v1:4bpp:2e33ab61cc3dd0b6"
-        },
-        {
-          "x": 394,
-          "y": 131,
-          "content_id": "v1:4bpp:64daa9c9f0e46711"
-        },
-        {
-          "x": 395,
-          "y": 131,
-          "content_id": "v1:4bpp:90f8e1170ad1de20"
-        },
-        {
-          "x": 388,
-          "y": 132,
-          "content_id": "v1:4bpp:810e488de1dc27cb"
-        },
-        {
-          "x": 389,
-          "y": 132,
-          "content_id": "v1:4bpp:80431d942160a300"
-        },
-        {
-          "x": 390,
-          "y": 132,
-          "content_id": "v1:4bpp:e015e2b9b61ccc83"
-        },
-        {
-          "x": 391,
-          "y": 132,
-          "content_id": "v1:4bpp:6e70b4203c061340"
-        },
-        {
-          "x": 392,
-          "y": 132,
-          "content_id": "v1:4bpp:810e488de1dc27cb"
-        },
-        {
-          "x": 393,
-          "y": 132,
-          "content_id": "v1:4bpp:80431d942160a300"
-        },
-        {
-          "x": 394,
-          "y": 132,
-          "content_id": "v1:4bpp:e015e2b9b61ccc83"
-        },
-        {
-          "x": 395,
-          "y": 132,
-          "content_id": "v1:4bpp:6e70b4203c061340"
-        },
-        {
-          "x": 388,
-          "y": 133,
-          "content_id": "v1:4bpp:64daa9c9f0e46711"
-        },
-        {
-          "x": 389,
-          "y": 133,
-          "content_id": "v1:4bpp:90f8e1170ad1de20"
-        },
-        {
-          "x": 390,
-          "y": 133,
-          "content_id": "v1:4bpp:61c85815dc57111b"
-        },
-        {
-          "x": 391,
-          "y": 133,
-          "content_id": "v1:4bpp:2e33ab61cc3dd0b6"
-        },
-        {
-          "x": 392,
-          "y": 133,
-          "content_id": "v1:4bpp:64daa9c9f0e46711"
-        },
-        {
-          "x": 393,
-          "y": 133,
-          "content_id": "v1:4bpp:90f8e1170ad1de20"
-        },
-        {
-          "x": 394,
-          "y": 133,
-          "content_id": "v1:4bpp:61c85815dc57111b"
-        },
-        {
-          "x": 395,
-          "y": 133,
-          "content_id": "v1:4bpp:2e33ab61cc3dd0b6"
-        },
-        {
-          "x": 388,
-          "y": 134,
-          "content_id": "v1:4bpp:e015e2b9b61ccc83"
-        },
-        {
-          "x": 389,
-          "y": 134,
-          "content_id": "v1:4bpp:6e70b4203c061340"
-        },
-        {
-          "x": 390,
-          "y": 134,
-          "content_id": "v1:4bpp:810e488de1dc27cb"
-        },
-        {
-          "x": 391,
-          "y": 134,
-          "content_id": "v1:4bpp:80431d942160a300"
-        },
-        {
-          "x": 392,
-          "y": 134,
-          "content_id": "v1:4bpp:e015e2b9b61ccc83"
-        },
-        {
-          "x": 393,
-          "y": 134,
-          "content_id": "v1:4bpp:6e70b4203c061340"
-        },
-        {
-          "x": 394,
-          "y": 134,
-          "content_id": "v1:4bpp:810e488de1dc27cb"
-        },
-        {
-          "x": 395,
-          "y": 134,
-          "content_id": "v1:4bpp:80431d942160a300"
-        },
-        {
-          "x": 388,
-          "y": 135,
-          "content_id": "v1:4bpp:61c85815dc57111b"
-        },
-        {
-          "x": 389,
-          "y": 135,
-          "content_id": "v1:4bpp:2e33ab61cc3dd0b6"
-        },
-        {
-          "x": 390,
-          "y": 135,
-          "content_id": "v1:4bpp:64daa9c9f0e46711"
-        },
-        {
-          "x": 391,
-          "y": 135,
-          "content_id": "v1:4bpp:90f8e1170ad1de20"
-        },
-        {
-          "x": 392,
-          "y": 135,
-          "content_id": "v1:4bpp:61c85815dc57111b"
-        },
-        {
-          "x": 393,
-          "y": 135,
-          "content_id": "v1:4bpp:2e33ab61cc3dd0b6"
-        },
-        {
-          "x": 394,
-          "y": 135,
-          "content_id": "v1:4bpp:64daa9c9f0e46711"
-        },
-        {
-          "x": 395,
-          "y": 135,
-          "content_id": "v1:4bpp:90f8e1170ad1de20"
-        },
-        {
-          "x": 388,
-          "y": 136,
-          "content_id": "v1:4bpp:810e488de1dc27cb"
-        },
-        {
-          "x": 389,
-          "y": 136,
-          "content_id": "v1:4bpp:80431d942160a300"
-        },
-        {
-          "x": 390,
-          "y": 136,
-          "content_id": "v1:4bpp:e015e2b9b61ccc83"
-        },
-        {
-          "x": 391,
-          "y": 136,
-          "content_id": "v1:4bpp:6e70b4203c061340"
-        },
-        {
-          "x": 392,
-          "y": 136,
-          "content_id": "v1:4bpp:810e488de1dc27cb"
-        },
-        {
-          "x": 393,
-          "y": 136,
-          "content_id": "v1:4bpp:80431d942160a300"
-        },
-        {
-          "x": 394,
-          "y": 136,
-          "content_id": "v1:4bpp:e015e2b9b61ccc83"
-        },
-        {
-          "x": 388,
-          "y": 137,
-          "content_id": "v1:4bpp:64daa9c9f0e46711"
-        },
-        {
-          "x": 389,
-          "y": 137,
-          "content_id": "v1:4bpp:90f8e1170ad1de20"
-        },
-        {
-          "x": 390,
-          "y": 137,
-          "content_id": "v1:4bpp:61c85815dc57111b"
-        },
-        {
-          "x": 391,
-          "y": 137,
-          "content_id": "v1:4bpp:2e33ab61cc3dd0b6"
-        },
-        {
-          "x": 392,
-          "y": 137,
-          "content_id": "v1:4bpp:64daa9c9f0e46711"
-        },
-        {
-          "x": 393,
-          "y": 137,
-          "content_id": "v1:4bpp:90f8e1170ad1de20"
-        },
-        {
-          "x": 388,
-          "y": 138,
-          "content_id": "v1:4bpp:e015e2b9b61ccc83"
-        },
-        {
-          "x": 389,
-          "y": 138,
-          "content_id": "v1:4bpp:6e70b4203c061340"
-        },
-        {
-          "x": 390,
-          "y": 138,
-          "content_id": "v1:4bpp:810e488de1dc27cb"
-        },
-        {
-          "x": 391,
-          "y": 138,
-          "content_id": "v1:4bpp:80431d942160a300"
-        },
-        {
-          "x": 392,
-          "y": 138,
-          "content_id": "v1:4bpp:e015e2b9b61ccc83"
-        },
-        {
-          "x": 388,
-          "y": 139,
-          "content_id": "v1:4bpp:61c85815dc57111b"
-        },
-        {
-          "x": 389,
-          "y": 139,
-          "content_id": "v1:4bpp:2e33ab61cc3dd0b6"
-        },
-        {
-          "x": 390,
-          "y": 139,
-          "content_id": "v1:4bpp:64daa9c9f0e46711"
-        },
-        {
-          "x": 388,
-          "y": 140,
-          "content_id": "v1:4bpp:810e488de1dc27cb"
-        },
-        {
-          "x": 389,
-          "y": 140,
-          "content_id": "v1:4bpp:80431d942160a300"
-        },
-        {
-          "x": 390,
-          "y": 140,
-          "content_id": "v1:4bpp:e015e2b9b61ccc83"
-        },
-        {
-          "x": 388,
-          "y": 141,
-          "content_id": "v1:4bpp:64daa9c9f0e46711"
-        },
-        {
-          "x": 389,
-          "y": 141,
-          "content_id": "v1:4bpp:90f8e1170ad1de20"
-        },
-        {
-          "x": 388,
-          "y": 142,
-          "content_id": "v1:4bpp:e015e2b9b61ccc83"
-        }
-      ],
-      "content_ids": [
-        "v1:4bpp:2e33ab61cc3dd0b6",
-        "v1:4bpp:4f671d5585dfd329",
-        "v1:4bpp:61c85815dc57111b",
-        "v1:4bpp:64daa9c9f0e46711",
-        "v1:4bpp:6e70b4203c061340",
-        "v1:4bpp:80431d942160a300",
-        "v1:4bpp:810e488de1dc27cb",
-        "v1:4bpp:90f8e1170ad1de20",
-        "v1:4bpp:e015e2b9b61ccc83"
-      ]
-    },
-    {
-      "id": "6c9fe263-205b-48d5-9cbb-d4aa0f8bebf1",
-      "created_at": "2026-12-07T04:04:14.420139+00:00",
-      "message": "This area is displaying fractional values in the editor without the yellow-text option chosen.",
-      "source": "world_map",
-      "world": "light",
-      "locations": [
         {
           "x": 343,
-          "y": 509,
-          "content_id": "v1:4bpp:6bf486568c0399ca"
+          "y": 247,
+          "content_id": "v1:4bpp:2fd949479cbccda8"
         },
         {
           "x": 344,
-          "y": 509,
-          "content_id": "v1:4bpp:e637c1c99bcd2d65"
+          "y": 247,
+          "content_id": "v1:4bpp:2fd949479cbccda8"
         },
         {
           "x": 345,
-          "y": 509,
-          "content_id": "v1:4bpp:6bf486568c0399ca"
+          "y": 247,
+          "content_id": "v1:4bpp:2fd949479cbccda8"
         },
         {
           "x": 346,
-          "y": 509,
-          "content_id": "v1:4bpp:e637c1c99bcd2d65"
+          "y": 247,
+          "content_id": "v1:4bpp:2fd949479cbccda8"
         },
         {
           "x": 347,
-          "y": 509,
-          "content_id": "v1:4bpp:6bf486568c0399ca"
+          "y": 247,
+          "content_id": "v1:4bpp:2fd949479cbccda8"
         },
         {
           "x": 348,
-          "y": 509,
-          "content_id": "v1:4bpp:e637c1c99bcd2d65"
+          "y": 247,
+          "content_id": "v1:4bpp:2fd949479cbccda8"
         },
         {
-          "x": 349,
-          "y": 509,
-          "content_id": "v1:4bpp:598d3b16f5a16c5f"
+          "x": 341,
+          "y": 248,
+          "content_id": "v1:4bpp:b5feff4c50e80514"
         },
         {
-          "x": 350,
-          "y": 509,
-          "content_id": "v1:4bpp:ced284ea84bcb160"
-        },
-        {
-          "x": 351,
-          "y": 509,
-          "content_id": "v1:4bpp:25aad320871faf37"
-        },
-        {
-          "x": 352,
-          "y": 509,
-          "content_id": "v1:4bpp:2cc57778466aeb43"
-        },
-        {
-          "x": 353,
-          "y": 509,
-          "content_id": "v1:4bpp:ced284ea84bcb160"
-        },
-        {
-          "x": 354,
-          "y": 509,
-          "content_id": "v1:4bpp:598d3b16f5a16c5f"
-        },
-        {
-          "x": 355,
-          "y": 509,
-          "content_id": "v1:4bpp:6bf486568c0399ca"
-        },
-        {
-          "x": 356,
-          "y": 509,
-          "content_id": "v1:4bpp:e637c1c99bcd2d65"
-        },
-        {
-          "x": 357,
-          "y": 509,
-          "content_id": "v1:4bpp:6bf486568c0399ca"
-        },
-        {
-          "x": 358,
-          "y": 509,
-          "content_id": "v1:4bpp:e637c1c99bcd2d65"
+          "x": 342,
+          "y": 248,
+          "content_id": "v1:4bpp:b5feff4c50e80514"
         },
         {
           "x": 343,
-          "y": 510,
+          "y": 248,
           "content_id": "v1:4bpp:b5feff4c50e80514"
         },
         {
           "x": 344,
-          "y": 510,
+          "y": 248,
           "content_id": "v1:4bpp:b5feff4c50e80514"
         },
         {
           "x": 345,
-          "y": 510,
+          "y": 248,
           "content_id": "v1:4bpp:b5feff4c50e80514"
         },
         {
           "x": 346,
-          "y": 510,
+          "y": 248,
           "content_id": "v1:4bpp:b5feff4c50e80514"
         },
         {
           "x": 347,
-          "y": 510,
+          "y": 248,
           "content_id": "v1:4bpp:b5feff4c50e80514"
         },
         {
           "x": 348,
-          "y": 510,
+          "y": 248,
           "content_id": "v1:4bpp:b5feff4c50e80514"
         },
         {
-          "x": 349,
-          "y": 510,
-          "content_id": "v1:4bpp:b5feff4c50e80514"
+          "x": 341,
+          "y": 249,
+          "content_id": "v1:4bpp:c6f437bf9945c543"
         },
         {
-          "x": 350,
-          "y": 510,
-          "content_id": "v1:4bpp:25aad320871faf37"
+          "x": 342,
+          "y": 249,
+          "content_id": "v1:4bpp:c6f437bf9945c543"
         },
         {
-          "x": 351,
-          "y": 510,
-          "content_id": "v1:4bpp:e2feef1e682d8ac0"
+          "x": 343,
+          "y": 249,
+          "content_id": "v1:4bpp:c6f437bf9945c543"
         },
         {
-          "x": 352,
-          "y": 510,
-          "content_id": "v1:4bpp:e2feef1e682d8ac0"
+          "x": 344,
+          "y": 249,
+          "content_id": "v1:4bpp:c6f437bf9945c543"
         },
         {
-          "x": 353,
-          "y": 510,
-          "content_id": "v1:4bpp:2cc57778466aeb43"
+          "x": 345,
+          "y": 249,
+          "content_id": "v1:4bpp:c6f437bf9945c543"
         },
         {
-          "x": 354,
-          "y": 510,
-          "content_id": "v1:4bpp:b5feff4c50e80514"
+          "x": 346,
+          "y": 249,
+          "content_id": "v1:4bpp:c6f437bf9945c543"
         },
         {
-          "x": 355,
-          "y": 510,
-          "content_id": "v1:4bpp:b5feff4c50e80514"
+          "x": 347,
+          "y": 249,
+          "content_id": "v1:4bpp:c6f437bf9945c543"
         },
         {
-          "x": 356,
-          "y": 510,
-          "content_id": "v1:4bpp:b5feff4c50e80514"
-        },
-        {
-          "x": 357,
-          "y": 510,
-          "content_id": "v1:4bpp:b5feff4c50e80514"
-        },
-        {
-          "x": 358,
-          "y": 510,
-          "content_id": "v1:4bpp:b5feff4c50e80514"
+          "x": 348,
+          "y": 249,
+          "content_id": "v1:4bpp:c6f437bf9945c543"
         }
       ],
       "content_ids": [
-        "v1:4bpp:25aad320871faf37",
-        "v1:4bpp:2cc57778466aeb43",
-        "v1:4bpp:598d3b16f5a16c5f",
-        "v1:4bpp:6bf486568c0399ca",
+        "v1:4bpp:2fd949479cbccda8",
         "v1:4bpp:b5feff4c50e80514",
-        "v1:4bpp:ced284ea84bcb160",
-        "v1:4bpp:e2feef1e682d8ac0",
-        "v1:4bpp:e637c1c99bcd2d65"
+        "v1:4bpp:c6f437bf9945c543"
       ]
     }
   ]

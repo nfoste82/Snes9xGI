@@ -5,6 +5,28 @@
 #undef main
 
 int main() {
+ // A visible signed continuation may cross BGs, but matching ramps do not
+ // prove that the two placements use the same solid structure. Test the
+ // production graph with both axes, flips, order of BGs and occupied planes.
+ for(int axis=0;axis<2;axis++)for(int flip=0;flip<4;flip++)for(int bg=0;bg<2;bg++)for(int plane=0;plane<2;plane++) {
+  for(int mutation=0;mutation<4;mutation++) {
+   auto f=std::make_unique<Fixture>(axis,flip,bg,plane);
+   const int axisStep=f->down*(axis?64:1),tangent=axis?1:64;
+   const int seam=f->first+2*axisStep;
+   for(int upper:{seam,seam+tangent}) {
+    const int lower=upper+axisStep;
+    if(mutation==1)for(int p=0;p<2;p++)f->attrs[p*4096+upper]=0; // non-solid usage
+    if(mutation==2) { // exact coincident placement, competing signed plane bases
+     f->heights[bg].structuralPlaneOffsets[0][upper]=0;
+     f->heights[bg].structuralPlaneOffsets[1][upper]=50;
+    }
+    if(mutation==3)f->maps[(bg?8192:0)+2*lower]^=1; // interrupted final face strip
+   }
+   f->run();
+   need(f->baseAt(f->first)==(mutation?90:70),"layer hand-off requires surviving face and unambiguous solid usage");
+   need(f->baseAt(f->foot)==30,"wall hand-off does not change occupied floor geometry");
+  }
+ }
  { // A visual owner conflict must not erase independently available channels.
   auto f=std::make_unique<Fixture>(1,0,0,0);
   for(int cell:{f->foot,f->foot+1}) {

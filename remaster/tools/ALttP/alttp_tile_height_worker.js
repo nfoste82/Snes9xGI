@@ -344,19 +344,32 @@ function groundAnchoredDelta(source, target, dx, dy) {
     return Math.max(0,signed(target)) + Math.min(0,signed(source));
 }
 
-// The sidecar stores control heights and physical ramp geometry separately.
-// Link only verified vertical edges. Keep the same signed edge in both walks,
-// including the final rise from the cap's base onto the landing.
-function linkPublishedNorthRamps(cells, width) {
+function isShortNorthShoreCap(cells, i, width) {
+    const cap = cells[i], foot = cells[i-width], edge = cells[i-2*width];
+    return cap.northRow === 3 && foot?.northRow === 1 && edge?.water && edge.northRow === 0 &&
+        cap.flips === foot.flips && edge.flips === (foot.flips ^ 3);
+}
+
+// Link verified vertical edges for short shores and published ramps.
+// Both walks use the same signed edge in either direction.
+function linkNorthRampEdges(cells, width) {
     for (let i = 0; i < cells.length; i++) {
         const wall = cells[i], ramp = wall.northRamp;
+        const below = cells[i + width];
+        // The short shoreline's cap is level with the landing. Old label
+        // rows also marked these wet caps with the dry ramp's +16 step.
+        if (isShortNorthShoreCap(cells,i,width) && (!ramp || ramp[5] === -16)) {
+            if (below?.dryGround && [SHORT_NORTH_ROWS[3], SOUTH_DIRT_PLATEAU].includes(below.placedId)) {
+                wall.northRampStep = 0;
+            }
+            continue;
+        }
         if (!wall.northWall || !ramp) continue;
         const above = cells[i - width];
         // This published waterline foot starts at the water's level. The
         // ordinary +16 water entry still applies to unpublished north walls.
         if (ramp[5] === 64 && wall.placedId === SHORT_NORTH_ROWS[1] &&
             above?.water && above.northRow === 0) above.northRampStep = 0;
-        const below = cells[i + width];
         const isCap = wall.placedId === SHORT_NORTH_ROWS[2];
         if (ramp[5] === -16 && isCap && (below?.dryGround || below?.water)) {
             wall.northRampStep = 16;
@@ -1573,11 +1586,9 @@ function markShoreFaces(width, cells) {
         }
     }
     for (let i = 0; i < cells.length - 3*width; i++) {
-        const f = cells[i].flips & 1;
-        if (!match(i, SHORT_NORTH_ROWS[0], f+2, water) ||
-            !match(i+width, SHORT_NORTH_ROWS[1], 1-f, c => c.northRow === 1) ||
-            !match(i+2*width, SHORT_NORTH_ROWS[2], 1-f, c => c.northRow === 3)) continue;
-        const upper=i+3*width, hasLand=match(upper,SHORT_NORTH_ROWS[3],0,land);
+        const crest=i+2*width;
+        if (!isShortNorthShoreCap(cells,crest,width)) continue;
+        const upper=i+3*width, hasLand=cells[crest].northRampStep === 0;
         const shelves=northShelves(upper);
         if (!hasLand && !shelves.length) continue;
         const line = Math.floor(i/width);
@@ -3601,10 +3612,8 @@ function calculateHeights(input, progress = () => {}) {
             tread.dryGround=false;
         }
     }
-    if (rampRows.size) {
-        linkPublishedNorthRamps(cells,width);
-        linkShortNorthRampEnds(cells,width);
-    }
+    if (fitFaces) linkNorthRampEdges(cells,width);
+    if (rampRows.size) linkShortNorthRampEnds(cells,width);
     if (fitFaces) linkNorthStoneRims(cells,width);
     const pillars = fitFaces ? identifyDirtPillars(cells,width) : [];
     progress('Propagating directional wavefront with diagonal wall crossings (no interpolation)…');

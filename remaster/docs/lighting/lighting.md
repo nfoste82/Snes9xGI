@@ -370,6 +370,16 @@ BG2 raster proves a regular 8×8 grid, the opaque part of the same cell can supp
 its saved explicit or calculated scalar placement datum. Local relief, adjacent
 cells, conflicting placement values and unresolved occurrences are not sources
 of that datum. With no same-cell evidence the legacy zero-base fallback remains.
+When the observed cell is a flat BG2 floor on that saved datum, its exposed
+backdrop pixels join the same floor mesh and can continue the ramp into adjacent
+tiles. A same-cell datum from a prop or wall alone only supplies fallback height.
+An authored `[[overworld_backdrop_floors]]` entry (profile schema 42; `world`,
+`x`, `y`, `offset`) takes precedence at its verified BG2 world coordinate. It
+supplies a floor datum only to exposed backdrop. It uses the same slope
+reconstruction and vertex welding as ordinary overworld ground, with no
+decoded tile identity. Frame schema 46 pins the visible
+entries for replay. Edit them in the world-map editor or select **Height Offset →
+Backdrop floor offset** in the native inspector and click an exposed pixel.
 In `frame_overworld_x037b_y09bb.s9xrmf`, all 2,063 backdrop samples had a
 same-cell datum; mismatched sheet edges involving those samples fell from 926 to
 145. The remaining edges separate different heights; they are not force-welded.
@@ -424,11 +434,12 @@ into ramps. Floors, rails, and props are not automatically extended downward.
 Monotone slope reconstruction preserves linear ramps without inventing raised
 ridges where a flat plateau meets a descending edge.
 
-ALTTP overworld BG2 floors with saved scalar placements and explicitly flat
-local relief reconstruct a lighting-only ramp for rises of up to six height
+ALTTP overworld BG2 floors with saved scalar placements and local relief within
+two height units of the datum reconstruct a lighting-only ramp for datum rises of up to six height
 units in either world. The tile-wide filter spreads the rise across eight
-source pixels rather than concentrating it at the welded seam. It does not borrow through unknown,
-transparent, non-floor, or explicitly height-modeled terrain samples, or across
+source pixels rather than concentrating it at the welded seam. The filter blends
+the datum and leaves small grass or flower relief intact. It does not borrow through
+unknown, non-floor, or deeper height-modeled terrain samples, or across
 larger rises. The reconstructed centers feed the mesh, visibility, and Height
 debug view together; raw heights, saved placement offsets, and actor support
 are unchanged.

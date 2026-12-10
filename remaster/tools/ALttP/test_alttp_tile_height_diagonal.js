@@ -375,6 +375,27 @@ for (const algorithm of ['ground-anchored','ground-anchored-walk']) {
         assert.deepEqual(Array.from(r.heights),[0,0,16,32]);
         assert.equal(r.stats.conflictCount,0);
     }
+
+    // The matching wet profile puts the grass at the cap's base. Older
+    // sidecars also label these caps as short ramps, but the dry rule would
+    // introduce a spurious +16 crossing in each direction.
+    const shortWaterGrid=shortGrid.slice(0);
+    new DataView(shortWaterGrid).setUint8(7,3);
+    for (const landingId of ['v1:4bpp:c6f437bf9945c543','v1:4bpp:e2feef1e682d8ac0']) {
+        new DataView(shortWaterGrid).setUint32(24,4,true);
+        const shortWater={...short,grid:shortWaterGrid,
+            tiles:[wetRamp.tiles[0],wall(waterFoot),wall(body),wall(cap),{...floor,placedId:landingId}]};
+        for (const northWallRamps of [short.northWallRamps,[]]) {
+            for (const [y,h] of [[0,-32],[3,0]]) {
+                const r=run(y,h,{...shortWater,northWallRamps});
+                assert.deepEqual(Array.from(r.heights),[-32,-16,0,0]);
+                assert.equal(r.stats.conflictCount,0);
+            }
+        }
+        const disagreeing=run(0,-32,{...shortWater,authoredHeights:[{x:0,y:3,height:8}]});
+        assert.equal(disagreeing.heights[3],8);
+        assert.equal(disagreeing.conflicts[3],1);
+    }
 }
 // A matched north rail rises 32 from the foot, even when approached from
 // the pinned rail. Unrelated artwork in the trim slot keeps the normal pitch.

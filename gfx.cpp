@@ -27,6 +27,21 @@ extern struct SLineData			LineData[240];
 static std::unique_ptr<RemasterContextRoomCapture> remasterRoomStart;
 static std::array<uint32_t,9> remasterRoomRegisters;
 static std::array<uint8_t,6> remasterRoomState;
+static std::array<uint8_t,4> remasterRoomCompositionRegisters;
+// Frame-local format attestation for stock wall observations. An unsupported
+// partial render must not be certified by the state of the final span.
+static std::array<uint32_t,9> remasterWallOrderRegisters;
+static bool remasterWallOrderFormat;
+static std::array<uint8_t,4> remasterWallOrderScreens;
+static int8_t remasterWallSplitMain;
+static std::array<uint8_t,4> RemasterRoomCompositionRegisters() {
+	return {Memory.FillRAM[0x212c],Memory.FillRAM[0x212d],Memory.FillRAM[0x2130],Memory.FillRAM[0x2131]};
+}
+// Same stock subscreen dispatch condition (outside hires). This is a pass
+// membership attestation, not a prediction of which pixel wins either pass.
+static bool RemasterStockUsesSubscreen(const std::array<uint8_t,4> &screens) {
+	return (screens[2]&0x30)!=0x30 && (screens[2]&2) && (screens[3]&0x3f) && (screens[1]&0x1f);
+}
 static std::array<uint32_t,9> RemasterRoomRegisters() {
 	return {PPU.BGMode,PPU.BG[0].NameBase,PPU.BG[1].NameBase,
 		PPU.BG[0].SCBase,PPU.BG[1].SCBase,PPU.BG[0].SCSize,PPU.BG[1].SCSize,
@@ -683,12 +698,24 @@ void S9xStartScreenRefresh (void)
 			IPPU.RenderedScreenWidth, IPPU.RenderedScreenHeight,
 			Memory.RAM[0x458] && Memory.RAM[0x1b] && S9xRemasterHeldLampDungeonContext(
 				Memory.RAM[0x10], Memory.RAM[0x11], Memory.RAM[0x10c]));
+		remasterWallOrderFormat=S9xRemasterFramePacketActive() && Memory.RAM[0x1b] &&
+			Memory.RAM[0x10]==7 && !Memory.RAM[0x11];
+		if(remasterWallOrderFormat)remasterWallOrderRegisters=RemasterRoomRegisters();
+		remasterWallSplitMain=-1;
+		if(remasterWallOrderFormat) {
+			remasterWallOrderScreens=RemasterRoomCompositionRegisters();
+			const auto main=remasterWallOrderScreens[0]&~Settings.BG_Forced&3;
+			const auto sub=remasterWallOrderScreens[1]&~Settings.BG_Forced&3;
+			if((main==1 || main==2) && sub==(3^main) && RemasterStockUsesSubscreen(remasterWallOrderScreens))
+				remasterWallSplitMain=main==1?0:1;
+		}
 		remasterRoomStart.reset();
-		if(S9xRemasterState().requestedContextRoom.load()) {
+		if(S9xRemasterState().requestedContextRoom.load() || S9xRemasterState().activeRoomHeightReport.complete) {
 			remasterRoomStart=std::make_unique<RemasterContextRoomCapture>();
 			std::copy_n(Memory.RAM+0x2000,16384,remasterRoomStart->maps.begin());
 			std::copy_n(Memory.VRAM,65536,remasterRoomStart->graphics.begin());
 			remasterRoomRegisters=RemasterRoomRegisters();
+			remasterRoomCompositionRegisters=RemasterRoomCompositionRegisters();
 			remasterRoomState={Memory.RAM[0x10],Memory.RAM[0x11],Memory.RAM[0xb0],Memory.RAM[0xef],Memory.RAM[0xa0],Memory.RAM[0xa1]};
 		}
 	}
@@ -759,7 +786,8 @@ void S9xEndScreenRefresh (void)
 				dungeonFloor.roomIndex = Memory.RAM[0xa0] | (Memory.RAM[0xa1] << 8);
 				dungeonFloor.replacementEvidence=S9xRemasterExtractDungeonReplacementEvidence(
 					Memory.RAM,0x20000,Memory.ROM,Memory.CalculatedSize,
-					dungeonFloor.verifiedAlttpRom && dungeonFloor.indoors && Memory.RAM[0x10]==7 && Memory.RAM[0x11]==0 &&
+					dungeonFloor.verifiedAlttpRom && dungeonFloor.indoors && Memory.RAM[0x10]==7 &&
+					(Memory.RAM[0x11]==0 || S9xRemasterDungeonInRoomStair(Memory.RAM[0x10],Memory.RAM[0x11],Memory.RAM[0xb0])) &&
 					std::any_of(S9xRemasterState().activeProfile.obstacleGroups.begin(),S9xRemasterState().activeProfile.obstacleGroups.end(),
 						[](const auto &g){return g.movable && !g.spriteAssembly;}),dungeonFloor.roomIndex);
 				dungeonFloor.previousRoomIndex = Memory.RAM[0xa2] | (Memory.RAM[0xa3] << 8);
@@ -799,7 +827,8 @@ void S9xEndScreenRefresh (void)
 					if((PPU.OBJ[k].HPos&511)!=draw.x ||
 						uint8_t(PPU.OBJ[k].VPos)!=draw.y || PPU.OBJ[k].Name!=(draw.name|(draw.flags&1)<<8) ||
 						PPU.OBJ[k].HFlip!=bool(draw.flags&0x40) || PPU.OBJ[k].VFlip!=bool(draw.flags&0x80) ||
-						PPU.OBJ[k].Palette!=((draw.flags>>1)&7) || !PPU.OBJ[k].Size)
+						PPU.OBJ[k].Palette!=((draw.flags>>1)&7) || !PPU.OBJ[k].Size ||
+						(!dungeonFloor.indoors && PPU.OBJ[k].Priority!=((draw.flags>>4)&3)))
 						dungeonFloor.terrainOam[k].size=0;
 				}
 				dungeonFloor.graphicsBase = PPU.BG[1].NameBase << 1;
@@ -836,6 +865,9 @@ void S9xEndScreenRefresh (void)
 						dungeonFloor.hasCompletedTransitionAttributes=true;
 					}
 				}
+				const bool completedDestination=preparingRoom && dungeonFloor.constructionPhase>=loadedPhase &&
+					(dungeonFloor.hasCompletedTransitionAttributes || dungeonFloor.attributeConstructionState==5);
+				dungeonFloor.ingress=S9xRemasterExtractDungeonIngress(Memory.RAM,0x20000,dungeonFloor.roomIndex,completedDestination);
 				S9xRemasterDungeonStairsFromAttributes(dungeonFloor);
 			}
 			RemasterHeldLampState heldLamp;
@@ -966,6 +998,33 @@ void S9xEndScreenRefresh (void)
 				dungeonFloor.overworldWram = Memory.RAM;
 				dungeonFloor.overworldRom = Memory.ROM;
 			}
+			// Exact BG-only ordering for the pinned screen setup. Windows and
+			// mosaic are screen-dependent, so do not project those off camera.
+			std::array<int,4> roomComposition{};
+			const auto screens=RemasterRoomCompositionRegisters();
+			const bool canProjectRoom=S9xRemasterState().activeRoomHeightReport.complete &&
+				S9xRemasterState().contextRoomFormatSupported && !S9xRemasterState().activeLayerView &&
+				!PPU.ForcedBlanking && PPU.Mosaic<=1 && remasterRoomCompositionRegisters==screens &&
+				!((Memory.FillRAM[0x212e]|Memory.FillRAM[0x212f])&3);
+			if(canProjectRoom) {
+				const bool rendersSub=RemasterStockUsesSubscreen(screens);
+				roomComposition={screens[0]&~Settings.BG_Forced&3,rendersSub?screens[1]&~Settings.BG_Forced&3:0,
+					(LineData[0].BG[0].HOffset-LineData[0].BG[1].HOffset)&511,
+					(LineData[0].BG[0].VOffset-LineData[0].BG[1].VOffset)&511};
+			}
+			// Residency only; visibility/depth still come from the stock raster.
+			// A same-hash repeat under a different scroll is not the same wall
+			// occurrence. The static graph uses one common room coordinate system.
+			bool wallOrderAligned=remasterWallOrderFormat && remasterWallOrderRegisters==RemasterRoomRegisters() && dungeonFloor.verifiedAlttpRom &&
+				dungeonFloor.indoors && dungeonFloor.module==7 && !dungeonFloor.submodule && PPU.BGMode==1 &&
+				!PPU.ForcedBlanking && !IPPU.DoubleWidthPixels && !IPPU.Interlace && !IPPU.PseudoHires &&
+				!raster_event_count && IPPU.RenderedScreenHeight<=240 &&
+				(PPU.Mosaic<=1 || (!PPU.BGMosaic[0] && !PPU.BGMosaic[1])) &&
+				!PPU.BG[0].BGSize && !PPU.BG[1].BGSize && PPU.BG[0].SCSize==3 && PPU.BG[1].SCSize==3;
+			// No VRAM or full-room composition scan is needed.
+			for(unsigned y=0;wallOrderAligned && y<IPPU.RenderedScreenHeight;++y)for(unsigned bg=0;bg<2;++bg)
+				if(((LineData[y].BG[bg].HOffset-dungeonFloor.backgroundScrollX)&511) ||
+					((LineData[y].BG[bg].VOffset-dungeonFloor.backgroundScrollY)&511))wallOrderAligned=false;
 			const uint8_t remasterCapture = S9xRemasterEndFrame(
 				reinterpret_cast<const uint16_t *>(GFX.Screen), GFX.RealPPL,
 				IPPU.RenderedScreenWidth, IPPU.RenderedScreenHeight, nullptr, &dungeonFloor, &heldLamp, &area,
@@ -975,7 +1034,8 @@ void S9xEndScreenRefresh (void)
 				&contextScrollX,&contextScrollY,
 				dungeonFloor.verifiedAlttpRom && !dungeonFloor.indoors ? worldLineX.data() : nullptr,
 				dungeonFloor.verifiedAlttpRom && !dungeonFloor.indoors ? worldLineY.data() : nullptr,
-				std::min<unsigned>(240,IPPU.RenderedScreenHeight));
+				std::min<unsigned>(240,IPPU.RenderedScreenHeight),canProjectRoom?&roomComposition:nullptr,wallOrderAligned,
+				wallOrderAligned && remasterWallOrderScreens==screens?remasterWallSplitMain:int8_t(-1));
 			{
 				auto &f=S9xRemasterState().completedFrame;
 				f.shiftFieldsValid=dungeonFloor.verifiedAlttpRom && dungeonFloor.indoors && dungeonFloor.module==7 &&
@@ -1307,6 +1367,13 @@ void S9xUpdateScreen (void)
 	GFX.StartY = IPPU.PreviousLine;
 	if ((GFX.EndY = IPPU.CurrentLine - 1) >= PPU.ScreenHeight)
 		GFX.EndY = PPU.ScreenHeight - 1;
+	if(remasterWallOrderFormat && (remasterWallOrderRegisters!=RemasterRoomRegisters() ||
+		PPU.ForcedBlanking || PPU.BGMode!=1 || IPPU.PseudoHires || IPPU.Interlace ||
+		(PPU.Mosaic>1 && (PPU.BGMosaic[0] || PPU.BGMosaic[1]))))remasterWallOrderFormat=false;
+	const auto screens=RemasterRoomCompositionRegisters();
+	if(remasterWallSplitMain>=0 && (remasterWallOrderScreens!=screens ||
+		((screens[0]&~Settings.BG_Forced&3)!=(1<<remasterWallSplitMain)) ||
+		((screens[1]&~Settings.BG_Forced&3)!=(2>>remasterWallSplitMain))))remasterWallSplitMain=-1;
 
 	if (!PPU.ForcedBlanking)
 	{
@@ -1353,7 +1420,7 @@ void S9xUpdateScreen (void)
 			GFX.FixedColour = BUILD_PIXEL(IPPU.XB[PPU.FixedColourRed], IPPU.XB[PPU.FixedColourGreen], IPPU.XB[PPU.FixedColourBlue]);
 
 		if (PPU.BGMode == 5 || PPU.BGMode == 6 || IPPU.PseudoHires ||
-			((Memory.FillRAM[0x2130] & 0x30) != 0x30 && (Memory.FillRAM[0x2130] & 2) && (Memory.FillRAM[0x2131] & 0x3f) && (Memory.FillRAM[0x212d] & 0x1f)))
+			RemasterStockUsesSubscreen(screens))
 			// If hires (Mode 5/6 or pseudo-hires) or math is to be done
 			// involving the subscreen, then we need to render the subscreen...
 			RenderScreen(TRUE);

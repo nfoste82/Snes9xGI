@@ -45,6 +45,12 @@
       "context_dependent": false,
       "note": ""
     },
+    "v1:4bpp:003b545642018ad6": {
+      "role": "obstacle",
+      "normals": [],
+      "context_dependent": false,
+      "note": ""
+    },
     "v1:4bpp:003f8cddc4755fc6": {
       "role": "obstacle",
       "normals": [],
@@ -192,6 +198,14 @@
       "context_dependent": false,
       "note": ""
     },
+    "v1:4bpp:01b2ff8d2fdf273b": {
+      "role": "wall",
+      "normals": [
+        "south"
+      ],
+      "context_dependent": false,
+      "note": ""
+    },
     "v1:4bpp:01d0461aa2af8d1b": {
       "role": "other",
       "normals": [],
@@ -310,10 +324,8 @@
       "note": ""
     },
     "v1:4bpp:02dcbbc6987a0d6f": {
-      "role": "wall",
-      "normals": [
-        "south"
-      ],
+      "role": "obstacle",
+      "normals": [],
       "context_dependent": false,
       "note": ""
     },
@@ -339,6 +351,13 @@
       ],
       "context_dependent": false,
       "note": ""
+    },
+    "v1:4bpp:0331195be6e6142a": {
+      "role": "floor",
+      "normals": [],
+      "context_dependent": false,
+      "note": "",
+      "water": false
     },
     "v1:4bpp:0333b9b012b0a7c9": {
       "role": "obstacle",
@@ -921,10 +940,8 @@
       "note": ""
     },
     "v1:4bpp:0953773b6bf9f958": {
-      "role": "wall",
-      "normals": [
-        "south"
-      ],
+      "role": "obstacle",
+      "normals": [],
       "context_dependent": false,
       "note": ""
     },
@@ -3792,6 +3809,12 @@
       "note": "",
       "water": false
     },
+    "v1:4bpp:2ba2571bb22fb0b3": {
+      "role": "obstacle",
+      "normals": [],
+      "context_dependent": false,
+      "note": ""
+    },
     "v1:4bpp:2bdfb735ad48c870": {
       "role": "obstacle",
       "normals": [],
@@ -5764,10 +5787,8 @@
       "note": ""
     },
     "v1:4bpp:41ccb4c856cc7ea8": {
-      "role": "wall",
-      "normals": [
-        "south"
-      ],
+      "role": "obstacle",
+      "normals": [],
       "context_dependent": false,
       "note": ""
     },
@@ -6674,6 +6695,12 @@
       "context_dependent": false,
       "note": ""
     },
+    "v1:4bpp:4c29b2dcbc81f173": {
+      "role": "obstacle",
+      "normals": [],
+      "context_dependent": false,
+      "note": ""
+    },
     "v1:4bpp:4c2a6b201363ff5d": {
       "role": "wall",
       "normals": [
@@ -7211,6 +7238,12 @@
       "note": ""
     },
     "v1:4bpp:52c522d7f2040842": {
+      "role": "obstacle",
+      "normals": [],
+      "context_dependent": false,
+      "note": ""
+    },
+    "v1:4bpp:52e9a116942aea98": {
       "role": "obstacle",
       "normals": [],
       "context_dependent": false,
@@ -8944,6 +8977,14 @@
       "context_dependent": false,
       "note": ""
     },
+    "v1:4bpp:693b4273f2ce168d": {
+      "role": "wall",
+      "normals": [
+        "south"
+      ],
+      "context_dependent": false,
+      "note": ""
+    },
     "v1:4bpp:6945c0be10c43697": {
       "role": "obstacle",
       "normals": [],
@@ -9115,6 +9156,12 @@
       "normals": [
         "east"
       ],
+      "context_dependent": false,
+      "note": ""
+    },
+    "v1:4bpp:6be2e0de1fcde77a": {
+      "role": "obstacle",
+      "normals": [],
       "context_dependent": false,
       "note": ""
     },
@@ -11003,10 +11050,8 @@
       "note": ""
     },
     "v1:4bpp:835a8d1c5e2c55ed": {
-      "role": "wall",
-      "normals": [
-        "south"
-      ],
+      "role": "obstacle",
+      "normals": [],
       "context_dependent": false,
       "note": ""
     },
@@ -11065,6 +11110,12 @@
       "context_dependent": false,
       "note": "",
       "water": true
+    },
+    "v1:4bpp:8450eafb26ed2d4a": {
+      "role": "obstacle",
+      "normals": [],
+      "context_dependent": false,
+      "note": ""
     },
     "v1:4bpp:8457b968a46f6651": {
       "role": "obstacle",
@@ -11380,6 +11431,14 @@
       "context_dependent": false,
       "note": "",
       "water": false
+    },
+    "v1:4bpp:8817160e38b50eea": {
+      "role": "wall",
+      "normals": [
+        "south"
+      ],
+      "context_dependent": false,
+      "note": ""
     },
     "v1:4bpp:882add71a16665f1": {
       "role": "floor",
@@ -16972,6 +17031,14 @@
       "doorway_support": true,
       "doorway_support_direction": "east"
     },
+    "v1:4bpp:c933d9131a94d645": {
+      "role": "wall",
+      "normals": [
+        "south"
+      ],
+      "context_dependent": false,
+      "note": ""
+    },
     "v1:4bpp:c9358d27868da468": {
       "role": "obstacle",
       "normals": [],
@@ -17231,6 +17298,13 @@
       "normals": [],
       "context_dependent": false,
       "note": ""
+    },
+    "v1:4bpp:cc6de9e9faca0087": {
+      "role": "floor",
+      "normals": [],
+      "context_dependent": false,
+      "note": "",
+      "water": false
     },
     "v1:4bpp:cc7626a77d421edb": {
       "role": "obstacle",
@@ -17847,6 +17921,13 @@
       "note": "",
       "corner_type": "outside"
     },
+    "v1:4bpp:d34c1090d4c59ed5": {
+      "role": "floor",
+      "normals": [],
+      "context_dependent": false,
+      "note": "",
+      "water": false
+    },
     "v1:4bpp:d381d3fffc71fff8": {
       "role": "wall",
       "normals": [
@@ -17888,6 +17969,13 @@
       "corner_type": "outside"
     },
     "v1:4bpp:d3b65a256921ea81": {
+      "role": "floor",
+      "normals": [],
+      "context_dependent": false,
+      "note": "",
+      "water": false
+    },
+    "v1:4bpp:d3c2219d1aee9193": {
       "role": "floor",
       "normals": [],
       "context_dependent": false,
@@ -18475,6 +18563,12 @@
       "note": "",
       "corner_type": "outside"
     },
+    "v1:4bpp:da4cb674078ed2bb": {
+      "role": "obstacle",
+      "normals": [],
+      "context_dependent": false,
+      "note": ""
+    },
     "v1:4bpp:da6567c46ebef145": {
       "role": "obstacle",
       "normals": [],
@@ -18545,10 +18639,8 @@
       "note": ""
     },
     "v1:4bpp:db9d35fae8f44315": {
-      "role": "wall",
-      "normals": [
-        "south"
-      ],
+      "role": "obstacle",
+      "normals": [],
       "context_dependent": false,
       "note": ""
     },
@@ -18951,6 +19043,13 @@
       "normals": [],
       "context_dependent": false,
       "note": ""
+    },
+    "v1:4bpp:e070d97c7f34bb4a": {
+      "role": "floor",
+      "normals": [],
+      "context_dependent": false,
+      "note": "",
+      "water": false
     },
     "v1:4bpp:e085d768bcf2a446": {
       "role": "obstacle",
@@ -19567,6 +19666,12 @@
       "normals": [
         "south"
       ],
+      "context_dependent": false,
+      "note": ""
+    },
+    "v1:4bpp:e880497b23ddbb56": {
+      "role": "obstacle",
+      "normals": [],
       "context_dependent": false,
       "note": ""
     },
@@ -21038,10 +21143,11 @@
       "note": ""
     },
     "v1:4bpp:fa04bb784cb34373": {
-      "role": "obstacle",
+      "role": "floor",
       "normals": [],
       "context_dependent": false,
-      "note": ""
+      "note": "",
+      "water": false
     },
     "v1:4bpp:fa2a9b0ab75e8436": {
       "role": "obstacle",
@@ -21365,11 +21471,10 @@
       "note": ""
     },
     "v1:4bpp:fda59404d2049e61": {
-      "role": "floor",
+      "role": "obstacle",
       "normals": [],
       "context_dependent": false,
-      "note": "",
-      "water": false
+      "note": ""
     },
     "v1:4bpp:fdcd5984fcedaa49": {
       "role": "obstacle",

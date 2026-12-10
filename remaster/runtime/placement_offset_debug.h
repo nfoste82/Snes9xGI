@@ -1,6 +1,6 @@
 #ifndef REMASTER_PLACEMENT_OFFSET_DEBUG_H
 #define REMASTER_PLACEMENT_OFFSET_DEBUG_H
-#include "frame.h"
+#include "backdrop_ground.h"
 
 inline bool S9xRemasterPlacementCoordinateVerified(const RemasterFrame &f, uint32_t id) {
 	if(!id || id>f.tileInstances.size() || f.area.id<320 || f.area.id>321) return false;
@@ -73,9 +73,15 @@ inline void S9xRemasterPlacementOffsetField(const RemasterFrame &f, bool useScen
 	out.assign(f.mainPixels.size()*2,0);
 	const bool alttp=f.profileRomSha256=="66871d66be19ad2c34c927d6b14cd8eb6fc3181965b6e517cb361f7316009cfb";
 	if(!alttp) return;
+	const RemasterBackdropGroundBases backdrop(f, alttp);
 	for(size_t n=0;n<f.mainPixels.size();++n) {
 		const auto owner=f.mainPixels[n].owner;
 		if(RemasterSourceType(owner>>24)==RemasterSourceType::Background && ((owner>>16)&255)==2)continue;
+		if (S9xRemasterFrameBackdropGroundAt(f, n, useScene) && backdrop.authored(n % f.width, n / f.width)) {
+			out[n*2] = float(backdrop.at(n % f.width, n / f.width));
+			out[n*2+1] = 2;
+			continue;
+		}
 		const auto p=S9xRemasterSelectVisibleOccurrence(f,n,useScene,alttp);
 		if(RemasterSourceType(p.owner>>24)!=RemasterSourceType::Background || ((p.owner>>16)&255)!=1 ||
 			!S9xRemasterSavedPlacementApplicable(f,p.instanceId))continue;

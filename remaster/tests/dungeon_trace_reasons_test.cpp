@@ -97,7 +97,7 @@ int main(){try {
 #endif
  c.linkPlane=1;auto plane=run();
 #if S9X_REMASTER_PROFILING
- need(plane.roomReasons==PlaneChange && plane.classificationOutcome==1 && !plane.classificationReasons,"plane reuse reason");
+  need(!plane.roomReasons && !plane.classificationOutcome && !plane.classificationReasons,"live plane invalidated room");
 #endif
   c.linkX++;auto movement=run();
 #if S9X_REMASTER_PROFILING
@@ -107,7 +107,7 @@ int main(){try {
 #endif
    c.linkX=300;auto disconnected=run();
 #if S9X_REMASTER_PROFILING
-   need(disconnected.roomReasons==MovementSeedChange && disconnected.classificationOutcome==1 && !disconnected.classificationReasons,"uncertified movement seed reason");
+    need(!disconnected.roomReasons && !disconnected.classificationOutcome && !disconnected.classificationReasons,"live position invalidated room");
 #endif
   (*maps)[1]=0xc0;auto changed=run();
 #if S9X_REMASTER_PROFILING

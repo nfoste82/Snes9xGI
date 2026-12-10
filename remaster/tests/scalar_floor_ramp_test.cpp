@@ -54,6 +54,28 @@ static void testOverworldPlacementLimits()
 	assert(fields.samples[0].doubledPlacementScale && !fields.samples[1].doubledPlacementScale);
 	const auto &cells = mesh.update(f.width, f.height, fields.samples, f.lightingCoordinateScale / 255.0f);
 	assert(cells[0].corners[1] != cells[1].corners[0]);
+
+	// A flower's two units of relief must ride on the base ramp without
+	// affecting the six-unit threshold or being averaged into its neighbor.
+	const float quantum = f.lightingCoordinateScale / 255.0f;
+	f.tileInstances[1].tileId.hash++;
+	f.tileInstances[1].heightOffset = f.tileInstances[1].savedPlacementOffset = 6;
+	f.tileInstances[1].savedPlacementOffsetStatus = 2;
+	auto flower = m;
+	flower.tileId = f.tileInstances[1].tileId;
+	flower.height[0] = 2;
+	f.assetMetadata = {m, flower};
+	fields.update(f, false);
+	assert(fields.reconstructedSlopes && fields.samples[1].scalarFloor);
+	assert(fields.height[2] == S9xRemasterSignedHeightField(6, 2));
+	assert(std::abs((fields.samples[1].meshHeight() - fields.samples[0].meshHeight()) / quantum - 2.75f) < 0.001f);
+	f.tileInstances[1].heightOffset = f.tileInstances[1].savedPlacementOffset = 7;
+	fields.update(f, false);
+	assert(!fields.reconstructedSlopes);
+	f.tileInstances[1].heightOffset = f.tileInstances[1].savedPlacementOffset = 6;
+	f.assetMetadata[1].height[0] = 3;
+	fields.update(f, false);
+	assert(!fields.reconstructedSlopes && !fields.samples[1].scalarFloor);
 }
 
 int main()

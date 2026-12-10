@@ -1,4 +1,4 @@
-// EndFrame differential: ordered movement seeds are solve inputs, not artwork.
+// EndFrame differential: the room's entry seed survives motion and artwork changes.
 #define ALTTP_TEST_CACHE_STAGES
 #include "../runtime/remaster.h"
 #include "dungeon_geometry_cache_inventory.h"
@@ -50,10 +50,13 @@ int main(){try {
   for(int p=0;p<2;p++)for(int y=10;y<20;y++)for(int x=10;x<36;x++)
    if(x<20||x>=26)(*attr)[p*4096+y*64+x]=0;
   if(threshold)for(int p=0;p<2;p++)for(int y=13;y<15;y++)for(int x=10;x<20;x++)(*attr)[p*4096+y*64+x]=0x80;
-  c.linkX=11*8;c.linkY=10*8;art(0);run();
-  c.linkX=27*8;c.linkY=10*8;if(!unchanged)art(1);run();
-  if(!unchanged){art(0);run();}
-   need(S9xRemasterDungeonCacheStages().solves>0,"disconnected seed incorrectly certified");
+   c.roomIndex++;c.replacementEvidence.room=c.roomIndex;
+   c.linkX=11*8;c.linkY=10*8;art(0);run();
+   need(s.dungeonRoomSeed.valid() && s.dungeonRoomSeed.x==c.linkX && s.dungeonRoomSeed.plane==plane,"room change did not capture entry seed");
+   c.linkX=27*8;c.linkY=10*8;if(!unchanged)art(1);run();
+   if(!unchanged){art(0);run();}
+   need(!S9xRemasterDungeonCacheStages().solves,"live movement or resident artwork rebuilt the room");
+   need(s.dungeonRoomSeed.x==11*8,"motion replaced the entry seed");
    std::cout<<"case plane="<<plane<<" thresholds="<<threshold<<" unchanged="<<unchanged<<" solves="<<S9xRemasterDungeonCacheStages().solves<<" hits="<<s.dungeonArtworkStateHits<<std::endl;
   parity();
   // Same ordered seed, irrelevant graphics and a recurring art phase stay hot.
@@ -61,10 +64,9 @@ int main(){try {
   (*gfx)[64000]^=1;run();need(!S9xRemasterDungeonCacheStages().solves,"irrelevant graphics rebuilt");
   art(1);run();art(0);const auto hits=s.dungeonArtworkStateHits;run();
   need(!S9xRemasterDungeonCacheStages().solves&&!S9xRemasterDungeonCacheStages().classifications&&s.dungeonArtworkStateHits==hits+1,"same-seed resident return missed");parity();
-   // Ordinary same-component motion must not re-solve after warming. Directed
-   // thresholds retain the independent cold oracle, not a raw component shortcut.
+   // Live position is independent of the room's ordered traversal.
    for(int x:{27*8+1,28*8}){c.linkX=x;run();
-    if(!threshold)need(!S9xRemasterDungeonCacheStages().solves && !S9xRemasterDungeonCacheStages().classifications,"ordinary motion rebuilt");
+     need(!S9xRemasterDungeonCacheStages().solves && !S9xRemasterDungeonCacheStages().classifications,"ordinary motion rebuilt");
     parity();}
    if(!threshold) {
     c.linkX=28*8;art(0);run();art(1);run();c.linkX++;
@@ -72,9 +74,7 @@ int main(){try {
     need(!S9xRemasterDungeonCacheStages().solves && !S9xRemasterDungeonCacheStages().classifications && s.dungeonArtworkStateHits==hits+1,"certified moving resident return missed");parity();
    }
   }
-  // Multiple directed threshold claim bands, crossed orientation, both planes.
-  // The certificate must reject states outside the first SCC, but may admit
-  // legal members even when directed edges elsewhere in the map exist.
+   // Multiple directed threshold claim bands, crossed orientation, both planes.
   for(int plane=0;plane<2;plane++)for(int axis=0;axis<2;axis++) {
    attr->fill(1);c.linkPlane=plane;c.stairCount=1;
    c.stairs[0].x=12;c.stairs[0].y=13;c.stairs[0].changesPlane=true;
@@ -85,7 +85,7 @@ int main(){try {
    c.linkX=88;c.linkY=80;art(0);run();
    for(int k=0;k<9;k++) {
     c.linkX=88+(axis?k*8:0);c.linkY=80+(axis?0:k*8);
-    run();parity();
+     run();need(k==0 || !S9xRemasterDungeonCacheStages().solves,"directed threshold motion rebuilt");parity();
    }
   }
   std::cout<<"PASS ordered seed closure / disconnected components / directed thresholds / stairs / both planes\n";

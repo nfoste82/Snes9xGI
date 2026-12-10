@@ -60,13 +60,13 @@ int main(){try {
    need(a.sameGeometry(b) && a.tileHash==b.tileHash,"complete placement differs");
   }
  };
- // Prime each exact art state under its own independently solved plane.
+  // Prime each art state against the same room-entry seed.
  for(int phase=0;phase<3;phase++){art(phase);c.linkPlane=phase%2;run();}
  for(int n=0;n<12;n++) {
   const int phase=n%3;art(phase);c.linkPlane=1-c.linkPlane;
-  const auto epoch=s.runtimeDungeonHeightEpoch;run();
-  need(S9xRemasterDungeonCacheStages().solves>=2 && s.runtimeDungeonHeightEpoch>epoch,"plane/support solve skipped");
-  need(S9xRemasterDungeonCacheStages().classifications==0,"recurring artwork reclassified after plane boundary");
+   run();
+   need(!S9xRemasterDungeonCacheStages().solves,"plane switch prevented exact artwork reuse");
+   need(S9xRemasterDungeonCacheStages().classifications==0,"recurring artwork reclassified after plane switch");
   need((*s.dungeonRetainedBg2)[0].height[0]==(phase==0?-256:phase==1?0:256),"stale art classification");
  }
  parity();
@@ -88,7 +88,8 @@ int main(){try {
  c.replacementEvidence={};invalidates();
  c.replacementEvidence.available=true;c.replacementEvidence.room=c.roomIndex;invalidates();
  S9xRemasterSetProfile(profile);invalidates(); // unchanged publication must rebuild once
- c.linkPlane^=1;invalidates();
+  {const auto epoch=s.runtimeDungeonHeightEpoch;c.linkPlane^=1;run();
+   need(s.runtimeDungeonHeightEpoch==epoch,"live plane invalidated unchanged artwork");}
  c.romIdentity++;invalidates();
  S9xRemasterInvalidateDungeonContinuity();invalidates();
  c.bg1GraphicsBase=0xfff0;invalidates();c.bg1GraphicsBase=0xffff;invalidates();

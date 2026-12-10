@@ -39,10 +39,14 @@ class OffsetConflict(ValueError):
     pass
 
 
-def parse_scalar_edit(text, baseline_text, baseline):
+def parse_scalar_edit(text, baseline_text, baseline, table='overworld_offsets'):
     """Parse only changed scalar tables after proving all other text identical."""
     import tomllib
-    sections = r'(?ms)^\[\[overworld_offsets\]\][^\n]*\n.*?(?=^\[|\Z)|^\[overworld_placement\][^\n]*\n.*?(?=^\[|\Z)'
+    sections = rf'(?ms)^\[\[{table}\]\][^\n]*\n.*?(?=^\[|\Z)'
+    fields = ['schema_version', table]
+    if table == 'overworld_offsets':
+        sections += r'|^\[overworld_placement\][^\n]*\n.*?(?=^\[|\Z)'
+        fields.append('overworld_placement')
     schema = r'(?m)^schema_version\s*=\s*\d+\s*$'
     def unchanged(value):
         return re.sub(schema, '', re.sub(sections, '', value)).strip()
@@ -53,7 +57,7 @@ def parse_scalar_edit(text, baseline_text, baseline):
         raise ValueError('Missing schema_version')
     changed = tomllib.loads(version.group() + '\n' + '\n'.join(m.group() for m in re.finditer(sections, text)))
     parsed = dict(baseline)
-    for field in ('schema_version', 'overworld_offsets', 'overworld_placement'):
+    for field in fields:
         parsed.pop(field, None)
         if field in changed:
             parsed[field] = changed[field]
@@ -90,7 +94,8 @@ class HeightOffsetStore:
             return dict(revision=revision, path=str(self.annotations.profile_path) if self.annotations.profile_path else None,
                         enabled=doc.get('overworld_placement', {}).get('mode') == 'authored_overworld_offsets',
                         offsets=offsets, heights=heights, nonuniform=nonuniform, terrain=list(terrain),
-                        terrain_heights=terrain)
+                         terrain_heights=terrain,
+                         backdrop_floors={key(row): row['offset'] for row in doc.get('overworld_backdrop_floors', [])})
 
     def remove_terrain_heights(self, world, locations, revision):
         if not isinstance(locations, list):
@@ -108,7 +113,7 @@ class HeightOffsetStore:
             raise ValueError('Offset must be an integer from -32767 to 32767, or null to remove')
         return self.save_values(world, [dict(at, offset=offset) if isinstance(at, dict) else at for at in locations], revision)
 
-    def save_values(self, world, locations, revision, remove_terrain=False):
+    def save_values(self, world, locations, revision, remove_terrain=False, backdrop=False):
         if world not in ('light', 'dark') or not isinstance(locations, list) or not 0 < len(locations) <= 512*512:
             raise ValueError('Expected light/dark world and a nonempty list of locations')
         targets = {}
@@ -132,10 +137,11 @@ class HeightOffsetStore:
                 raise ValueError('Select a profile with --profile to save placement offsets')
             baseline = store.profile_bytes
             text = baseline.decode()
-            scalar_rows = iter(store._profile_document.get('overworld_offsets', []))
+            table = 'overworld_backdrop_floors' if backdrop else 'overworld_offsets'
+            scalar_rows = iter(store._profile_document.get(table, []))
             def replace(match):
                 row = next(scalar_rows)
-                if row['world'] == world and row['background'] == 1 and (row['x'], row['y']) in targets:
+                if row['world'] == world and (backdrop or row['background'] == 1) and (row['x'], row['y']) in targets:
                     return ''
                 return match.group()
             if remove_terrain:
@@ -151,20 +157,24 @@ class HeightOffsetStore:
                     return re.sub(r'(?ms)^height_offset\s*=\s*\[.*?\][ \t]*(?:\n|$)', '', match.group())
                 text = re.sub(r'(?ms)^\[\[overworld_terrain\]\][^\n]*\n.*?(?=^\[|\Z)', strip_height, text)
             else:
-                text = re.sub(r'(?ms)^\[\[overworld_offsets\]\][^\n]*\n.*?(?=^\[|\Z)', replace, text)
+                text = re.sub(rf'(?ms)^\[\[{table}\]\][^\n]*\n.*?(?=^\[|\Z)', replace, text)
             if not remove_terrain and any(value is not None for value in targets.values()):
-                text += ''.join(f'\n[[overworld_offsets]]\nworld = "{world}"\nbackground = 1\n'
+                background = '' if backdrop else 'background = 1\n'
+                text += ''.join(f'\n[[{table}]]\nworld = "{world}"\n{background}'
                                 f'x = {x}\ny = {y}\noffset = {offset}\n' for (x, y), offset in sorted(targets.items()) if offset is not None)
                 text = re.sub(r'(?m)^schema_version\s*=\s*\d+\s*$',
-                              f'schema_version = {max(37, store._profile_document["schema_version"])}', text, count=1)
-                if 'overworld_placement' not in store._profile_document:
+                              f'schema_version = {max(42 if backdrop else 37, store._profile_document["schema_version"])}', text, count=1)
+                if not backdrop and 'overworld_placement' not in store._profile_document:
                     text += '\n[overworld_placement]\nmode = "authored_overworld_offsets"\n'
-                else:
+                elif not backdrop:
                     text = re.sub(r'(?ms)(^\[overworld_placement\][^\n]*\n)(.*?)(?=^\[|\Z)',
                                   lambda m: m[1] + re.sub(r'(?m)^mode\s*=.*$', 'mode = "authored_overworld_offsets"', m[2]), text)
             import tomllib
             parsed = (tomllib.loads(text) if remove_terrain else
-                      parse_scalar_edit(text, baseline.decode(), store._profile_document))
+                       parse_scalar_edit(text, baseline.decode(), store._profile_document, table))
+            changed_fields = set() if remove_terrain else {'schema_version', table}
+            if not backdrop and not remove_terrain:
+                changed_fields.add('overworld_placement')
             # Never rewrite assets, terrain arrays, normals, other coordinates or groups.
             for field in set(parsed) | set(store._profile_document):
                 if remove_terrain and field == 'overworld_terrain':
@@ -178,7 +188,7 @@ class HeightOffsetStore:
                         expected.append(row)
                     if parsed.get(field, []) != expected:
                         raise ValueError('Terrain removal changed unrelated placement fields')
-                elif field not in (() if remove_terrain else ('schema_version', 'overworld_offsets', 'overworld_placement')):
+                elif field not in changed_fields:
                     if parsed.get(field) != store._profile_document.get(field):
                         raise ValueError(f'Offset edit changed unrelated {field}')
             temporary = None

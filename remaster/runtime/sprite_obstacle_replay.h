@@ -59,15 +59,20 @@ inline bool S9xRemasterRestoreSpriteObstacleSupport(const std::string &path, Rem
 		if(!observed)return false;
 		S9xRemasterDungeonStairsFromAttributes(c);
 		std::array<std::unique_ptr<RemasterDungeonHeightMap>,2> maps;
+		std::unique_ptr<std::array<RemasterDungeonFloorContext::Placement,4096>> lowerTiles;
 		for(int bg=0;bg<2;bg++) {
 			auto lc=c;lc.placementBackgroundIndex=bg;
 			auto words=std::make_unique<std::array<uint8_t,16384>>();
 			if(!bg){std::copy_n(c.constructedMaps+8192,8192,words->begin());std::copy_n(c.constructedMaps,8192,words->begin()+8192);lc.constructedMaps=words->data();std::swap(lc.graphicsBase,lc.bg1GraphicsBase);}
-			else {lc.supportRelations=&maps[0]->authoredSupportRelations;lc.wallSupportRelations=&maps[0]->authoredWallSupportRelations;}
+			else {
+				lc.supportRelations=&maps[0]->authoredSupportRelations;lc.wallSupportRelations=&maps[0]->authoredWallSupportRelations;
+				if(!maps[0]->crestSupportPaths.empty()){lc.peerCrestPlacements=lowerTiles->data();lc.peerCrestMap=maps[0].get();}
+			}
 			auto tiles=std::make_unique<std::array<RemasterDungeonFloorContext::Placement,4096>>();
 			S9xRemasterDungeonPlacements(lc,profile,*tiles);lc.placements=tiles->data();
 			maps[bg]=std::make_unique<RemasterDungeonHeightMap>();
 			if(!S9xRemasterBuildDungeonHeightMap(lc,profile.upperFloorHeight,*maps[bg]))return false;
+			if(!bg)lowerTiles=std::move(tiles);
 		}
 		S9xRemasterApplySpriteObstacles(frame,profile,&c,maps[1].get());
 		return bool(frame.spriteObstacleSupport);

@@ -9,7 +9,7 @@ namespace RemasterSurfaceMesh
 // high-resolution relief arrays. Reconstruct between them with a
 // centered, tile-wide box (half weight at the endpoints). On successive flat
 // tiles with equal rises this yields a linear ramp through the tile centers.
-// Unobserved, authored-detail and ledge boundaries extend the last valid sample
+// Unobserved, larger authored-detail and ledge boundaries extend the last valid sample
 // instead of borrowing across the boundary. Raw heights still determine welds.
 inline bool reconstructScalarSurfaces(unsigned width, unsigned height, float quantum,
 	std::vector<Sample> &samples, std::vector<float> &horizontal)
@@ -20,13 +20,16 @@ inline bool reconstructScalarSurfaces(unsigned width, unsigned height, float qua
 		return s.known && s.coverage > 0 && s.sheet &&
 			((s.scalarFloor && s.domain == FloorDomain) || (s.scalarWall && s.domain == WallDomain));
 	};
-	auto base = [&](size_t p) { return samples[p].scalarWall ? samples[p].wallBase : samples[p].height; };
+	auto base = [&](size_t p) {
+		const auto &s = samples[p];
+		return s.scalarWall || (s.scalarFloor && s.doubledPlacementScale) ? s.wallBase : s.height;
+	};
 	auto canBlend = [&](size_t p, size_t q) {
 		const auto &a = samples[p], &b = samples[q];
 		if (!eligible(b) || a.domain != b.domain) return false;
 		const float limit = limits[a.doubledPlacementScale && b.doubledPlacementScale];
 		const float rise = b.height - a.height;
-		if (!a.scalarWall) return std::abs(rise) <= limit;
+		if (!a.scalarWall) return std::abs(base(q) - base(p)) <= limit;
 		const float baseRise = b.wallBase - a.wallBase;
 		// Blend the wall placement only, not its authored relief. A base
 		// transition must agree with the local face and the top seam budget.

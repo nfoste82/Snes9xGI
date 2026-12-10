@@ -1,0 +1,200 @@
+<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ALTTP wall solver</title>
+<style>
+  body { background:#15191f; color:#e8edf4; font:16px system-ui; margin:24px; }
+  h1 { margin-bottom:8px; }
+  main { display:flex; flex-wrap:wrap; align-items:flex-start; gap:24px; }
+  canvas { background:#212731; width:min(100%,640px); height:auto; image-rendering:pixelated; cursor:crosshair; }
+  aside { max-width:580px; flex:1 1 400px; }
+  label { display:inline-block; margin:0 10px 8px 0; }
+  input[type=number] { width:4em; }
+  select, input, button { font:inherit; }
+  pre { white-space:pre-wrap; line-height:1.5; max-height:38em; overflow:auto; }
+  .admitted { color:#7ee787; } .rejected { color:#ff8b9c; }
+  .anchor { color:#70dbff; } .path { color:#ffe36d; }
+</style>
+<h1 id="heading">ALTTP wall solver</h1>
+<p>Click a wall tile, or enter its room coordinate. Choose a floor contact to trace a path from the selected wall.</p>
+<main>
+  <canvas id="map" width="768" height="768" aria-label="64 by 64 tile room wall graph"></canvas>
+  <aside>
+    <form id="lookup">
+      <label>Layer <select id="layer"><option value="0">BG1</option><option value="1">BG2</option></select></label>
+      <label>X <input id="x" type="number" min="0" max="63" value="5" required></label>
+      <label>Y <input id="y" type="number" min="0" max="63" value="27" required></label>
+      <button>Find tile</button>
+    </form>
+    <label><input id="rejected" type="checkbox" checked> Show rejected seams at selected tile</label>
+    <p><span class="admitted">Green: admitted seam</span> · <span class="rejected">Pink: rejected seam</span><br>
+      <span class="anchor">Cyan: wall tile with floor contact</span> · <span class="path">Yellow: path to selected contact</span> · Gray: assembly relation</p>
+    <label>Floor contact <select id="anchor"></select></label>
+    <pre id="details" aria-live="polite"></pre>
+  </aside>
+</main>
+<p>This is the visible-wall solver’s graph from a production capture replay. The path is reconstructed from the admitted edges; it isn’t an execution timeline. The Height backdrop, when supplied, is from the original capture. Actor and gameplay-floor solving are separate.</p>
+<script>
+const graph = /* GRAPH DATA */;
+const ui = Object.fromEntries([...document.querySelectorAll('[id]')].map(el => [el.id, el]));
+document.title = ui.heading.textContent = graph.title;
+const ctx = ui.map.getContext('2d');
+const tile = 12;
+const nodes = new Map(graph.node.map(([id, bg, cell, relative, datum, invalid, cycle, conflict]) => [id, {
+  id, bg, cell, relative, datum, invalid, cycle, conflict, x:cell % 64, y:Math.floor(cell / 64),
+  edges:[], rejected:[], floors:new Map(), owners:[]
+}]));
+const positions = new Map([...nodes.values()].map(n => [n.bg * 4096 + n.cell, n]));
+const reasons = ['admitted', 'no shared facing', 'frame contact supplies a datum only',
+  'different corner family', 'no common face samples', 'clipped ceiling',
+  'no cross-BG structural continuity', 'incompatible face direction'];
+for (const [a,b,dx,dy,step,mask,admitted,reason] of graph.contact) {
+  const edge = {a,b,dx,dy,step,mask,reason};
+  const key = admitted ? 'edges' : 'rejected';
+  nodes.get(a)[key].push(edge);
+  nodes.get(b)[key].push(edge);
+}
+for (const [a,b,delta] of graph.datum) {
+  const edge = {a,b,delta};
+  nodes.get(a).edges.push(edge);
+  nodes.get(b).edges.push(edge);
+}
+for (const [id,x,y,height] of graph.floor) {
+  const n = nodes.get(id);
+  n.floors.set(height, (n.floors.get(height) ?? 0) + 1);
+}
+for (const [id,plane,owner,cell] of graph.owner) nodes.get(id).owners.push({plane,owner,cell});
+
+let selected, predecessor, targets;
+const image = new Image();
+if (graph.image) {
+  image.onload = () => render();
+  image.src = `data:image/png;base64,${graph.image}`;
+}
+const other = (edge,id) => edge.a === id ? edge.b : edge.a;
+const name = n => `BG${n.bg+1} (${n.x},${n.y})`;
+const point = n => [(n.x + (n.bg ? 0.69 : 0.31))*tile, (n.y + 0.5)*tile];
+const known = value => value === -2147483648 ? 'unset' : value;
+
+function selectNode() {
+  const key = Number(ui.layer.value)*4096 + Number(ui.y.value)*64 + Number(ui.x.value);
+  selected = positions.get(key);
+  predecessor = new Map();
+  targets = [];
+  ui.anchor.replaceChildren(new Option('None selected', ''));
+  if (selected) {
+    const queue = [selected.id];
+    predecessor.set(selected.id, null);
+    for (const id of queue) {
+      const n = nodes.get(id);
+      for (const height of n.floors.keys()) targets.push({id,height});
+      for (const edge of n.edges) {
+        const next = other(edge,id);
+        if (!predecessor.has(next)) {
+          predecessor.set(next, edge);
+          queue.push(next);
+        }
+      }
+    }
+    targets.sort((a,b) => a.height-b.height || a.id-b.id);
+    for (const [index, target] of targets.entries()) {
+      ui.anchor.add(new Option(`Height ${target.height} at ${name(nodes.get(target.id))}`, index));
+    }
+    if (targets.length) ui.anchor.value = '0';
+  }
+  render();
+}
+
+function render() {
+  ctx.clearRect(0,0,768,768);
+  if (graph.image && image.complete && image.naturalWidth) {
+    const [ox,oy] = graph.viewport;
+    ctx.globalAlpha = 0.60;
+    ctx.imageSmoothingEnabled = false;
+    for (const dx of [0,-512]) for (const dy of [0,-512]) {
+      ctx.drawImage(image,(ox+dx)*1.5,(oy+dy)*1.5,384,336);
+    }
+    ctx.globalAlpha = 1;
+  }
+  ctx.strokeStyle = '#ffffff15';
+  ctx.beginPath();
+  for (let i=0; i<=64; i++) {
+    ctx.moveTo(i*tile,0); ctx.lineTo(i*tile,768);
+    ctx.moveTo(0,i*tile); ctx.lineTo(768,i*tile);
+  }
+  ctx.stroke();
+  const marker = (n,color,size) => {
+    const [x,y] = point(n);
+    ctx.fillStyle = color;
+    ctx.fillRect(x-size/2,y-size/2,size,size);
+  };
+  const link = (edge,color,width=1) => {
+    ctx.strokeStyle = color;
+    ctx.lineWidth = width;
+    ctx.beginPath(); ctx.moveTo(...point(nodes.get(edge.a))); ctx.lineTo(...point(nodes.get(edge.b))); ctx.stroke();
+    ctx.lineWidth = 1;
+  };
+  for (const n of nodes.values()) if (n.bg === Number(ui.layer.value)) marker(n,'#6e7a8c',3);
+  if (!selected) {
+    ui.details.textContent = 'No visible-wall graph node at this layer and room coordinate.';
+    return;
+  }
+  const edges = new Set();
+  for (const id of predecessor.keys()) {
+    const n = nodes.get(id);
+    marker(n,n.bg ? '#b48cff' : '#eef2fa',4);
+    for (const edge of n.edges) edges.add(edge);
+  }
+  for (const edge of edges) link(edge,edge.delta === undefined ? '#7ee78799' : '#9ca8b7aa');
+  if (ui.rejected.checked) for (const edge of selected.rejected) link(edge,'#ff8b9c',2);
+  for (const {id} of targets) marker(nodes.get(id),'#70dbff',5);
+  const target = ui.anchor.value === '' ? null : targets[Number(ui.anchor.value)];
+  const route = [];
+  if (target) {
+    let id = target.id;
+    route.push(name(nodes.get(id)));
+    for (let edge; (edge = predecessor.get(id));) {
+      link(edge,'#ffe36d',3);
+      id = other(edge,id);
+      route.push(name(nodes.get(id)));
+    }
+    route.reverse();
+  }
+  marker(selected,'#fff',7);
+  const flags = [...predecessor.keys()].filter(id => nodes.get(id).invalid).length;
+  const n = selected;
+  const heights = [...new Set(targets.map(t => t.height))];
+  const contactText = edge => `${name(nodes.get(other(edge,n.id)))}: ${edge.delta === undefined
+    ? `pixel step ${edge.a === n.id ? edge.step : -edge.step}, lanes 0x${edge.mask.toString(16).padStart(2,'0')}`
+    : `assembly base Δ ${edge.a === n.id ? edge.delta : -edge.delta}`}`;
+  const lines = [name(n), `Component: ${predecessor.size} wall tiles. Floor sample heights: ${heights.join(', ') || 'none'}.`,
+    `Equation flags: ${[
+      n.conflict && 'competing anchor equations', n.cycle && 'inconsistent cycle',
+      flags && `${flags} invalid node(s)`
+    ].filter(Boolean).join('; ') || 'none recorded'}.`,
+    `Relative base: ${known(n.relative)} · traced component datum: ${known(n.datum)} (not a published height).`,
+    '', 'Admitted at this tile:', ...n.edges.map(contactText),
+    '', 'Rejected at this tile:', ...n.rejected.map(e => `${contactText(e)} — ${reasons[e.reason] ?? `reason ${e.reason}`}`)];
+  if (target) {
+    const anchor = nodes.get(target.id);
+    lines.push('', `Path to floor height ${target.height}:`, route.join(' → '),
+      `${anchor.floors.get(target.height)} recorded pixel contact(s) at this height.`,
+      'Owner candidates for this wall tile (the trace does not pair individual owners with pixel heights):',
+      ...anchor.owners.map(o => `Owner candidate: plane ${o.plane}, owner ${o.owner}, support tile (${o.cell % 64},${Math.floor(o.cell / 64)}).`));
+  }
+  ui.details.textContent = lines.join('\n');
+}
+
+ui.lookup.onsubmit = event => { event.preventDefault(); selectNode(); };
+ui.layer.onchange = selectNode;
+ui.anchor.onchange = ui.rejected.onchange = render;
+ui.map.onclick = event => {
+  const bounds = ui.map.getBoundingClientRect();
+  ui.x.value = Math.floor((event.clientX-bounds.left)*64/bounds.width);
+  ui.y.value = Math.floor((event.clientY-bounds.top)*64/bounds.height);
+  selectNode();
+};
+selectNode();
+</script>
+</html>

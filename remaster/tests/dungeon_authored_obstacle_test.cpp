@@ -5,7 +5,94 @@
 uint32_t *S9xRemasterCurrentOwners=nullptr;
 uint32_t S9xRemasterCurrentOwner=REMASTER_OWNER_UNSUPPORTED;
 static void need(bool b,const char *s){if(!b)throw std::runtime_error(s);}
-int main(){try {
+
+static void supportVotes()
+{
+ using C=RemasterDungeonFloorContext;using S=C::Surface;
+ auto tiles=std::make_unique<std::array<C::Placement,4096>>();
+ auto attrs=std::make_unique<std::array<uint8_t,8192>>();
+ auto map=std::make_unique<RemasterDungeonHeightMap>();
+ C c;c.verifiedAlttpRom=c.indoors=true;c.roomIndex=7;c.linkX=80;c.linkY=80;
+ c.collisionAttributes=attrs->data();c.placements=tiles->data();
+ c.stairCount=1;c.stairs[0]={20,20,0,0,true,false};
+ const int origin=14*64+14;
+ auto build=[&] {
+  tiles->fill({});attrs->fill(1);
+  for(int top:{8,24})for(int y=top;y<top+12;y++)for(int x=8;x<30;x++) {
+   const int i=y*64+x;auto &t=(*tiles)[i];t.surface=S::Floor;t.hasHeight=true;(*attrs)[i]=0;
+  }
+  for(int y=24;y<36;y++)for(int x=40;x<48;x++) {
+   const int i=y*64+x;auto &t=(*tiles)[i];t.surface=S::Floor;t.hasHeight=true;(*attrs)[i]=0;
+  }
+ };
+ auto member=[&](int i) {
+  auto &t=(*tiles)[i];t={};t.authoredObstacle=t.authoredObstacleContact=t.hasHeight=true;
+  t.surface=S::Obstacle;t.authoredObstacleAssembly=origin+1;(*attrs)[i]=1;
+ };
+ auto solve=[&](int base, bool conflict, int witnessed) {
+  need(S9xRemasterBuildDungeonHeightMap(c,50,*map),"support voting solve");
+  need(map->offsets[origin]==base,"obstacle support voting selected incorrect base");
+  const auto &e=map->authoredObstacleEvidence.at(0);
+  need(e.conflict==conflict && e.witnessedContacts==witnessed,"obstacle support voting evidence");
+  need(map->planeOffsets[0][15*64+14]==50 && map->planeOffsets[0][29*64+14]==0,"voting changed independent floor heights");
+ };
+ build();member(origin);member(origin+1);member(28*64+14);
+ solve(50,false,3); // 2:1, not unanimous
+ build();member(origin);member(28*64+14);member(28*64+15);
+ solve(0,false,3); // The most votes, not the highest datum.
+ build();member(origin);member(origin-64);member(28*64+14);
+ solve(255,true,3); // Two marked members project through the same foot; 1:1.
+ build();member(origin);member(origin+1);member(28*64+14);member(40*64+14);
+ solve(255,false,3); // A plurality isn't permission to ignore a missing contact.
+ build();member(origin);member(origin+1);member(origin+2);member(28*64+14);member(28*64+44);
+ solve(50,false,5); // Multiple independent owners of the losing height don't veto the winner.
+ build();member(origin);member(28*64+14);member(28*64+44);
+ solve(0,false,3); // Publish the visual base, not a fabricated singular owner.
+ need(map->authoredObstacleEvidence.at(0).component<0,"multi-component winner acquired a singular owner");
+}
+
+static void connectedObstacleContact()
+{
+ using C=RemasterDungeonFloorContext;using S=C::Surface;
+ auto tiles=std::make_unique<std::array<C::Placement,4096>>();
+ auto attrs=std::make_unique<std::array<uint8_t,8192>>();
+ auto map=std::make_unique<RemasterDungeonHeightMap>();
+ C c;c.verifiedAlttpRom=c.indoors=true;c.roomIndex=7;c.ingress.available=true;
+ c.collisionAttributes=attrs->data();c.placements=tiles->data();
+ for(bool hflip:{false,true})for(bool vflip:{false,true}) {
+  tiles->fill({});attrs->fill(1);
+  const int foot=14*64+14,step=vflip?-64:64,strip=foot+step;
+  c.linkX=14*8;c.linkY=(vflip?9:16)*8;
+  for(int n=2;n<=5;n++)for(int x=-2;x<=2;x++) {
+   const int i=foot+n*step+x;auto &t=(*tiles)[i];
+   t.surface=S::Floor;t.hasHeight=t.diagnosticAuthoredFloor=true;(*attrs)[i]=0;
+  }
+  (*attrs)[strip]=0;
+  auto &f=(*tiles)[strip];f.hasHeight=f.diagnosticAuthoredFloor=true;f.hflip=hflip;f.vflip=vflip;
+  // The edge facing the obstacle has an authored zero base with a raised trim.
+  for(int x:{3,4,5})f.height[x]=1;
+  auto &t=(*tiles)[foot];t.hasHeight=t.authoredObstacle=true;t.surface=S::Obstacle;
+  t.authoredObstacleAssembly=foot+1;t.authoredObstacleContact=true;
+  t.authoredObstacleDirection=vflip?0:1;t.hflip=hflip;t.vflip=vflip;
+  t.height.fill(7);std::fill_n(t.height.begin()+56,8,0);
+  need(S9xRemasterBuildDungeonHeightMap(c,50,*map),"connected floor solve");
+  need(map->wallFloorOwners && map->wallFloorOwner(0,strip)>=0 && map->occupiedFloorOwners[0][strip]<0,
+   "fixture must prove connected floor, not actor occupation");
+  need(map->offsets[foot]==0 && map->authoredObstacleEvidence.at(0).witnessedContacts==1,"proved transformed trim contact lost");
+  need(map->planeOffsets[0][foot]==255 && !map->producerGeneratedObstacle[foot],"visible base replaced actor or authored height");
+  t.height.fill(7);
+  need(S9xRemasterBuildDungeonHeightMap(c,50,*map) && map->offsets[foot]==255,"connected floor borrowed without an exact ground contact");
+  std::fill_n(t.height.begin()+56,8,0);f.authoredFloorContextDependent=true;
+  need(S9xRemasterBuildDungeonHeightMap(c,50,*map) && map->offsets[foot]==255,"unproved floor ownership borrowed for obstacle");
+ }
+}
+
+int main(int argc,char **argv){try {
+ int failures=0;
+ for(auto regression:{supportVotes,connectedObstacleContact})try{regression();}catch(const std::exception &e){std::cerr<<e.what()<<'\n';failures++;}
+ if(failures)return 1;
+ std::cout<<"PASS unique support vote, low winner, deduplicated tie, missing mark and transformed connected floor contact\n";
+ if(argc==2 && std::string(argv[1])=="--support-only")return 0;
  using C=RemasterDungeonFloorContext;
  auto words=std::make_unique<std::array<uint8_t,16384>>();
  auto gfx=std::make_unique<std::array<uint8_t,65536>>();

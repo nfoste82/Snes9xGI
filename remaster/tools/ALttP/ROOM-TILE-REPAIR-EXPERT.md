@@ -3,7 +3,7 @@
 Project definitions live in `.opencode/agents/`. The auditor uses
 `litellm/gpt-6.1-terra#medium`, the repair expert uses
 `litellm/gpt-6.1-terra#high`, and their shared coding specialist uses
-`litellm/gpt-6.1-sol#medium`.
+`litellm/gpt-6.2-sol#medium`.
 
 | Agent | Input | Responsibility | Output |
 |---|---|---|---|

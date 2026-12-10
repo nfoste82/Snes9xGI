@@ -7,6 +7,8 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		F487AA550566434BBB20E80A /* alttp-tile-semantics-v1.json in Resources */ = {isa = PBXBuildFile; fileRef = F487AA560566434BBB20E80A /* alttp-tile-semantics-v1.json */; };
+		F487AA530566434BBB20E80A /* room_height_timeline.html in Resources */ = {isa = PBXBuildFile; fileRef = F487AA540566434BBB20E80A /* room_height_timeline.html */; };
 		3000A9CF23418799007DC37F /* logo_freeze.png in Resources */ = {isa = PBXBuildFile; fileRef = EA3D300B0A260A3200BDACCC /* logo_freeze.png */; };
 		3000A9D02341879B007DC37F /* logo_defrost.png in Resources */ = {isa = PBXBuildFile; fileRef = EA3D300C0A260A3200BDACCC /* logo_defrost.png */; };
 		3000A9D123418852007DC37F /* freeze_defrost.aiff in Resources */ = {isa = PBXBuildFile; fileRef = EA85C3560B4ECBD900F5F9C9 /* freeze_defrost.aiff */; };
@@ -267,6 +269,8 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		F487AA560566434BBB20E80A /* alttp-tile-semantics-v1.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = ../remaster/tools/ALttP/alttp-tile-semantics-v1.json; sourceTree = SOURCE_ROOT; };
+		F487AA540566434BBB20E80A /* room_height_timeline.html */ = {isa = PBXFileReference; lastKnownFileType = text.html; name = room_height_timeline.html; path = ../remaster/tools/ALttP/room_height_timeline.html; sourceTree = SOURCE_ROOT; };
 		20286C33FDCF999611CA2CEA /* Carbon.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Carbon.framework; path = /System/Library/Frameworks/Carbon.framework; sourceTree = "<absolute>"; };
 		302EEC9A22DAD0AB006D1502 /* AudioToolbox.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = AudioToolbox.framework; path = System/Library/Frameworks/AudioToolbox.framework; sourceTree = SDKROOT; };
 		302EEC9B22DAD0AB006D1502 /* AudioUnit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = AudioUnit.framework; path = System/Library/Frameworks/AudioUnit.framework; sourceTree = SDKROOT; };
@@ -1277,6 +1281,8 @@
 				30CF849627AEF5B0002B37A9 /* S9xCheatsViewController.xib in Resources */,
 				30F72BEA29CF588B000235A8 /* S9xOpenMultipleViewController.xib in Resources */,
 				3071471E230E379600917F82 /* MainMenu.xib in Resources */,
+				F487AA530566434BBB20E80A /* room_height_timeline.html in Resources */,
+				F487AA550566434BBB20E80A /* alttp-tile-semantics-v1.json in Resources */,
 				306937DD26362B2400007ABB /* S9xSoundPreferencesViewController.xib in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

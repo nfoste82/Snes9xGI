@@ -3,7 +3,7 @@
 const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
 async function main(){
     const elements=new Map();
-    const element=id=>{if(!elements.has(id))elements.set(id,{style:{},parentNode:{append(){}},append(){},insertBefore(){},addEventListener(){},setPointerCapture(){},replaceChildren(){},getBoundingClientRect:()=>({left:0,top:0})});return elements.get(id);};
+    const element=id=>{if(!elements.has(id))elements.set(id,{style:{},parentNode:{append(){}},append(){},insertBefore(){},addEventListener(){},setAttribute(){},setPointerCapture(){},replaceChildren(){},getBoundingClientRect:()=>({left:0,top:0})});return elements.get(id);};
     const tile={content_id:'floor',aliases:['floor']};
     let reject=false,flushes=0;
     const context={console,document:{createElement:()=>element(Symbol()),getElementById:element,querySelector:element,body:element('body')},
@@ -88,6 +88,22 @@ async function main(){
     // Empty exact selections do not silently re-expand to the last tile type.
     vm.runInContext("worldBoxMode.value='keep'",context);
     await drag([0,0],[511,511],{});assert.deepEqual(cells(),[]);
+    context.byId.set('mixed',{content_id:'mixed',aliases:['mixed'],indices:[0,1]});
+    vm.runInContext(`worldManifest.content_ids.push('mixed');worldManifest.counts.light.mixed=3;
+        for(const x of [10,12,14])worldGrid.setUint32((10*512+x)*8,3,true);
+        worldBoxMode.value='pan';`,context);
+    await click(11,10);await click(12,10,{metaKey:true});
+    await vm.runInContext("worldLayerMenu.value='background';worldLayerMenu.onchange()",context);
+    assert.deepEqual(cells(),['12:10']);
+    await click(11,10);assert.deepEqual(cells(),['12:10']);
+    await click(10,10,{shiftKey:true});assert.deepEqual(cells(),['10:10','12:10']);
+    await drag([13,10],[15,10],{altKey:true,metaKey:true});assert.deepEqual(cells(),['10:10','12:10','14:10']);
+    await click(10,10);
+    vm.runInContext("worldBoxMode.value='keep'",context);
+    await drag([9,9],[13,11],{});assert.deepEqual(cells(),['10:10','12:10']);
+    await vm.runInContext("worldLayerMenu.value='foreground';worldLayerMenu.onchange()",context);
+    vm.runInContext("worldBoxMode.value='pan'",context);
+    await click(11,10);assert.deepEqual(cells(),['11:10']);
     // Reload a browser-local workspace and exercise real async map loading.
     const heightView={heightViewControls:false,worldHeight:false,worldWeights:false,worldCalculatedHeights:true,
         worldHeightArrows:true,heightOpacity:0,heightAlgorithm:'ground-anchored'};

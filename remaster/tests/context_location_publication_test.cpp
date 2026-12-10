@@ -1,13 +1,67 @@
 // Location selection must work before authoring multiple named contexts.
 #include "../runtime/remaster.h"
+#include "../runtime/context_editor.h"
 #include <cassert>
 #include <iostream>
 
 uint32_t *S9xRemasterCurrentOwners = nullptr;
 uint32_t S9xRemasterCurrentOwner = 0;
 
+static void checkStaticRoomSelection()
+{
+	RemasterStaticRoomScene scene;
+	scene.geometry.scenePixels.resize(512 * 1024);
+	RemasterFrameTileInstance tile;
+	tile.tileId = {0xfda59404d2049e61, 1, 4};
+	tile.source = RemasterSourceType::Background;
+	tile.sourceIndex = 1;
+	scene.geometry.tileInstances = {tile, tile, tile};
+	scene.local.resize(3);
+	for (uint32_t i = 0; i < 3; ++i)
+		scene.geometry.scenePixels[512 * 512 + i * 8] = {0, i + 1, 0};
+
+	RemasterFrame frame;
+	frame.area.id = 0x51;
+	frame.width = 24;
+	frame.height = 1;
+	frame.tileInstances = {tile, tile, tile};
+	frame.mainPixels.resize(frame.width);
+	frame.subPixels.resize(frame.width);
+	frame.originalRgb555.resize(frame.width);
+	frame.sceneRgb555.resize(frame.width);
+	for (uint32_t i = 0; i < 3; ++i)
+		frame.mainPixels[i * 8] = {0x02010000, i + 1, 0};
+	frame.scenePixels = frame.mainPixels;
+	frame.contextLocations[1] = {0x51, 0, 0, 1};
+	frame.contextLocations[2] = {0x51, 1, 0, 1};
+	// The third occurrence lacks verified coordinates and must remain unselectable.
+	scene.publish(frame, RemasterDungeonFloorContext{});
+
+	std::vector<uint8_t> bytes;
+	RemasterFrame replay;
+	assert(S9xSerializeRemasterFrame(frame, bytes));
+	assert(S9xDeserializeRemasterFrame(bytes, replay));
+	RemasterProfile profile;
+	RemasterContextEditor editor;
+	for (uint32_t i = 0; i < 3; ++i)
+	{
+		const auto *picked = S9xRemasterFrameVisibleInstanceAt(replay, i * 8, 0);
+		assert(picked);
+		const auto id = static_cast<uint32_t>(picked - replay.tileInstances.data() + 1);
+		assert(id > 3);
+		editor.pick(profile, replay, id, false);
+		if (i < 2)
+		{
+			assert(editor.instances == std::set<uint32_t>{id});
+			assert(editor.targets.at(id).at == frame.contextLocations.at(i + 1));
+		}
+		else assert(editor.instances.empty());
+	}
+}
+
 int main(int argc, char **argv)
 {
+	checkStaticRoomSelection();
 	RemasterProfile profile;
 	profile.gameTitle = "Location publication";
 	profile.romSha256 = std::string(64, 'a');

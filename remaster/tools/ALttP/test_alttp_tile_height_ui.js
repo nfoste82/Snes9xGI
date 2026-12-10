@@ -27,7 +27,7 @@ async function main() {
     for (const [id, value] of [['worldChoice', 'light'], ['heightReference', '0'], ['heightOpacity', '.85']]) element(id).value = value;
     const drawing = new Proxy({}, {get: (target, key) => target[key] || (() => {})});
     const config = {revision: 'weights-1', semantic_revision: 'semantics-1', weights: {}, path: 'temporary-mock-only'};
-    const offsets = {revision:'semantics-1',path:'mock-profile',enabled:true,offsets:{},heights:{},nonuniform:[],terrain:[]};
+    const offsets = {revision:'semantics-1',path:'mock-profile',enabled:true,offsets:{},heights:{},nonuniform:[],terrain:[],backdrop_floors:{}};
     let persist = false, calculated = {path:null,revision:'empty',cells:null,ramp_revision:'ramps-1'};
     let publishConfirmation = false, confirmationText = '', calculatedWrites = 0;
     const floor = {content_id: 'bg', annotation: {role: 'floor'}, aliases: ['bg']};
@@ -40,6 +40,7 @@ async function main() {
         worldX: -800, worldY: -1600, worldScale: 1, worldName: 'light', worldActive: true,
         worldGrid: {}, worldManifest: {content_ids: ['bg']}, worldCell: {x: 101, y: 201},
         worldRecord: () => ({id: 0, flips: 0}), worldTarget: () => floor,
+        worldHasBackdrop: (x,y) => { const ink=context.worldTileInk?.(x,y); return !!ink && ink.includes(0) && ink.some(v=>v!==0); },
         flippedFacing: (normal, flips) => { assert.equal(flips, 0); return normal; },
         byId: new Map([['bg', floor]]), selected: null, detailData: null,
         saving: false, pendingId: null, saveTimer: null, meta: {revision: 'semantics-1'},
@@ -75,10 +76,14 @@ async function main() {
                 config.weights[decodeURIComponent(url.split('/').at(-1))]=JSON.parse(options.body).weight;
                 config.revision+='-weight';
             }
-            if (url === '/api/height-offsets' && options?.method === 'PUT') {
+            if ((url === '/api/height-offsets' || url === '/api/backdrop-floors') && options?.method === 'PUT') {
                 const value=JSON.parse(options.body);
                 assert.equal(options.headers['If-Match'],context.meta.revision);
                 for(const at of value.values||value.locations){const {x,y}=at,key=`${value.world}:${x}:${y}`,offset=value.values?at.offset:value.offset;
+                if(url==='/api/backdrop-floors'){
+                    if(offset===null)delete offsets.backdrop_floors[key];else offsets.backdrop_floors[key]=offset;
+                    continue;
+                }
                 if(value.action==='remove-terrain-heights'){
                     delete offsets.terrain_heights[key];offsets.terrain=offsets.terrain.filter(k=>k!==key);offsets.nonuniform=offsets.nonuniform.filter(k=>k!==key);
                     if(Object.hasOwn(offsets.offsets,key))offsets.heights[key]=offsets.offsets[key];else delete offsets.heights[key];continue;
@@ -88,7 +93,7 @@ async function main() {
                 }
                 offsets.revision+='-saved';config.semantic_revision=offsets.revision;config.revision+='-saved';
             }
-            return {ok:true,json:async()=>structuredClone(url==='/api/height-offsets'?offsets:config)};
+            return {ok:true,json:async()=>structuredClone(url==='/api/height-offsets'||url==='/api/backdrop-floors'?offsets:config)};
         },
         Worker: class {
             constructor() { workers.push(this); }
@@ -163,6 +168,11 @@ async function main() {
     context.worldScale=2;ui.drawHeightLabels(labelDrawing);assert.equal(labels.length,0);
     context.worldScale=3;context.worldX=-2400;context.worldY=-4800;
     ui.drawHeightLabels(labelDrawing);assert(labels.includes('7.5'));
+    context.worldTileInk=()=>[0,1];
+    labels.length=0;
+    ui.drawHeightLabels(labelDrawing);
+    assert(labels.length>0 && labels.every((text,i)=>i%2 ? text==='-' : text.endsWith(' /')));
+    delete context.worldTileInk;
     context.worldName='dark';labels.length=0;ui.drawHeightLabels(labelDrawing);
     assert(labels.length>0);assert(labels.every(text=>text==='0')); // no calculation in this world
     context.worldName='light';context.worldScale=1;context.worldX=-800;context.worldY=-1600;
@@ -643,6 +653,9 @@ async function main() {
         put(7,21,1,16); // Matching heights in the saved layer.
         put(8,20,2,16); // A wall conflict does not disqualify the pair.
         put(40,20,1,16);put(40,21,1,0); // Offscreen candidate.
+        put(80,20,1,0);put(81,20,1,16); // Wet and dry short-wall caps.
+        const [shoreEdge,shoreFoot,shoreCap]=['f27f1b88ca1911bf','2fd949479cbccda8','b5feff4c50e80514']
+            .map(id=>'v1:4bpp:'+id);
         const px=(row,h)=>Array.from({length:64},(_,i)=>Math.floor(i/8)===row?h:0);
         const auditOffsets={...offsets,offsets:{},heights:{'light:1:20':0,'light:3:21':0,'light:5:20':0},
             terrain_heights:{'light:0:20':px(7,-16),'light:5:20':px(7,8),'light:6:21':px(0,16)}};
@@ -655,8 +668,14 @@ async function main() {
         auditElement('worldChoice').value='light';
         auditElement('heightReference').value='0';
         const audit={...restored,worldName:'light',worldX:0,worldY:-160,worldScale:1,worldCell:{x:7,y:21},
-            vp:{getBoundingClientRect:()=>({width:72,height:16})},worldManifest:{content_ids:['floor','wall','water','north']},
-            worldRecord:(x,y)=>({id:y===20&&(x<9||x===40)?1:y===21&&x===2?2:y===510&&[33,34,36,38].includes(x)?3:0,flips:y===510&&(x===36||x===38)?2:0}),
+            vp:{getBoundingClientRect:()=>({width:72,height:16})},worldManifest:{content_ids:['floor','wall','water','north',shoreEdge,shoreFoot,shoreCap]},
+            worldRecord:(x,y)=>{
+                if (x===80 && y===18) return {id:4,flips:3};
+                if (x===80 && y===19) return {id:5,flips:0};
+                if ([80,81].includes(x) && y===20) return {id:6,flips:0};
+                return {id:y===20&&(x<9||x===40)?1:y===21&&x===2?2:y===510&&[33,34,36,38].includes(x)?3:0,
+                    flips:y===510&&(x===36||x===38)?2:0};
+            },
             worldTarget:id=>({annotation:id==='wall'?{role:'wall',normals:['south']}:id==='north'?{role:'wall',normals:['north']}:{role:'floor',water:id==='water'}}),
             document:{...context.document,getElementById:auditElement},
             window:{atob},selected:null,pendingId:null,saving:false,drawWorld(){},
@@ -664,7 +683,8 @@ async function main() {
                 assert.notEqual(options?.method,'PUT');
                 return {ok:true,json:async()=>structuredClone(url==='/api/height-offsets'?auditOffsets:
                     url==='/api/calculated-heights'?{path:'/mock',revision:'audit',cells:cells.toString('base64'),
-                        northWallRamps:[[0,20,'wall',0,64,64,0,null]]}:config)};
+                        northWallRamps:[[0,20,'wall',0,64,64,0,null],
+                            [80,20,shoreCap,0,0,-16,16,null],[81,20,shoreCap,0,0,-16,16,null]]}:config)};
             }};
         vm.createContext(audit);
         vm.runInContext(markup,audit);
@@ -691,6 +711,11 @@ async function main() {
         auditElement('showNorthWallTileBases').checked=false;
         auditElement('showNorthWallTileBases').oninput();
         assert.deepEqual(firstLabel(),['0','#fff']);
+        audit.worldX=-80*24;
+        assert.deepEqual(firstLabel(),['0','#fff']);
+        audit.worldX=-81*24;
+        assert.deepEqual(firstLabel(),['32','#fff']);
+        audit.worldX=0;
         audit.worldScale=1;
         audit.worldY=-160;
         auditButton.onclick();
@@ -718,7 +743,8 @@ async function main() {
         auditElement('heightReference').value='0';
         await auditElement('heightRun').onclick();
         const auditWorker=workers.at(-1), data=calculateHeights(auditWorker.message.input);
-        assert.deepEqual(JSON.parse(JSON.stringify(auditWorker.message.input.northWallRamps)),[[0,20,'wall',0,64,64,0,null]]);
+        assert.deepEqual(JSON.parse(JSON.stringify(auditWorker.message.input.northWallRamps)),
+            [[0,20,'wall',0,64,64,0,null],[81,20,shoreCap,0,0,-16,16,null]]);
         data.assigned[0]=data.conflicts[0]=1;data.heights[0]=-32;
         data.assigned[7]=data.assigned[16]=1;data.heights[7]=8;data.heights[16]=0;
         await auditWorker.onmessage({data});
@@ -900,6 +926,68 @@ async function main() {
     assert.equal(maxInFlight,1);assert.equal(writes,2);
     assert.equal(offsets.offsets['light:30:30'],32);assert.equal(offsets.offsets['light:31:30'],32);
     assert.match(element('heightSaveQueueState').textContent,/All height edits saved/);
+    context.worldTileInk=()=>[0,1];
+    select([{x:30,y:30}]);
+    element('backdropFloorOffset').value='-22';
+    await element('backdropFloorSave').onclick();
+    assert.equal(offsets.backdrop_floors['light:30:30'],-22);
+    assert.equal(offsets.offsets['light:30:30'],32);
+    const paired=[];
+    ui.drawHeightLabels(new Proxy({fillText:text=>paired.push(text)},{get:(o,k)=>o[k]||(()=>{})}));
+    assert(paired.some((text,i)=>text==='32 /' && paired[i+1]==='-22'));
+    await element('backdropFloorRemove').onclick();
+    assert.equal(offsets.backdrop_floors['light:30:30'],undefined);
+    const unassigned=[];
+    ui.drawHeightLabels(new Proxy({fillText(text){unassigned.push([text,this.fillStyle]);}},{get:(o,k)=>o[k]||(()=>{})}));
+    assert(unassigned.some(([text],i)=>text==='32 /' && unassigned[i+1]?.join(':')==='-:#ff5050'));
+    context.worldTileInk=(x,y)=>y===30 && [30,32,33].includes(x)?[0,1]:[1];
+    context.worldLayer='background';ui.layerChanged();
+    assert.equal(element('heightOffsetLabel').textContent,'BG authored height');
+    assert.equal(element('backdropFloorTools').hidden,true);
+    assert.equal(element('heightTerrainRemove').hidden,true);
+    assert.equal(element('heightRun').disabled,true);
+    select([{x:30,y:30},{x:31,y:30}]);
+    element('heightOffset').value='-22';await element('heightOffsetSave').onclick();
+    assert.equal(offsets.backdrop_floors['light:30:30'],-22);
+    assert.equal(offsets.backdrop_floors['light:31:30'],undefined);
+    assert.equal(offsets.offsets['light:30:30'],32);
+    element('heightOffsetDelta').value='3';await element('heightOffsetAdjust').onclick();
+    assert.equal(offsets.backdrop_floors['light:30:30'],-19);
+    await element('heightOffsetBake').onclick();
+    assert.equal(offsets.backdrop_floors['light:30:30'],-19);
+    const backgroundLabels=[];
+    const priorBounds=context.vp.getBoundingClientRect;
+    context.vp.getBoundingClientRect=()=>({width:48,height:16});
+    ui.drawHeightLabels(new Proxy({fillText(text){backgroundLabels.push([text,this.fillStyle]);}},{get:(o,k)=>o[k]||(()=>{})}));
+    context.vp.getBoundingClientRect=priorBounds;
+    assert.deepEqual(backgroundLabels,[['-19','#ff5050'],['32','#d3d3d3']]);
+    element('gradientA').onclick();
+    select([{x:33,y:30}]);element('gradientB').onclick();
+    element('gradientHeightA').value='-18';element('gradientHeightB').value='-6';
+    element('gradientMask').checked=false;element('gradientPreview').onclick();
+    assert.match(element('gradientStatus').textContent,/Preview: 3 offsets/);
+    publishConfirmation=true;await element('gradientSave').onclick();
+    assert.equal(offsets.backdrop_floors['light:30:30'],-18);
+    assert.equal(offsets.backdrop_floors['light:31:30'],undefined);
+    assert.equal(offsets.backdrop_floors['light:32:30'],-10);
+    assert.equal(offsets.backdrop_floors['light:33:30'],-6);
+    assert.equal(offsets.offsets['light:30:30'],32);
+    assert.equal(offsets.offsets['light:32:30'],undefined);
+    await element('heightOffsetRemove').onclick();
+    assert.equal(offsets.backdrop_floors['light:33:30'],undefined);
+    context.worldLayer='foreground';ui.layerChanged();
+    assert.equal(element('heightOffsetLabel').textContent,'FG authored height');
+    assert.equal(element('backdropFloorTools').hidden,true);
+    assert.equal(element('heightRun').disabled,false);
+    select([{x:30,y:30}]);element('heightOffset').value='31';await element('heightOffsetSave').onclick();
+    assert.equal(offsets.offsets['light:30:30'],31);
+    assert.equal(offsets.backdrop_floors['light:30:30'],-18);
+    const foregroundLabels=[];
+    ui.drawHeightLabels(new Proxy({fillText:text=>foregroundLabels.push(text)},{get:(o,k)=>o[k]||(()=>{})}));
+    assert(foregroundLabels.includes('31') && !foregroundLabels.includes('-18') && !foregroundLabels.some(text=>text.endsWith(' /')));
+    context.worldLayer='all';ui.layerChanged();
+    assert.equal(element('backdropFloorTools').hidden,false);
+    delete context.worldTileInk;
     context.fetch=async(url,options)=>url==='/api/height-offsets'&&options?.method==='PUT'?
         {ok:false,json:async()=>({error:'Profile changed externally'})}:queuedFetch(url,options);
     select([{x:32,y:30}]);element('heightOffset').value='48';await element('heightOffsetSave').onclick();

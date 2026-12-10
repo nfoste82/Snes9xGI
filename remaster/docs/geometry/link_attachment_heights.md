@@ -9,6 +9,11 @@ enabled saved offsets, and explicit Floor metadata. Walls/obstacles, missing
 observations and unresolved geometry do not supply support; no nearest/highest
 floor search or previous-frame base is used.
 
+Cut grass is a runtime replacement (USA Map16 `$0DC5`) that may lack Floor
+metadata. When the settled live map and observed BG2 artwork agree at Link's
+feet, it supplies the saved signed placement height plus any per-pixel terrain
+offset. This preserves ground support after cutting or bombing tall grass.
+
 For outdoor ladders and stairs, the live Map16 collision buffer identifies the
 traversable column (USA Map8 attribute `$22`), independent of the artwork role.
 The two ends are the adjacent north and south floor pixels in that column. Their

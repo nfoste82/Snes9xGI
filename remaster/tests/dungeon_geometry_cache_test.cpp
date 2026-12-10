@@ -102,7 +102,8 @@ int main(){try {
  (*attr)[12*64+12]=0x70;fallback("pickup/blocker attributes must solve");
  (*maps)[(12*64+12)*2+1]^=0x40;fallback("flip must solve");
  (*maps)[1]^=0x20;fallback("priority word must solve");
- c.linkPlane=1;fallback("plane must solve");
+  c.linkPlane=1;epoch=s.runtimeDungeonHeightEpoch;run();
+  check(s.runtimeDungeonHeightEpoch==epoch,"Link's plane must not invalidate room geometry");
  c.stairCount=1;c.stairs[0]={12,12,1,0,false,true};fallback("stair must solve");
  (*tpl)[12875]^=1;fallback("complete template dependency must solve");
   c.roomIndex++;fallback("room transition must solve");

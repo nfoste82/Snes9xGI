@@ -1,4 +1,5 @@
 #include "../runtime/remaster.h"
+#include "dungeon_geometry_cache_inventory.h"
 #include <cstdlib>
 #include <iostream>
 static void need(bool b,const char*s){if(!b){std::cerr<<s<<'\n';std::exit(1);}}
@@ -117,6 +118,82 @@ int main(){
   need(std::none_of(m->visibleShellCandidates.begin(),m->visibleShellCandidates.end(),[&](const auto&r){return r.cell==high && r.plane==1 && r.reason=="signed_graph_constraint";}),"real reversed BG preserves plane ownership");
   (*maps)[8192+low*2]^=1;
   need(S9xRemasterBuildDungeonHeightMap(c,50,*m) && m->structuralPlaneOffsets[0][high]==255,"real reversed BG changed map rejected");
+ }
+ // Ordinary motion over certified support must not invalidate purely
+ // identity-bearing upper-BG wall exports. This isn't a terminal-low path.
+ tiles->fill({});attrs->fill(1);maps->fill(0);
+ std::fill(attrs->begin()+4096,attrs->end(),255);
+ c.placementBackgroundIndex=1;c.placements=tiles->data();c.peerShellMap=nullptr;c.peerShellPlacements=nullptr;
+ c.linkX=55;c.linkY=136;c.ingress.available=true;
+ for(int y=17;y<22;y++)for(int x=6;x<10;x++) {
+  auto &t=(*tiles)[y*64+x];t.surface=S::Floor;t.hasHeight=true;(*attrs)[y*64+x]=0;
+ }
+ const int wall=18*64+10;
+ auto &t=(*tiles)[wall];t.surface=S::Wall;t.hasHeight=true;t.wallTemplateOffset=0x318;t.hflip=true;
+ for(int k=0;k<64;k++)t.height[k]=7-k%8;
+ auto warm=std::make_unique<RemasterDungeonHeightMap>();
+ need(S9xRemasterBuildDungeonHeightMap(c,50,*warm),"first seed solve");
+ const auto before=S9xRemasterDungeonMovementSeed(c);
+ c.linkX=56;const auto after=S9xRemasterDungeonMovementSeed(c);
+ need(warm->reachability && warm->reachability->equivalent(after) && warm->seedCertificate && warm->seedCertificate->contains(after),"cross-tile seeds in both SCCs");
+ const auto relation=[&](const auto &map){return std::find_if(map.authoredWallSupportRelations.begin(),map.authoredWallSupportRelations.end(),[&](const auto &r){return r.wall==wall && !r.terminalLowPath;});};
+ need(relation(*warm)!=warm->authoredWallSupportRelations.end(),"ordinary wall path exported");
+ need(S9xRemasterDungeonSeedEquivalent(*warm,before,after),"identity-only wall support must not invalidate certified motion");
+ need(S9xRemasterBuildDungeonHeightMap(c,50,*m),"cross-tile cold solve");
+ need(relation(*m)!=m->authoredWallSupportRelations.end() && relation(*m)->support==relation(*warm)->support,"cold and warm export the same valid support identity");
+ need(dungeonMapInventory(*m)==dungeonMapInventory(*warm) && m->reachability &&
+  m->reachability->body==warm->reachability->body && m->reachability->positions==warm->reachability->positions &&
+  m->reachability->linkEquivalence==warm->reachability->linkEquivalence,"cold/warm geometry, paths and occupied support parity");
+ need(!S9xRemasterDungeonSeedEquivalent(*warm,before,after+32),"blocked body still invalidates");
+ need(!S9xRemasterDungeonSeedEquivalent(*warm,before,after+488*497),"ingress proof does not transfer gameplay planes");
+ // A terminal export really consumes the selected zero-floor cell. Keep
+ // its existing invalidation, including a missing height (not a known zero).
+ t.wallTemplateOffset=0xc26;c.linkX=55;
+ t.hflip=false;for(int k=0;k<64;k++)t.height[k]=k%8;
+ need(S9xRemasterBuildDungeonHeightMap(c,50,*warm),"terminal low solve");
+ const auto terminal=std::find_if(warm->authoredWallSupportRelations.begin(),warm->authoredWallSupportRelations.end(),[&](const auto &r){return r.wall==wall && r.terminalLowPath;});
+ need(terminal!=warm->authoredWallSupportRelations.end() && terminal->support==18*64+6,"real zero support endpoint retained");
+ (*tiles)[18*64+7].hasHeight=false;c.linkX=56;
+ need(S9xRemasterBuildDungeonHeightMap(c,50,*m),"missing floor source solve");
+ need(!S9xRemasterDungeonSeedEquivalent(*warm,before,after) && !S9xRemasterDungeonSeedEquivalent(*m,after,before),"terminal proof changes still invalidate in both directions");
+ need(std::none_of(m->authoredWallSupportRelations.begin(),m->authoredWallSupportRelations.end(),[&](const auto &r){return r.wall==wall && r.terminalLowPath;}),"missing height is not a witnessed zero");
+ // In the ordered production BG2->BG1 handoff, stabilize only the witnessed
+ // terminal equivalence class. A missing source elsewhere in the same SCC
+ // must not force rebuilds for the valid class, or inherit its paths.
+ c.linkX=48;
+ need(S9xRemasterBuildDungeonHeightMap(c,50,*warm),"qualified terminal export solve");
+ S9xRemasterStabilizeDungeonBg2Exports(*warm,tiles->data());
+ const auto first=S9xRemasterDungeonMovementSeed(c);
+ c.linkX=64;const auto otherZero=S9xRemasterDungeonMovementSeed(c);
+ need(warm->reachability->equivalent(after) && warm->seedCertificate->contains(after),"missing source itself remains in both SCCs");
+ need(S9xRemasterDungeonSeedEquivalent(*warm,first,otherZero) && !S9xRemasterDungeonSeedEquivalent(*warm,first,after),"reuse qualified terminal class, not entire SCC");
+ need(S9xRemasterBuildDungeonHeightMap(c,50,*m),"qualified terminal cold solve");
+ S9xRemasterStabilizeDungeonBg2Exports(*m,tiles->data());
+ need(dungeonMapInventory(*m)==dungeonMapInventory(*warm),"terminal exports and bases match cold in the same class");
+ // A legal projected origin with missing authored height can share the
+ // movement proof without sharing the terminal-source class. Test the actual
+ // ordered export + reverse-BG consumer, not just the movement certificate.
+ peer->fill({});const int receiver=wall+1;
+ auto &face=(*peer)[receiver];face.surface=S::Wall;face.hasHeight=true;
+ face.highCornerFace=true;face.wallTemplateOffset=0xba6;
+ for(int k=0;k<64;k++)face.height[k]=k%8;
+ c.seedExportReceiver=peer->data();
+ for(bool matching:{false,true}) {
+  face.hflip=!matching; // opposite gradient vs exact authored seam
+  c.linkX=48;
+  need(S9xRemasterBuildDungeonHeightMap(c,50,*warm),"ordered qualified terminal donor");
+  S9xRemasterStabilizeDungeonBg2Exports(*warm,tiles->data());
+  c.linkX=56;
+  need(S9xRemasterDungeonSeedEquivalent(*warm,first,after)==!matching,"reject source-class change only when the receiver can consume it");
+  need(S9xRemasterBuildDungeonHeightMap(c,50,*m),"ordered missing terminal donor");
+  S9xRemasterStabilizeDungeonBg2Exports(*m,tiles->data());
+  if(!matching)need(dungeonMapInventory(*m)==dungeonMapInventory(*warm),"unconsumable exports remain cold/warm identical");
+  else need(dungeonMapInventory(*m)!=dungeonMapInventory(*warm),"consumable terminal evidence retains its source-class difference");
+  auto receiving=c;receiving.seedExportReceiver=nullptr;receiving.placementBackgroundIndex=0;
+  receiving.placements=peer->data();receiving.peerShellPlacements=tiles->data();receiving.peerShellMap=warm.get();
+  auto result=std::make_unique<RemasterDungeonHeightMap>();
+  need(S9xRemasterBuildDungeonHeightMap(receiving,50,*result),"ordered shell receiver");
+  need(result->structuralPlaneOffsets[0][receiver]==(matching?8:255),"exact receiving terminal datum or explicit unknown");
  }
  std::cout<<"PASS visual-shell contacts and joint signed paths distinct from physical supports/planes\n";
 }

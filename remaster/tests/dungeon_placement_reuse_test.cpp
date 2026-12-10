@@ -43,7 +43,7 @@ int main() {
   assert(!s.runtimeDungeonBg1HeightMap.authoredSupportRelations.empty());
  }
  const auto end=std::chrono::steady_clock::now();
- c.linkPlane=1;frame();assert(s.runtimeDungeonHeightMap.requiredPlaneCells[1]>0);
+  c.linkPlane=1;frame();assert(s.runtimeDungeonHeightEpoch==epoch+12);
  c.linkPlane=0;frame();assert(s.runtimeDungeonHeightMap.offsets==expected);
  profile.assets[wallId].height.fill(0);S9xRemasterSetProfile(profile);frame();
  assert(s.runtimeDungeonHeightMap.offsets!=expected); // never retain old profile relief

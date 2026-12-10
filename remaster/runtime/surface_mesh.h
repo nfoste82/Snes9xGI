@@ -43,7 +43,7 @@ struct Sample
 	bool fallbackGround = false;
 	bool scalarFloor = false; // flat local relief on a saved overworld placement datum
 	bool scalarWall = false; // authored wall relief on a saved overworld placement datum
-	bool doubledPlacementScale = false; // overworld BG2 with a saved placement datum
+	bool doubledPlacementScale = false; // saved overworld BG2 or backdrop datum
 	float scalarAdjustment = 0; // lighting only; raw height still decides connectivity
 	float meshHeight() const { return height + scalarAdjustment; }
 };

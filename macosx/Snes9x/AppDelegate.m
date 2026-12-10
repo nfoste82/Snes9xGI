@@ -109,6 +109,11 @@ NSWindowFrameAutosaveName const kCheatFinderWindowIdentifier = @"s9xCheatFinderW
 	frameItem.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagShift;
 	frameItem.target = self;
 	[viewMenuItem.submenu addItem:frameItem];
+	NSMenuItem *roomTraceItem = [[NSMenuItem alloc] initWithTitle:@"Trace Dungeon Heights…"
+		action:@selector(traceRemasterRoomHeights:) keyEquivalent:@"h"];
+	roomTraceItem.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagShift;
+	roomTraceItem.target = self;
+	[viewMenuItem.submenu addItem:roomTraceItem];
 	NSMenuItem *performanceItem = [[NSMenuItem alloc] initWithTitle:@"Capture Per-Frame Performance (10 Seconds Max)"
 		action:@selector(captureRemasterPerformance:) keyEquivalent:@""];
 	performanceItem.target = self;
@@ -718,6 +723,9 @@ NSWindowFrameAutosaveName const kCheatFinderWindowIdentifier = @"s9xCheatFinderW
 	else if (action == @selector(captureRemasterPerformance:)) {
 		return [self.s9xEngine isRunning] && ![self.s9xEngine isPaused];
 	}
+	else if (action == @selector(traceRemasterRoomHeights:)) {
+		return [self.s9xEngine isRunning] && [self.s9xEngine isRemasterProfileLoaded] && ![self.s9xEngine isPresentingRemasterFrame];
+	}
 	else if (action == @selector(loadRemasterProfile:)) {
 		return [self.s9xEngine isRunning] || [self.s9xEngine isPresentingRemasterFrame] ||
 			[self.s9xEngine canShowRemasterTileEditor];
@@ -908,6 +916,11 @@ NSWindowFrameAutosaveName const kCheatFinderWindowIdentifier = @"s9xCheatFinderW
 	NSString *path = [self.s9xEngine captureRemasterFrame];
 	if (path)
 		NSLog(@"Remaster capture destination: %@ (room/coordinates and unused index are selected when written)", path);
+}
+
+- (IBAction)traceRemasterRoomHeights:(id)sender
+{
+	if (![self.s9xEngine traceRemasterRoomHeights]) NSBeep();
 }
 
 - (IBAction)loadRemasterProfile:(id)sender

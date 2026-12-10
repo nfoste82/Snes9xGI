@@ -43,13 +43,18 @@ class OffsetsUI(unittest.TestCase):
         self.assertIn('@"Height", @"Height Offset", @"Normal"', source)
         self.assertIn('itemAtIndex:RemasterEditorHeightOffset].hidden=!worldScene', source)
         self.assertIn('remasterOffsetInput.action=@selector(editRemasterPlacementOffset:)', source)
-        action = source.split('- (void)editRemasterPlacementOffset:(id)sender\n',1)[1].split('- (void)changeRemasterDoorwayControls',1)[0]
+        action = source.split('- (void)editRemasterPlacementOffset:(id)sender\n',1)[1].split('- (void)editRemasterBackdropFloor:',1)[0]
         self.assertIn('S9xRemasterEditPlacementOffsets(', action)
         self.assertIn('S9xRemasterParsePlacementScalar(', action)
         self.assertIn('restoreRemasterProfileFromText:', action)
         self.assertEqual(action.count('S9xRemasterSetProfile('), 3) # mutually exclusive scalar / pixel / normal transactions
         self.assertNotIn('S9xMainLoop(', action)
         self.assertNotIn('writeTo', action)
+        backdrop = source.split('- (void)editRemasterBackdropFloor:(BOOL)remove\n',1)[1].split('- (void)changeRemasterDoorwayControls',1)[0]
+        self.assertIn('grid.visiblePixel(remasterReplayFrame, at)', backdrop)
+        self.assertIn('overworldBackdropFloors', backdrop)
+        self.assertIn('restoreRemasterProfileFromText:', backdrop)
+        self.assertEqual(backdrop.count('S9xRemasterSetProfile('), 1)
 
     def test_exact_selected_representative(self):
         source = Path('macosx/mac-os.mm').read_text()

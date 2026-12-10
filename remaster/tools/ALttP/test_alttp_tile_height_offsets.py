@@ -11,6 +11,26 @@ from test_alttp_tile_semantic_atlas import ROM_SHA256
 
 
 class HeightOffsets(unittest.TestCase):
+    def test_backdrop_floor_edits_preserve_foreground_and_other_world(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = root/'profile.toml'
+            path.write_text(f'schema_version = 41\n[game]\nrom_sha256 = "{ROM_SHA256}"\n'
+                            '[[overworld_offsets]]\nworld = "light"\nbackground = 1\nx = 115\ny = 315\noffset = 8\n')
+            store = HeightOffsetStore(AnnotationStore(root/'annotations.json', ROM_SHA256, profile=path))
+            before = store.config()
+            saved = store.save_values('light', [dict(x=115, y=315, offset=-22)], before['revision'], backdrop=True)
+            saved = store.save_values('dark', [dict(x=115, y=315, offset=0)], saved['revision'], backdrop=True)
+            self.assertEqual(saved['backdrop_floors'], {'light:115:315': -22, 'dark:115:315': 0})
+            self.assertEqual(saved['offsets'], before['offsets'])
+            self.assertEqual(saved['enabled'], before['enabled'])
+            self.assertEqual(tomllib.loads(path.read_text())['schema_version'], 42)
+            with self.assertRaises(OffsetConflict):
+                store.save_values('light', [dict(x=115, y=315, offset=None)], before['revision'], backdrop=True)
+            saved = store.save_values('light', [dict(x=115, y=315, offset=None)], saved['revision'], backdrop=True)
+            self.assertEqual(saved['backdrop_floors'], {'dark:115:315': 0})
+            self.assertEqual(saved['offsets'], before['offsets'])
+
     def test_scalar_fast_parse_matches_full_parse_and_rejects_unrelated_changes(self):
         original = ('schema_version = 39\n[game]\ntitle = "example"\n'
                     '[[assets]]\ntile_hash = "first"\nheight = [1, 2, 3]\n'
@@ -164,6 +184,27 @@ class HeightOffsets(unittest.TestCase):
                 self.assertIn('16 MiB',error.exception.read().decode())
                 error.exception.close()
                 self.assertEqual(path.read_bytes(),before)
+                values = [dict(x=115, y=315, offset=-22)]
+                headers = {'If-Match': revision, 'Content-Type': 'application/json'}
+                legacy = json.dumps(dict(world='light', action='backdrop-floors', values=values)).encode()
+                with self.assertRaises(urllib.error.HTTPError) as error:
+                    urllib.request.urlopen(urllib.request.Request(url, method='PUT', data=legacy, headers=headers))
+                self.assertEqual(error.exception.code, 400)
+                error.exception.close()
+                self.assertEqual(path.read_bytes(), before)
+                floor_url = url.replace('/height-offsets', '/backdrop-floors')
+                with urllib.request.urlopen(urllib.request.Request(floor_url, method='PUT',
+                        data=json.dumps(dict(world='light', values=values)).encode(), headers=headers)) as response:
+                    saved = json.load(response)
+                self.assertEqual(saved['backdrop_floors'], {'light:115:315': -22})
+                self.assertEqual(saved['offsets'], {})
+                headers['If-Match'] = saved['revision']
+                with urllib.request.urlopen(urllib.request.Request(url, method='PUT',
+                        data=json.dumps(dict(world='light', values=[dict(x=115, y=315, offset=8)])).encode(),
+                        headers=headers)) as response:
+                    saved = json.load(response)
+                self.assertEqual(saved['backdrop_floors'], {'light:115:315': -22})
+                self.assertEqual(saved['offsets'], {'light:115:315': 8})
             finally:
                 server.shutdown();server.server_close();thread.join()
 

@@ -825,6 +825,8 @@ static NSView *remasterOffsetControls;
 static NSTextField *remasterOffsetInput, *remasterOffsetStatus;
 static NSPopUpButton *remasterOffsetHeightMode;
 static bool RemasterPixelHeightOffset() { return remasterLayerSelector && remasterLayerSelector.indexOfSelectedItem==RemasterEditorHeightOffset && remasterOffsetHeightMode.indexOfSelectedItem==1; }
+static bool RemasterBackdropHeightOffset() { return remasterLayerSelector && remasterLayerSelector.indexOfSelectedItem==RemasterEditorHeightOffset && remasterOffsetHeightMode.indexOfSelectedItem==2; }
+static RemasterContextLocation remasterPickedBackdropFloor;
 static NSButton *remasterOffsetMinus, *remasterOffsetPlus, *remasterOffsetClear;
 static std::set<uint32_t> remasterOffsetSelection;
 static std::set<RemasterTileContentId> remasterOffsetTypes;
@@ -973,6 +975,9 @@ static void UpdateRemasterEditingProfileDirty (const std::string &current)
 	RemasterProfile saved;std::vector<RemasterProfileDiagnostic>d;
 	if(S9xRemasterParseProfile(remasterSavedProfileText,saved,d)) {
 		remasterEditingProfileDirty |= !S9xRemasterPlacementMapsEqual(saved.overworldOffsets,remasterEditingProfile.overworldOffsets);
+		const bool backdropDirty = saved.overworldBackdropFloors != remasterEditingProfile.overworldBackdropFloors;
+		remasterNonSceneDirty |= backdropDirty;
+		remasterEditingProfileDirty |= backdropDirty;
 		std::string a,b;auto comparable=saved;comparable.overworldTerrain=remasterEditingProfile.overworldTerrain;
 		if(S9xRemasterSerializeProfile(saved,a,d)&&S9xRemasterSerializeProfile(comparable,b,d))remasterEditingProfileDirty |= a!=b;
 	}
@@ -1267,6 +1272,33 @@ static NSString *RemasterMetadataProjectRoot ()
 	NSString *root = [[NSUserDefaults standardUserDefaults] stringForKey:@"RemasterMetadataToolProjectPath"];
 	if (!root) root = [[@(__FILE__) stringByDeletingLastPathComponent] stringByDeletingLastPathComponent];
 	return root;
+}
+
+static NSDictionary *RemasterTileSemanticsDocument(const RemasterProfile &profile)
+{
+	NSString *path=[RemasterMetadataProjectRoot() stringByAppendingPathComponent:@"remaster/tools/ALttP/alttp-tile-semantics-v1.json"];
+	NSData *data=[NSData dataWithContentsOfFile:path];
+	if(!data) {
+		NSURL *resource=[[NSBundle mainBundle] URLForResource:@"alttp-tile-semantics-v1" withExtension:@"json"];
+		if(resource)data=[NSData dataWithContentsOfURL:resource];
+	}
+	id document=data?[NSJSONSerialization JSONObjectWithData:data options:0 error:nil]:nil;
+	if(![document isKindOfClass:[NSDictionary class]] ||
+		![@(profile.romSha256.c_str()) isEqual:document[@"rom_sha256"]] ||
+		![document[@"tiles"] isKindOfClass:[NSDictionary class]])return nil;
+	return document;
+}
+
+static RemasterTileRole RemasterTileSemanticsRole(NSDictionary *document, NSDictionary *annotation, RemasterTileRole fallback)
+{
+	for(unsigned i=0;i<static_cast<unsigned>(RemasterTileRole::Count);i++) {
+		const auto role=static_cast<RemasterTileRole>(i);
+		if([@(S9xRemasterTileRoleName(role)) isEqual:annotation[@"role"]]) {
+			// Older sidecars used Door for the fixed frame.
+			return role==RemasterTileRole::Door && [document[@"metadata_version"] integerValue]<2 ? RemasterTileRole::Doorway : role;
+		}
+	}
+	return fallback;
 }
 
 static void RegisterRemasterSemanticProfile ()
@@ -1686,7 +1718,8 @@ static inline void EmulationLoop (void)
 					if (S9xRemasterState().activeLayerView == S9xRemasterState().requestedLayerView.load())
 						remasterLayerRefreshPending.store(false);
                 }
-                if (frameAdvance.exchange(false))
+                const bool advanceForRoomTrace=!frzselecting && S9xRemasterState().roomHeightReportPending.load();
+                if (frameAdvance.exchange(false) || advanceForRoomTrace)
                 {
                     macFrameSkip = 1;
                     skipFrames = 1;
@@ -1806,6 +1839,7 @@ static inline void EmulationLoop (void)
         }
     }
 
+    S9xRemasterCancelRoomHeightReport();
     MacStopSound();
 
     if (macQTRecord)
@@ -4749,6 +4783,7 @@ static NSScrollView *S9xProfileControlsInstallScrollView(NSPanel *panel, NSView 
 - (void)finishRemasterMetadataToolWithError:(NSString *)message;
 - (void)changeRemasterLayer:(id)sender;
 - (void)editRemasterPlacementOffset:(id)sender;
+- (void)editRemasterBackdropFloor:(BOOL)remove;
 - (void)refreshRemasterPlacementOffsetControls;
 - (void)updateRemasterSemantics:(id)sender;
 - (BOOL)remasterTilePixelAtPoint:(NSPoint)point pixel:(size_t *)pixel;
@@ -5876,6 +5911,67 @@ static NSScrollView *S9xProfileControlsInstallScrollView(NSPanel *panel, NSView 
 	return directory.path; // final location/index is chosen by the captured frame
 }
 
+- (BOOL)traceRemasterRoomHeights
+{
+	if (!running || frzselecting || remasterFramePresenting || !remasterEditingProfileLoaded) return NO;
+	NSURL *directory=RemasterCaptureDirectory();
+	NSBundle *bundle=[NSBundle mainBundle];
+	NSURL *templateURL=[bundle URLForResource:@"room_height_timeline" withExtension:@"html"];
+	if (!directory || !templateURL) return NO;
+	NSString *buildLocation=[bundle.bundlePath.stringByDeletingLastPathComponent stringByAbbreviatingWithTildeInPath];
+	RemasterState::RoomHeightAnnotationRoles roles;
+	NSDictionary *semantics=RemasterTileSemanticsDocument(remasterEditingProfile);
+	NSDictionary *tiles=semantics[@"tiles"];
+	for(NSString *hash in tiles) {
+		RemasterTileContentId id;
+		if(![tiles[hash] isKindOfClass:[NSDictionary class]] || !RemasterProfileParsing::ParseTileId(hash.UTF8String,id))continue;
+		const auto role=RemasterTileSemanticsRole(semantics,tiles[hash],RemasterTileRole::Count);
+		if(role!=RemasterTileRole::Count)roles.emplace(id,role);
+	}
+	return S9xRemasterRequestRoomHeightReport([directory,templateURL,buildLocation](std::string report,const char *error) {
+		NSDate *analyzedAt=[NSDate date];
+		NSString *failure=error?[NSString stringWithUTF8String:error]:nil;
+		NSURL *savedURL=nil;
+		if (!failure) {
+			NSError *fileError=nil;
+			NSString *page=[NSString stringWithContentsOfURL:templateURL encoding:NSUTF8StringEncoding error:&fileError];
+			NSRange marker=[page rangeOfString:@"/* ROOM HEIGHT DATA */"];
+			if (!page || marker.location==NSNotFound) failure=fileError.localizedDescription ?: @"Room height report template is invalid.";
+			else {
+				NSDateFormatter *dateFormat=[[NSDateFormatter alloc] init];
+				dateFormat.locale=[[NSLocale alloc] initWithLocaleIdentifier:@"en_US_POSIX"];
+				dateFormat.timeZone=[NSTimeZone localTimeZone];
+				dateFormat.dateFormat=@"yyyy-MM-dd HH:mm:ss z (ZZZZZ)";
+				NSDictionary *analysis=@{@"buildLocation":buildLocation,@"timestamp":[dateFormat stringFromDate:analyzedAt]};
+				NSData *analysisJSON=[NSJSONSerialization dataWithJSONObject:analysis options:0 error:nullptr];
+				NSString *analysisData=[[NSString alloc] initWithData:analysisJSON encoding:NSUTF8StringEncoding];
+				// A build directory can contain HTML-significant characters.
+				analysisData=[analysisData stringByReplacingOccurrencesOfString:@"<" withString:@"\\u003c"];
+				NSString *data=[[NSString alloc] initWithBytes:report.data() length:report.size() encoding:NSUTF8StringEncoding];
+				page=[page stringByReplacingCharactersInRange:marker withString:data];
+				page=[page stringByReplacingOccurrencesOfString:@"null /* ROOM HEIGHT ANALYSIS */" withString:analysisData];
+				NSString *name=[NSString stringWithFormat:@"room-height-%@.html",NSUUID.UUID.UUIDString];
+				NSURL *url=[directory URLByAppendingPathComponent:name];
+				if ([page writeToURL:url atomically:YES encoding:NSUTF8StringEncoding error:&fileError]) savedURL=url;
+				else failure=fileError.localizedDescription;
+			}
+		}
+		dispatch_async(dispatch_get_main_queue(), ^{
+			NSWorkspace *workspace=[NSWorkspace sharedWorkspace];
+			NSURL *browser=[workspace URLForApplicationToOpenURL:[NSURL URLWithString:@"https://example.com"]];
+			if (savedURL && ((browser && [workspace openURLs:@[savedURL] withAppBundleIdentifier:[NSBundle bundleWithURL:browser].bundleIdentifier
+				options:NSWorkspaceLaunchDefault additionalEventParamDescriptor:nil launchIdentifiers:nil]) || [workspace openURL:savedURL])) {
+				NSLog(@"Room height trace: %@",savedURL.path);
+				return;
+			}
+			NSAlert *alert=[NSAlert new];
+			alert.messageText=@"Couldn’t Open Dungeon Height Trace";
+			alert.informativeText=failure ?: savedURL.path ?: @"The report could not be written.";
+			[alert runModal];
+		});
+	},std::move(roles));
+}
+
 - (void)showRemasterRecording
 {
 	if (!remasterRecordingPanel) {
@@ -5975,7 +6071,7 @@ static NSScrollView *S9xProfileControlsInstallScrollView(NSPanel *panel, NSView 
 	if(failure.length){NSLog(@"Recording presentation: %@",failure);return;}
 	if(remasterRecordingRecorded.state==NSControlStateValueOn) {
 		remasterSceneFrame=*remasterRecordingOriginal;
-		remasterOffsetSelection.clear();remasterOffsetTypes.clear();
+		remasterOffsetSelection.clear();remasterOffsetTypes.clear();remasterPickedBackdropFloor={};
 		DrawRemasterFrame(remasterSceneFrame,remasterReplayDebugMode,nullptr,remasterLightingEnabled,remasterLightingView);
 	}
 	remasterRecordingSlider.integerValue=remasterRecordingIndex;[self refreshRemasterRecording:nil];
@@ -6111,7 +6207,7 @@ static NSScrollView *S9xProfileControlsInstallScrollView(NSPanel *panel, NSView 
 	remasterNpcInspectorActive = false;
 	remasterNpcInspectorFrame = RemasterFrame();
 	remasterSceneFrame = std::move(frame);
-	remasterOffsetSelection.clear();remasterOffsetTypes.clear(); // new packet clears picks like other categories
+	remasterOffsetSelection.clear();remasterOffsetTypes.clear();remasterPickedBackdropFloor={}; // new packet clears picks like other categories
 	remasterContextEditor.clear(); // New frame: instance IDs may alias entirely different occurrences.
 	remasterSceneFromLivePacket = retainedPacket != nullptr;
 	remasterSceneFrame.obstacleLocationSelection = remasterObstacleGroupingActive;
@@ -6374,7 +6470,12 @@ static NSScrollView *S9xProfileControlsInstallScrollView(NSPanel *panel, NSView 
 	const RemasterFrameTileInstance *instance = S9xRemasterFrameVisibleInstanceAt(remasterReplayFrame, x, y,
 		&instanceFromSubscreen);
 	remasterHeightInstanceId = instance ? static_cast<uint32_t>(instance - remasterReplayFrame.tileInstances.data() + 1) : 0;
+	remasterPickedBackdropFloor = {};
 	if(RemasterOffsetCategory()) {
+		if (!RemasterNormalOffsetCategory() && S9xRemasterFrameBackdropGroundAt(remasterReplayFrame, offset)) {
+			const RemasterBackdropGroundBases grid(remasterReplayFrame, true, true);
+			grid.location(x, y, remasterPickedBackdropFloor);
+		}
 		remasterHeightInstanceId=S9xRemasterPickPlacementOffset(remasterReplayFrame,offset,extendingSelection,remasterOffsetSelection,
 			remasterOffsetLocations?nullptr:&remasterOffsetTypes);
 		instance=remasterHeightInstanceId?&remasterReplayFrame.tileInstances[remasterHeightInstanceId-1]:nullptr;
@@ -6583,7 +6684,7 @@ static NSScrollView *S9xProfileControlsInstallScrollView(NSPanel *panel, NSView 
 		for(NSButton *b in @[remasterOffsetMinus,remasterOffsetPlus]) { b.bezelStyle=NSBezelStyleRounded;b.target=self;b.action=@selector(editRemasterPlacementOffset:);[remasterOffsetControls addSubview:b]; }
 		remasterOffsetMinus.title=@"−1";remasterOffsetMinus.tag=-1;remasterOffsetPlus.title=@"+1";remasterOffsetPlus.tag=1;
 		remasterOffsetHeightMode=[[NSPopUpButton alloc] initWithFrame:NSMakeRect(0,15,340,28) pullsDown:NO];
-		[remasterOffsetHeightMode addItemsWithTitles:@[@"Tile scalar base",@"Per-pixel support offset"]];
+		[remasterOffsetHeightMode addItemsWithTitles:@[@"Tile scalar base",@"Per-pixel support offset",@"Backdrop floor offset"]];
 		[remasterOffsetHeightMode selectItemAtIndex:1];
 		remasterOffsetHeightMode.target=self;remasterOffsetHeightMode.action=@selector(changeRemasterOffsetHeightMode:);
 		[remasterOffsetControls addSubview:remasterOffsetHeightMode];
@@ -7173,10 +7274,12 @@ static NSScrollView *S9xProfileControlsInstallScrollView(NSPanel *panel, NSView 
 	else
 	{
 		text << "Tile        No tile selected\n";
-		if (S9xRemasterFrameBackdropGroundAt(remasterReplayFrame, offset))
-			text << "Surface     Outdoor backdrop through transparent tile pixels\n"
-				<< "Height      Provisional ground at 0; not authored geometry\n"
-				<< "Editing     No visible tile identity here; click opaque artwork to edit a tile\n";
+		if (S9xRemasterFrameBackdropGroundAt(remasterReplayFrame, offset)) {
+			const RemasterBackdropGroundBases grid(remasterReplayFrame, true);
+			text << "Surface     " << (grid.authored(x,y) ? "Authored backdrop floor" : "Provisional backdrop ground") << '\n'
+				<< "Height      " << grid.at(x,y) << '\n'
+				<< "Editing     Height Offset → Backdrop floor offset\n";
+		}
 	}
 	remasterInspectorText.string = [NSString stringWithUTF8String:text.str().c_str()];
 	remasterVariants.clear();
@@ -7808,7 +7911,7 @@ static NSScrollView *S9xProfileControlsInstallScrollView(NSPanel *panel, NSView 
 	static bool previousPixelSelected=false;
 	static bool offsetActive=false;
 	if(RemasterOffsetCategory()) {
-		if(!offsetActive){previousPixelSelected=remasterTilePixelSelected;remasterOffsetSelection.clear();remasterOffsetTypes.clear();
+		if(!offsetActive){previousPixelSelected=remasterTilePixelSelected;remasterOffsetSelection.clear();remasterOffsetTypes.clear();remasterPickedBackdropFloor={};
 			if(S9xRemasterPlacementCoordinateVerified(remasterReplayFrame,remasterHeightInstanceId)) {
 				remasterOffsetSelection.insert(remasterHeightInstanceId);
 				remasterOffsetTypes.insert(remasterReplayFrame.tileInstances[remasterHeightInstanceId-1].tileId);
@@ -7864,6 +7967,46 @@ static NSScrollView *S9xProfileControlsInstallScrollView(NSPanel *panel, NSView 
 
 - (void)refreshRemasterPlacementOffsetControls
 {
+	const bool backedByFrame = remasterReplayFrame.area.id >= 320 && remasterReplayFrame.area.id <= 321 &&
+		remasterReplayFrame.profileRomSha256 == "66871d66be19ad2c34c927d6b14cd8eb6fc3181965b6e517cb361f7316009cfb";
+	const RemasterBackdropGroundBases grid(remasterReplayFrame, backedByFrame, true);
+	const auto location = remasterReplayFrame.contextLocations.find(remasterHeightInstanceId);
+	const auto at = remasterPickedBackdropFloor.area != 0xffff ? remasterPickedBackdropFloor :
+		location != remasterReplayFrame.contextLocations.end() ? location->second : RemasterContextLocation{};
+	const size_t backdrop = grid.visiblePixel(remasterReplayFrame, at);
+	NSString *pair = @"";
+	if (backdrop != SIZE_MAX && !RemasterNormalOffsetCategory()) {
+		const auto &frame = remasterReplayFrame;
+		for (const auto &entry : frame.contextLocations) {
+			if (!(entry.second == at) || !entry.first || entry.first > frame.tileInstances.size()) continue;
+			const auto &t = frame.tileInstances[entry.first - 1];
+			if (t.source != RemasterSourceType::Background || t.sourceIndex != 1) continue;
+			pair = [NSString stringWithFormat:@"%d /\n%d\n", t.heightOffset,
+				grid.at(backdrop % frame.width, backdrop / frame.width)];
+			break;
+		}
+	}
+	if (RemasterBackdropHeightOffset()) {
+		const auto saved = remasterReplayFrame.overworldBackdropFloors.find(at);
+		const bool authored = saved != remasterReplayFrame.overworldBackdropFloors.end();
+		const bool editable = backdrop != SIZE_MAX && remasterEditingProfileLoaded &&
+			remasterEditingProfile.romSha256 == remasterReplayFrame.profileRomSha256 &&
+			!(remasterRecordingOriginal && remasterRecordingRecorded.state == NSControlStateValueOn);
+		remasterOffsetHeightMode.hidden=NO;
+		remasterOffsetMinus.hidden=remasterOffsetPlus.hidden=YES;
+		remasterOffsetInput.enabled=editable;
+		remasterOffsetInput.stringValue=authored ? [NSString stringWithFormat:@"%d", saved->second] : @"";
+		remasterOffsetInput.placeholderString=backdrop != SIZE_MAX ? @"Provisional" : @"Click exposed backdrop";
+		remasterOffsetInput.toolTip=@"Enter a signed floor offset and press Return. Save Profile persists the change.";
+		remasterOffsetClear.title=@"Remove Backdrop Floor";
+		remasterOffsetClear.toolTip=@"Restore provisional ground at this coordinate.";
+		remasterOffsetClear.enabled=editable && authored;
+		remasterCopyLayerButton.enabled=remasterPasteLayerButton.enabled=NO;
+		remasterOffsetStatus.stringValue=backdrop==SIZE_MAX ? @"Click exposed overworld backdrop to select a floor coordinate." :
+			[NSString stringWithFormat:@"%@%@ World · backdrop floor (%u, %u)\n%@. Return sets the floor height at this coordinate.", pair,
+				at.area==320?@"Light":@"Dark", at.x, at.y, authored?@"Authored floor":@"Provisional ground"];
+		return;
+	}
 	std::set<RemasterContextLocation> targets;std::string error;
 	bool ok=remasterEditingProfileLoaded && S9xRemasterPlacementTargets(remasterEditingProfile,remasterReplayFrame,remasterOffsetSelection,targets,error);
 	if(remasterRecordingOriginal && remasterRecordingRecorded.state==NSControlStateValueOn){ok=false;error="Recorded Evidence is immutable. Uncheck it to edit Current Profile Preview.";}
@@ -7885,6 +8028,7 @@ static NSScrollView *S9xProfileControlsInstallScrollView(NSPanel *panel, NSView 
 		remasterOffsetInput.stringValue=ok&&remasterTilePixelSelected&&!pixelMixed?[NSString stringWithFormat:@"%.7g",h]:@"";
 		remasterOffsetInput.placeholderString=pixelMixed?@"Mixed":@"Select pixel";
 		remasterOffsetStatus.stringValue=[NSString stringWithFormat:@"Per-pixel support offset: scalar + terrain, excluding local relief.\nClick the upper 8×8 preview to select a world-oriented pixel; enter a fractional height and press Return. −1/+1 adjusts that pixel on selected coordinates.\nPixel (%lu,%lu). Lower preview: local relief. Upper: support offsets only. Undo and Save Profile apply; authored local heights/normals are never changed.",pixel%8,pixel/8];
+		if (pair.length) remasterOffsetStatus.stringValue=[pair stringByAppendingString:remasterOffsetStatus.stringValue];
 		remasterOffsetMinus.hidden=remasterOffsetPlus.hidden=NO;
 		return;
 	}
@@ -7900,11 +8044,13 @@ static NSScrollView *S9xProfileControlsInstallScrollView(NSPanel *panel, NSView 
 	}
 	NSString *identity=S9xRemasterSavedPlacementApplicable(remasterReplayFrame,remasterHeightInstanceId)?@(S9xRemasterSavedPlacementDescription(remasterReplayFrame,remasterHeightInstanceId).c_str()):@"Choose a supported representative placement";
 	remasterOffsetStatus.stringValue=ok?[NSString stringWithFormat:@"%lu selected visible BG2 locations (%lu authored; otherwise calculated or zero).%@ %@\n%@\nRepresentative only: lower = authored local; upper = local + scalar. Fixed −128…+128; purple missing local height.\nCommand-click adds/removes %@. −1/+1 each independently; Return/Enter sets all. Save Profile persists loaded copy; no autosave.",targets.size(),explicitEntries,mixed?@" Mixed values.":@"",remasterOffsetLocations?@"Exact locations.":[NSString stringWithFormat:@"%lu tile types; current scene only.",remasterOffsetTypes.size()],identity,remasterOffsetLocations?@"locations":@"types"]:@(error.c_str());
+	if (pair.length) remasterOffsetStatus.stringValue=[pair stringByAppendingString:remasterOffsetStatus.stringValue];
 }
 
 - (void)editRemasterPlacementOffset:(id)sender
 {
 	if(!RemasterOffsetCategory() || !remasterEditingProfileLoaded || (remasterRecordingOriginal && remasterRecordingRecorded.state==NSControlStateValueOn))return;
+	if (RemasterBackdropHeightOffset()) { [self editRemasterBackdropFloor:NO]; return; }
 	S9xRemasterRefreshPlacementSelection(remasterReplayFrame,remasterOffsetSelection,remasterOffsetLocations?nullptr:&remasterOffsetTypes);
 	remasterReplayFrame.selectedContextInstances=remasterOffsetSelection;
 	remasterHeightInstanceId=S9xRemasterPlacementRepresentative(remasterReplayFrame,remasterOffsetSelection,remasterHeightInstanceId);
@@ -7950,6 +8096,34 @@ static NSScrollView *S9xProfileControlsInstallScrollView(NSPanel *panel, NSView 
 	remasterTilePixelSelected=false;
 	[self showRemasterVariantAtIndex:remasterVariantIndex];
 	DrawRemasterFrame(remasterReplayFrame,remasterReplayDebugMode,nullptr,remasterLightingEnabled,remasterLightingView);
+}
+
+- (void)editRemasterBackdropFloor:(BOOL)remove
+{
+	if (!remasterEditingProfileLoaded || remasterEditingProfile.romSha256 != remasterReplayFrame.profileRomSha256 ||
+		(remasterRecordingOriginal && remasterRecordingRecorded.state == NSControlStateValueOn)) return;
+	const auto location = remasterReplayFrame.contextLocations.find(remasterHeightInstanceId);
+	const auto at = remasterPickedBackdropFloor.area != 0xffff ? remasterPickedBackdropFloor :
+		location != remasterReplayFrame.contextLocations.end() ? location->second : RemasterContextLocation{};
+	const RemasterBackdropGroundBases grid(remasterReplayFrame, true, true);
+	if (grid.visiblePixel(remasterReplayFrame, at) == SIZE_MAX) return;
+	int value = 0;
+	if (!remove && !S9xRemasterParsePlacementScalar(remasterOffsetInput.stringValue.UTF8String, value)) {
+		remasterOffsetStatus.stringValue = @"Enter an integer from −32767 to 32767."; NSBeep(); return;
+	}
+	std::string before, current;
+	std::vector<RemasterProfileDiagnostic> diagnostics;
+	if (!S9xRemasterSerializeProfile(remasterEditingProfile, before, diagnostics)) return;
+	auto &floors = remasterEditingProfile.overworldBackdropFloors;
+	if (remove) floors.erase(at);
+	else floors[at] = int16_t(value);
+	if (!S9xRemasterSerializeProfile(remasterEditingProfile, current, diagnostics) || current == before) return;
+	[remasterUndoManager registerUndoWithTarget:self selector:@selector(restoreRemasterProfileFromText:) object:@(before.c_str())];
+	[remasterUndoManager setActionName:remove ? @"Remove Backdrop Floor" : @"Edit Backdrop Floor"];
+	UpdateRemasterEditingProfileDirty(current);
+	if (running) S9xRemasterSetProfile(remasterEditingProfile);
+	S9xRemasterPreviewPlacementOffsets(remasterEditingProfile, remasterReplayFrame);
+	[self showRemasterVariantAtIndex:remasterVariantIndex];
 }
 
 - (void)changeRemasterDoorwayControls:(id)sender
@@ -8286,12 +8460,13 @@ static NSScrollView *S9xProfileControlsInstallScrollView(NSPanel *panel, NSView 
 
 - (void)clearRemasterPlacementLayer:(id)sender
 {
+	if (RemasterBackdropHeightOffset()) { [self editRemasterBackdropFloor:YES]; return; }
 	[self applyRemasterPlacementLayer:YES];
 }
 
 - (void)applyRemasterPlacementLayer:(BOOL)clear
 {
-	if(!RemasterOffsetCategory() || !remasterEditingProfileLoaded || (remasterRecordingOriginal && remasterRecordingRecorded.state==NSControlStateValueOn))return;
+	if(!RemasterOffsetCategory() || RemasterBackdropHeightOffset() || !remasterEditingProfileLoaded || (remasterRecordingOriginal && remasterRecordingRecorded.state==NSControlStateValueOn))return;
 	S9xRemasterRefreshPlacementSelection(remasterReplayFrame,remasterOffsetSelection,remasterOffsetLocations?nullptr:&remasterOffsetTypes);
 	remasterReplayFrame.selectedContextInstances=remasterOffsetSelection;
 	std::string before,current,error;std::vector<RemasterProfileDiagnostic>d;
@@ -9275,17 +9450,12 @@ static NSScrollView *S9xProfileControlsInstallScrollView(NSPanel *panel, NSView 
 		auto metadata = EffectiveRemasterMetadata(remasterSelectedTile);
 		if (!metadata.hasTileSemantics)
 		{
-			NSData *data = [NSData dataWithContentsOfFile:[RemasterMetadataProjectRoot() stringByAppendingPathComponent:@"remaster/tools/ALttP/alttp-tile-semantics-v1.json"]];
-			NSDictionary *document = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+			NSDictionary *document = RemasterTileSemanticsDocument(remasterEditingProfile);
 			NSString *hash = [NSString stringWithUTF8String:RemasterProfileSerialization::TileId(remasterSelectedTile).c_str()];
 			NSDictionary *annotation = document[@"tiles"][hash];
-			if ([document[@"rom_sha256"] isEqualToString:[NSString stringWithUTF8String:remasterEditingProfile.romSha256.c_str()]] && [annotation isKindOfClass:[NSDictionary class]])
+			if ([annotation isKindOfClass:[NSDictionary class]])
 			{
-				for (unsigned i = 0; i < static_cast<unsigned>(RemasterTileRole::Count); i++)
-					if ([annotation[@"role"] isEqualToString:[NSString stringWithUTF8String:S9xRemasterTileRoleName(static_cast<RemasterTileRole>(i))]]) metadata.tileRole = static_cast<RemasterTileRole>(i);
-				// Older sidecars used Door for the fixed frame; v2 distinguishes leaves.
-				if ([document[@"metadata_version"] integerValue] < 2 && metadata.tileRole == RemasterTileRole::Door)
-					metadata.tileRole = RemasterTileRole::Doorway;
+				metadata.tileRole=RemasterTileSemanticsRole(document,annotation,metadata.tileRole);
 				metadata.doorwaySupport = metadata.tileRole == RemasterTileRole::Doorway && [annotation[@"doorway_support"] boolValue];
 				if (metadata.doorwaySupport)
 					for (unsigned d = 1; d <= 4; ++d)

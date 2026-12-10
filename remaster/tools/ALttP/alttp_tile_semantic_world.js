@@ -51,6 +51,17 @@ worldBoxMode.id='worldBoxMode';worldBoxMode.style.width='auto';
 worldBoxMode.innerHTML='<option value="pan">Drag: Pan map</option><option value="keep">Drag: Keep selected in box</option><option value="remove">Drag: Remove selected in box</option>';
 worldBoxMode.value='pan';
 document.getElementById('worldChoice').parentNode.append(worldBoxMode);
+const worldLayerMenu=document.createElement('select');
+worldLayerMenu.id='worldLayer';
+worldLayerMenu.setAttribute('aria-label','Layer');
+worldLayerMenu.style.width='auto';
+worldLayerMenu.innerHTML='<option value="all">All</option><option value="foreground">Foreground</option><option value="background">Background</option>';
+worldLayerMenu.value='all';
+const worldLayerLabel=document.createElement('label');
+worldLayerLabel.textContent='Layer ';
+worldLayerLabel.append(worldLayerMenu);
+document.getElementById('worldChoice').parentNode.append(worldLayerLabel);
+let worldLayer='all';
 let worldManifest=null,worldGrid=null,worldImage=null,worldName='light',worldScale=1,worldX=0,worldY=0,worldCell=null,worldActive=false,worldLoading=0;
 worldName=worldWorkspace.world;
 document.getElementById('worldChoice').value=worldName;
@@ -69,6 +80,11 @@ document.getElementById('worldLegend').textContent='S red · N blue · E yellow 
 vp.title='Drag mode: pan, keep selected in box, or remove selected in box · Option: no pan · Cmd+Option: toggle tiles along path';
 worldBoxMode.title='Click a tile type first. Box filtering converts its highlighted copies in this world into exact selected locations; it never adds other tile types.';
 function worldRecord(x,y){let o=(y*512+x)*8;return {id:worldGrid.getUint32(o,true),map16:worldGrid.getUint16(o+4,true),area:worldGrid.getUint8(o+6),flips:worldGrid.getUint8(o+7)}}
+function worldTileInk(x,y){return byId.get(worldManifest.content_ids[worldRecord(x,y).id])?.indices;}
+function worldHasBackdrop(x,y){
+    const ink=worldGrid && worldManifest && worldTileInk(x,y);
+    return !!ink && ink.includes(0) && ink.some(value=>value!==0);
+}
 function worldTarget(key){let t=byId.get(key);if(!t)return null;return t.aliases.map(a=>byId.get(a)).find(a=>a&&!a.low_variant)||t}
 function flippedFacing(normal,flips){return normal.split('_').map(n=>flips&1?(n==='east'?'west':n==='west'?'east':n):n).map(n=>flips&2?(n==='north'?'south':n==='south'?'north':n):n).join('_')}
 function drawWorld() {
@@ -82,13 +98,13 @@ function drawWorld() {
     c.imageSmoothingEnabled = false;
     c.drawImage(worldImage, worldX, worldY, 4096 * worldScale, 4096 * worldScale);
     window.experimentalHeightUI?.drawHeight(c);
-    const overlay = document.getElementById('worldFacing').checked;
+    const overlay = worldLayer!=='background' && document.getElementById('worldFacing').checked;
     const x0 = Math.max(0, Math.floor(-worldX / worldScale / 8));
     const y0 = Math.max(0, Math.floor(-worldY / worldScale / 8));
     const x1 = Math.min(512, Math.ceil((wc.width - worldX) / worldScale / 8));
     const y1 = Math.min(512, Math.ceil((wc.height - worldY) / worldScale / 8));
     const group = new Set(worldLocationMode ? [] : byId.get(selected)?.aliases || []);
-    const weights = document.getElementById('worldWeights')?.checked;
+    const weights = worldLayer!=='background' && document.getElementById('worldWeights')?.checked;
     if (overlay || group.size || weights) for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
         const cell = worldRecord(x, y), key = worldManifest.content_ids[cell.id];
         const tile = worldTarget(key), a = tile?.annotation;
@@ -112,7 +128,7 @@ function drawWorld() {
                 c.fillText(String(weight), px + s / 2, py + s / 2);
             }
         }
-        if (group.has(key)) { c.strokeStyle = '#fff'; c.lineWidth = 1; c.strokeRect(px, py, s, s); }
+        if (group.has(key) && (worldLayer!=='background' || worldHasBackdrop(x,y))) { c.strokeStyle = '#fff'; c.lineWidth = 1; c.strokeRect(px, py, s, s); }
     }
     window.experimentalHeightUI?.drawWallMismatches?.(c);
     window.experimentalHeightUI?.drawHeightLabels(c);
@@ -152,6 +168,23 @@ document.getElementById('worldChoice').onchange=async()=>{
 };document.getElementById('worldFit').onclick=fitWorld;document.getElementById('worldFacing').onchange=drawWorld;
 vp.addEventListener('wheel',e=>{e.preventDefault();let r=vp.getBoundingClientRect(),x=e.clientX-r.left,y=e.clientY-r.top,next=Math.max(.03,Math.min(16,worldScale*Math.exp(-e.deltaY*.002)));worldX=x-(x-worldX)*next/worldScale;worldY=y-(y-worldY)*next/worldScale;worldScale=next;drawWorld()},{passive:false});
 let worldDrag=null, worldSelectionQueue=Promise.resolve();
+worldLayerMenu.onchange=async()=>{
+    const next=worldLayerMenu.value;
+    worldLayerMenu.disabled=true;
+    try {
+        await worldSelectionQueue;
+        await window.experimentalHeightUI?.selectionChanging();
+        worldLayer=next;
+        worldDrag=null;
+        if (worldLayer==='background') {
+            for (const [key,{x,y}] of worldSelection) if(!worldHasBackdrop(x,y))worldSelection.delete(key);
+            if (!worldCell || !worldHasBackdrop(worldCell.x,worldCell.y))worldCell=[...worldSelection.values()].at(-1)||null;
+        }
+        window.experimentalHeightUI?.layerChanged?.();
+        if(worldGrid && meta)await showWorldSelection();
+    } catch(error){worldLayerMenu.value=worldLayer;wi.textContent=error.message;}
+    finally{worldLayerMenu.disabled=false;}
+};
 function worldPointerCell(e) {
     const r=vp.getBoundingClientRect();
     return {x:Math.floor((e.clientX-r.left-worldX)/worldScale/8),y:Math.floor((e.clientY-r.top-worldY)/worldScale/8)};
@@ -176,7 +209,7 @@ function brushWorldSelection(e,drag) {
     });
 }
 vp.onpointerdown=e=>{
-    if(e.button!==0||worldSelecting)return;
+    if(e.button!==0||worldSelecting||worldLayerMenu.disabled)return;
     // Keep numpad authoring active when selecting the next map tile. Prevent
     // only the map's default focus transfer, not selection/pan handlers.
     if(document.activeElement===document.getElementById('heightOffset'))e.preventDefault();
@@ -215,7 +248,7 @@ vp.onpointerup=async e=>{
 };
 async function selectWorldLocations(locations,e,brush=false) {
     if(!worldGrid||!meta)return false;
-    locations=locations.filter(({x,y})=>x>=0&&x<512&&y>=0&&y<512);
+    locations=locations.filter(({x,y})=>x>=0&&x<512&&y>=0&&y<512&&(worldLayer!=='background'||worldHasBackdrop(x,y)));
     if(!locations.length)return false;
     worldSelecting=true;
     try {
@@ -227,7 +260,7 @@ async function selectWorldLocations(locations,e,brush=false) {
             if(!e.metaKey)worldSelection.clear();
             for(let cy=Math.min(anchor.y,y);cy<=Math.max(anchor.y,y);cy++)
                 for(let cx=Math.min(anchor.x,x);cx<=Math.max(anchor.x,x);cx++)
-                    worldSelection.set(`${cx}:${cy}`,{x:cx,y:cy});
+                    if(worldLayer!=='background'||worldHasBackdrop(cx,cy))worldSelection.set(`${cx}:${cy}`,{x:cx,y:cy});
             worldLocationMode=true;
         } else if(e.metaKey) {
             if(!worldSelection.size&&worldCell)worldSelection.set(`${worldCell.x}:${worldCell.y}`,{...worldCell});
@@ -253,7 +286,7 @@ async function filterWorldSelectionBox(a,b,mode) {
             if(!aliases.size)throw Error('Click a tile type first, or select exact locations to filter.');
             locations=[];
             for(let y=0;y<512;y++)for(let x=0;x<512;x++)
-                if(aliases.has(worldManifest.content_ids[worldRecord(x,y).id]))locations.push({x,y});
+                if(aliases.has(worldManifest.content_ids[worldRecord(x,y).id])&&(worldLayer!=='background'||worldHasBackdrop(x,y)))locations.push({x,y});
         }
         const x0=Math.min(a.x,b.x),x1=Math.max(a.x,b.x),y0=Math.min(a.y,b.y),y1=Math.max(a.y,b.y);
         const kept=locations.filter(({x,y})=>{

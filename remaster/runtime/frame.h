@@ -15,6 +15,7 @@
 #include "dungeon_build_work.h"
 #include "dungeon_graph_membership.h"
 #include "dungeon_direction_cache.h"
+#include "dungeon_reachability.h"
 
 #include <cstdint>
 #include <cstdio>
@@ -43,7 +44,7 @@ struct RemasterDungeonStageTimer {
 };
 #endif
 
-static const uint32_t REMASTER_FRAME_SCHEMA_VERSION = 45;
+static const uint32_t REMASTER_FRAME_SCHEMA_VERSION = 47;
 
 struct RemasterFramePixel
 {
@@ -173,6 +174,9 @@ struct RemasterFrameTileInstance
 	uint8_t palette = 0;
 	uint8_t ppuPriority = 0;
 	int32_t heightOffset = 0; // signed placement datum, added to signed int16 local relief
+	// Explicit physical-map publication, not generic Resolved/role inference.
+	// 255 = absent; equality with heightOffset prevents stale datum reuse.
+	int32_t supportedFloorBase = 255;
 	// Saved world-coordinate DATA, never composed height. 0 unsupported/legacy,
 	// 1 default zero, 2 explicit entry (including authored zero), 3 calculated.
 	int32_t savedPlacementOffset = 0;
@@ -220,6 +224,10 @@ inline RemasterTileRole S9xRemasterResolveInstanceTileRole(RemasterTileRole cano
 
 inline bool S9xRemasterValidOccurrenceGeometry(const RemasterFrameTileInstance &instance)
 {
+	if(instance.supportedFloorBase!=255 && (instance.supportedFloorBase < -32767 ||
+		instance.supportedFloorBase > 32767 || instance.supportedFloorBase!=instance.heightOffset ||
+		instance.source!=RemasterSourceType::Background || instance.sourceIndex>1 ||
+		S9xRemasterInstanceGeometryUnresolved(instance)))return false;
 	const auto &v=instance.visualClaim;
 	if(v.status>=RemasterVisualClaimStatus::Count ||
 		(v.status==RemasterVisualClaimStatus::NotEvaluated ? (v.mask || v.cell!=-1 || v.component!=-1 || v.published) :
@@ -375,6 +383,8 @@ struct RemasterFrame
 	RemasterDirectionalLight directionalLight{false};
 	// Sparse background occurrence identity and selected context; no per-tile payload.
 	std::map<uint32_t, RemasterContextLocation> contextLocations;
+	// Explicit floor bases in the observed BG2 viewport, independent of tile ownership.
+	std::map<RemasterContextLocation, int16_t> overworldBackdropFloors;
 	std::map<uint32_t, RemasterTileContext> contextGeometry;
 	std::set<uint32_t> selectedContextInstances; // editor highlight only, never captured
 	bool contextLocationSelection = false; // empty location selection must not highlight the whole type
@@ -484,6 +494,21 @@ inline RemasterFramePixel S9xRemasterSelectVisibleOccurrence(const RemasterFrame
 	return visible;
 }
 
+// A physically solved Floor occurrence supplies a support sheet even without
+// painted local relief. This is placement evidence, not a synthesized height
+// array or a visual-graph claim. Only actual world-BG ink can own that sheet;
+// transparent openings have no such preferred occurrence at the pixel.
+inline bool S9xRemasterPixelHasSolvedFloor(const RemasterFrame &frame,
+	const RemasterFramePixel &p, bool alttp)
+{
+	if(!alttp || !p.instanceId || p.instanceId>frame.tileInstances.size() || p.tilePixel>=64)return false;
+	const auto &i=frame.tileInstances[p.instanceId-1];
+	return i.source==RemasterSourceType::Background && i.sourceIndex<2 &&
+		static_cast<RemasterSourceType>(p.owner>>24)==RemasterSourceType::Background &&
+		((p.owner>>16)&255)==i.sourceIndex &&
+		!S9xRemasterInstanceGeometryUnresolved(i) && i.supportedFloorBase!=255 && i.supportedFloorBase==i.heightOffset;
+}
+
 template<class Present>
 inline RemasterVisibleChannelSelection S9xRemasterSelectVisibleChannelsWithPresence(const RemasterFrame &frame,
 	size_t offset, bool useScene, const Present &present, bool heightOnly, bool alttp)
@@ -505,6 +530,7 @@ inline RemasterVisibleChannelSelection S9xRemasterSelectVisibleChannelsWithPrese
 	const auto &sub=offset<frame.subPixels.size()?frame.subPixels[offset]:empty;
 	const auto &scene=useScene && offset<frame.scenePixels.size()?frame.scenePixels[offset]:main;
 	const auto &preferred = result.visible;
+	const bool solvedFloor=S9xRemasterPixelHasSolvedFloor(frame,preferred,alttp);
 	// Explicit OOB is a visible surface claim, not permission to borrow the
 	// lower layer's geometry. Presence remains per-channel (zero is present).
 	const bool terminal = present(preferred,size_t(RemasterMetadataChannel::Count));
@@ -512,7 +538,7 @@ inline RemasterVisibleChannelSelection S9xRemasterSelectVisibleChannelsWithPrese
 	// For the height-only consumer an explicitly present preferred source
 	// (including authored zero) makes every alternate observation irrelevant.
 	// Do not inspect fallback owners/depth again or change the visible sample.
-	if (heightOnly && !terminalUnknown && present(preferred,0)) {
+	if (heightOnly && !terminalUnknown && (present(preferred,0) || solvedFloor)) {
 		result.donors[0]=preferred;
 		return result;
 	}
@@ -535,6 +561,8 @@ inline RemasterVisibleChannelSelection S9xRemasterSelectVisibleChannelsWithPrese
 	}
 	for (size_t c = 0; c < (heightOnly ? 1 : result.donors.size()); c++)
 		result.donors[c] = terminalUnknown && c==0 ? RemasterFramePixel{} : present(preferred,c) ? preferred :
+			solvedFloor && c==size_t(RemasterMetadataChannel::Height) ? preferred :
+			solvedFloor && (c==size_t(RemasterMetadataChannel::Normals) || c==size_t(RemasterMetadataChannel::Occlusion)) ? RemasterFramePixel{} :
 			terminal && c<=size_t(RemasterMetadataChannel::Occlusion) ? RemasterFramePixel{} :
 			present(other,c) ? other : RemasterFramePixel{};
 	return result;
@@ -831,6 +859,7 @@ struct RemasterDungeonSeedCertificate
 	std::array<uint64_t,(nodes+63)/64> members={};
 	uint32_t seed=UINT32_MAX;
 	int representative=-1;
+	std::array<bool,4096> projectedOrigins={}; // legal first cells on the certificate's single plane
 	bool contains(uint32_t s) const {return s<nodes && (members[s/64]&(UINT64_C(1)<<(s%64)));}
 };
 
@@ -847,6 +876,25 @@ struct RemasterDungeonMovementCache
 
 struct RemasterDungeonHeightMap;
 #include "dungeon_producer_writes.h"
+#include "room_height_trace.h"
+// A visual floor usage and its independent collision certificate. Neither ID
+// aliases the other, and neither changes the underlying movement graph.
+struct RemasterDungeonPlacedFloorSupport {
+	int16_t placedOwner=-1, physicalOwner=-1, base=255;
+	uint8_t plane=0xff, downhill=0xff;
+	int16_t adjacentWitness=-1;
+	bool operator==(const RemasterDungeonPlacedFloorSupport &b) const {
+		return std::tie(placedOwner,physicalOwner,base,plane,downhill,adjacentWitness)==
+			std::tie(b.placedOwner,b.physicalOwner,b.base,b.plane,b.downhill,b.adjacentWitness);
+	}
+};
+struct RemasterDungeonRoomSeed
+{
+	uint16_t x=0,y=0;
+	uint8_t plane=255;
+	bool valid() const {return plane<2;}
+};
+
 struct RemasterDungeonFloorContext
 {
 	RemasterDungeonReplacementEvidence replacementEvidence; // owned completed-boundary input
@@ -904,6 +952,7 @@ struct RemasterDungeonFloorContext
 		uint16_t wallStackAssembly = 0; // unique complete ordered 4x4 vertical-wall writer footprint
 		uint64_t tileHash = 0;
 		bool supportingTrim = false;
+		uint16_t thinRailAssembly = 0; // complete ordered 22/5f footprint, origin+1
 		// Exact surviving low-corner branches own two separate tangent seams.
 		// The corner is terminal: its folded shell is not an obstacle support
 		// node and must not join the otherwise independent gameplay planes.
@@ -926,7 +975,8 @@ struct RemasterDungeonFloorContext
 		uint16_t diagnosticWallTemplateOffset = 0;
 		uint8_t diagnosticUphillDirections = 0; // displayed handler axis, flat caps only
 		uint8_t diagnosticNormalUphill = 0; // canonical, consistent authored face normals
-		bool diagnosticAuthoredFloor = false; // preserves floor role before solver defers nonflat trim
+		bool diagnosticAuthoredFloor = false; // explicit role, independent of flat-plateau admission
+		bool authoredFloorContextDependent = false; // default role alone cannot attest ordinary floor contact
 		bool diagnosticRomFloorTrim = false; // exact bounded ROM trim run; diagnostic support only
 		// Complete classifier output except source artwork identity. No padding,
 		// hash-level defaults, word-bit masking, or neighbor-based equivalence.
@@ -939,12 +989,12 @@ struct RemasterDungeonFloorContext
 				t.hasHeight,t.stairSourceAmbiguous,t.removableSupportPlanes,t.obstacleAssembly,t.obstacleTemplate,t.obstacleAssemblyHeight,t.obstacleAssemblyFlip,
 				t.authoredObstacle,t.authoredObstacleAssembly,t.authoredObstacleGroup,t.authoredObstacleZ,t.authoredObstacleFlip,t.authoredObstacleContact,t.authoredObstacleDirection,t.hflip,t.vflip,t.floorPlaneMask,
 				t.distinctLowerUsage,t.structuralFloorPlaneMask,t.wallTemplateOffset,t.wallStackAssembly,
-				t.supportingTrim,t.terminalCorner,t.highPerimeterFace,t.highCornerFace,
+				t.supportingTrim,t.thinRailAssembly,t.terminalCorner,t.highPerimeterFace,t.highCornerFace,
 				t.lowerDoorWallPart,t.diagonalHeightPreview,t.diagonalAuthoredPreserved,t.diagonalPreviewRow,
 				t.diagonalPreviewFoot,t.diagonalIntercept,t.diagonalMinimum,t.diagonalMaximum,
 				t.semanticSoutheastWall,t.semanticBoundaryKnown,t.diagnosticWallTemplateOffset,
 				t.diagnosticUphillDirections,t.diagnosticNormalUphill,
-				t.diagnosticAuthoredFloor,t.diagnosticRomFloorTrim); };
+				t.diagnosticAuthoredFloor,t.authoredFloorContextDependent,t.diagnosticRomFloorTrim); };
 			return fields(*this)==fields(b) && replacementPlaneMask==b.replacementPlaneMask &&
 				replacementAttribute==b.replacementAttribute && bool(structuralReplacement)==bool(b.structuralReplacement) &&
 				(!structuralReplacement || (structuralReplacement->tileHash==b.structuralReplacement->tileHash && structuralReplacement->sameGeometry(*b.structuralReplacement)));
@@ -971,6 +1021,7 @@ struct RemasterDungeonFloorContext
 	uint8_t placementBackgroundIndex = 1;
 	uint16_t linkX = 0;
 	uint16_t linkY = 0;
+	RemasterDungeonRoomSeed roomSeed; // optional entry seed in captured runtime evidence
 	uint16_t roomIndex = 0xffff;
 	uint16_t previousRoomIndex = 0xffff;
 	uint8_t submodule = 0;
@@ -996,6 +1047,8 @@ struct RemasterDungeonFloorContext
 	// Complete constructed BG2 room, never a viewport inventory. Heights are
 	// canonical authored relief; flips are applied by the geometry solver.
 	const Placement *placements = nullptr;
+	// EndFrame's ordered BG2 export only: the exact receiving BG1 placements.
+	const Placement *seedExportReceiver = nullptr;
 	const Placement *peerProducerPlacements = nullptr; // independent decoded peer, never a height donor
 	const uint8_t *constructedMaps = nullptr; // both final WRAM BG maps, 16384 bytes
 	const uint8_t *graphics = nullptr; // complete VRAM; included in state identity
@@ -1025,10 +1078,12 @@ struct RemasterDungeonFloorContext
 	std::array<uint8_t, 2> ppuMapSize = {};
 	std::array<Stair, 32> stairs = {};
 	uint8_t stairCount = 0;
+	RemasterDungeonIngress ingress;
+	std::shared_ptr<const RemasterDungeonReachability> reachability;
 	// Signed relations proved by the other BG's authored seam graph, before
 	// configured stair fallbacks or relative datums. Endpoints name reproduced
 	// support cells, not visible artwork or a gameplay-plane elevation label.
-	struct SupportRelation { int a, b, rise; };
+	struct SupportRelation { int a, b, rise; uint8_t firstComponentEndpoints=0; };
 	const std::vector<SupportRelation> *supportRelations = nullptr;
 	// Other-BG authored structural path to a reproduced support, not a copied
 	// visible base. Consumers require identical final wall identity/transform.
@@ -1039,12 +1094,17 @@ struct RemasterDungeonFloorContext
 		uint16_t source=0;
 		bool hflip=false,vflip=false;
 		std::vector<int> path;
+		bool firstComponentEndpoint=false;
 	};
 	const std::vector<WallSupportRelation> *wallSupportRelations = nullptr;
 	// Visual-shell evidence is separate from physical floor/traversal support.
 	// The peer is immutable complete placement classification, never viewport art.
 	const Placement *peerShellPlacements = nullptr;
 	const RemasterDungeonHeightMap *peerShellMap = nullptr;
+	// Qualify cross-BG crest support from the peer's pre-datum exports only.
+	// Reopen-only adapters need not opt into any legacy visual shell imports.
+	const Placement *peerCrestPlacements = nullptr;
+	const RemasterDungeonHeightMap *peerCrestMap = nullptr;
 	// Other-BG directional landing proof for an exact split-door footprint.
 	// This transports a datum, never the other BG's visible/frame band base.
 	struct DoorwaySupportRelation { uint16_t assembly, source; uint8_t direction, plane; int base; };
@@ -1116,7 +1176,7 @@ inline uint64_t S9xRemasterDungeonEntryStateKey(const RemasterDungeonFloorContex
 	for(int i=0;i<4096;i++) {
 		const auto &t=c.placements[i];mix(t.tileHash);mix(int(t.surface));mix(t.hasHeight);mix(t.hflip);mix(t.vflip);mix(t.stairSourceAmbiguous);
 		mix(t.wallTemplateOffset);mix(t.wallStackAssembly);mix(t.distinctLowerUsage);mix(t.structuralFloorPlaneMask);mix(t.floorPlaneMask);
-		mix(t.supportingTrim);mix(t.highPerimeterFace);mix(t.lowerDoorWallPart);mix(t.groundedFloorMask);
+		mix(t.supportingTrim);mix(t.thinRailAssembly);mix(t.highPerimeterFace);mix(t.lowerDoorWallPart);mix(t.groundedFloorMask);
 		mix(t.doorwaySupport);mix(static_cast<uint8_t>(t.doorwaySupportDirection));
 		mix(t.doorwayColumnContact);mix(t.doorwayColumnSource);mix(t.doorwayColumnBand);
 		mix(t.obstacleAssembly);mix(t.obstacleTemplate);mix(t.obstacleAssemblyHeight);mix(t.obstacleAssemblyFlip);
@@ -1181,6 +1241,11 @@ inline bool S9xRemasterDungeonRoomScroll(uint8_t submodule)
 	return submodule==2 || submodule==18 || submodule==19;
 }
 
+inline bool S9xRemasterDungeonInRoomStair(uint8_t module,uint8_t submodule,uint8_t phase)
+{
+	return module==7 && (submodule==8 || submodule==16) && phase<=1;
+}
+
 inline uint8_t S9xRemasterDungeonRoomLoadedPhase(uint8_t submodule)
 {
 	return submodule==2?2:3; // LoadNextRoom vs StraightInterroomStairs/02
@@ -1239,6 +1304,8 @@ struct RemasterDungeonHeightMap
 	std::shared_ptr<const RemasterDungeonSeedCertificate> seedCertificate;
 	std::shared_ptr<const RemasterRoomDiagnostics> roomDiagnostics;
 	bool seedRepresentativeInvariant=false;
+	bool seedTerminalLowPathSensitive=false;
+	std::shared_ptr<const std::array<bool,4096>> equivalentSeedOrigins;
 	std::array<uint64_t,4096> producerHashes = {}; // zero: legacy adapter has no producer identity
 	std::array<uint8_t,4096> producerFlips = {};
 	std::array<bool,4096> producerZeroFloor = {};
@@ -1260,6 +1327,16 @@ struct RemasterDungeonHeightMap
 	// Reproduced movement-body ownership, before any semantic floor extension.
 	// -1 means no occupied body; these are not visual or structural nodes.
 	std::array<std::array<int32_t, 4096>, 2> occupiedFloorOwners = {};
+	// Wall-only qualification; local geometry and actor occupancy remain
+	// independent. Absent evidence leaves legacy contact admission unchanged.
+	using WallFloorOwners = std::array<std::array<int16_t,4096>,2>;
+	std::shared_ptr<const WallFloorOwners> wallFloorOwners;
+	std::shared_ptr<const RemasterDungeonReachability> reachability;
+	int wallFloorOwner(int p,int i) const {
+		return wallFloorOwners?(*wallFloorOwners)[p][i]:occupiedFloorOwners[p][i];
+	}
+	using PlacedFloorSupport = std::array<RemasterDungeonPlacedFloorSupport,4096>;
+	std::shared_ptr<const PlacedFloorSupport> placedFloorSupport;
 	uint16_t componentCount = 0;
 	uint16_t constraintCount = 0;
 	uint16_t conflictingComponentCount = 0;
@@ -1323,6 +1400,10 @@ struct RemasterDungeonHeightMap
 	struct GeometryGroupIssue { int start, nodes, mismatches, negative, overflow; bool isolatedFlat; };
 	std::vector<GeometryGroupIssue> geometryGroupIssues;
 	std::vector<RemasterDungeonFloorContext::SupportRelation> authoredSupportRelations;
+	// One uninterrupted, ROM-owned wall slope from an occupied foot to an
+	// authored-zero plateau. Offsets and visible/normalized heights are not inputs.
+	struct CrestSupportPath { int foot, crest, dx, dy, rise; };
+	std::vector<CrestSupportPath> crestSupportPaths;
 	uint16_t sharedStructuralFaces = 0, configuredStairFallbacks = 0;
 	bool entrySupportConsumed = false;
 };
@@ -1572,18 +1653,318 @@ inline bool S9xRemasterDungeonSeedEquivalent(const RemasterDungeonHeightMap &map
 	uint32_t original, uint32_t seed)
 {
 	if(original==seed)return true;
+	if(map.reachability && !map.reachability->equivalent(seed))return false;
 	const auto &c=map.seedCertificate;
 	if(!c || !c->contains(seed))return false;
-	// The traversal's first projected cell is also an exported signed-path
-	// representative. Never silently canonicalize that independently visible ID.
+	// Geometry-bearing cross-BG paths can still depend on the exact first
+	// projected cell. The solver certifies when no such endpoint can change.
 	if(map.seedRepresentativeInvariant)return true;
 	const int x=seed%497,row=seed/497;
-	return (row/488)*4096+((row%488+8)/8)*64+x/8==c->representative;
+	const int cell=((row%488+8)/8)*64+x/8;
+	return (row/488)*4096+cell==c->representative ||
+		(map.equivalentSeedOrigins && (*map.equivalentSeedOrigins)[cell]);
 }
 
-inline bool S9xRemasterBuildDungeonHeightMap (const RemasterDungeonFloorContext &inputContext,
+inline bool S9xRemasterDungeonComplementaryShellSources(int a,int b)
+{
+	for(auto pair:{std::array<int,2>{0x2e8,0x328},{0x2f8,0x338},{0x2c8,0x308},{0x2d8,0x318},
+		{0xb66,0xbe6},{0xb86,0xc06},{0xba6,0xc26},{0xbc6,0xc46}})
+		if((a==pair[0]&&b==pair[1])||(a==pair[1]&&b==pair[0]))return true;
+	return false;
+}
+
+inline int S9xRemasterDungeonShellHeight(const RemasterDungeonFloorContext::Placement &t,int x,int y)
+{
+	return t.height[(t.vflip?7-y:y)*8+(t.hflip?7-x:x)];
+}
+
+inline bool S9xRemasterDungeonShellGradient(int receiver,int donor)
+{
+	return std::abs(receiver)==1 && receiver==donor;
+}
+
+// BG2's first-component LOW paths can toggle terminal/ordinary based on the
+// seed's authored-zero floor. An ordered BG1 receiver can consume a terminal
+// path before normalization OR an ordinary path afterwards. Keep the existing
+// selection if either is possible. No same-coordinate support-owner assumption:
+// the terminal consumer uses the donor's solved floor base, not BG1's floor.
+inline bool S9xRemasterDungeonMayReceiveSeedWallPath(const RemasterDungeonFloorContext::Placement *receiver,
+	const RemasterDungeonFloorContext::Placement &donor,int cell)
+{
+	if(!receiver)return true;
+	using Surface=RemasterDungeonFloorContext::Surface;
+	for(auto d:{std::array<int,2>{1,0},{-1,0},{0,1},{0,-1}}) {
+		const int dx=d[0],dy=d[1],x=cell%64-dx,y=cell/64-dy;
+		if(x<0 || x>=64 || y<0 || y>=64)continue;
+		const auto &a=receiver[y*64+x];
+		if(a.structuralReplacement)return true; // require exact art; never reason across a substitution
+		if(a.surface!=Surface::Wall || !a.hasHeight)continue;
+		const bool terminal=(a.highCornerFace || a.highPerimeterFace) && a.wallTemplateOffset+0x80==donor.wallTemplateOffset;
+		const bool ordinary=donor.hasHeight && S9xRemasterDungeonComplementaryShellSources(a.wallTemplateOffset,donor.wallTemplateOffset);
+		if(!terminal && !ordinary)continue;
+		bool gradients=true;
+		for(int k=0;k<8;k++) {
+			const int ax=dx?(dx>0?7:0):k,ay=dy?(dy>0?7:0):k,bx=dx?(dx>0?0:7):k,by=dy?(dy>0?0:7):k;
+			const int ga=S9xRemasterDungeonShellHeight(a,ax,ay)-S9xRemasterDungeonShellHeight(a,ax-dx,ay-dy);
+			const int gb=S9xRemasterDungeonShellHeight(donor,bx+dx,by+dy)-S9xRemasterDungeonShellHeight(donor,bx,by);
+			if(!S9xRemasterDungeonShellGradient(ga,gb)){gradients=false;break;}
+		}
+		if(gradients)return true;
+	}
+	return false;
+}
+
+// The only outgoing production consumer of BG2 wall paths is BG1's peer
+// shell reader. It requires a valid same-plane authored-zero witness and its
+// solved base; it does not map the cell onto the receiving support graph.
+// Keep all other adapters on their original coordinate-based export contract.
+inline void S9xRemasterStabilizeDungeonBg2Exports(RemasterDungeonHeightMap &map,
+	const RemasterDungeonFloorContext::Placement *placed)
+{
+	const auto &proof=map.seedCertificate;
+	if(!proof || !map.reachability || !placed || proof->representative<0 || proof->representative>=8192)return;
+	const int first=proof->representative,plane=first/4096,cell=first%4096;
+	const int owner=map.occupiedFloorOwners[plane][cell];
+	if(owner<0)return;
+	using Surface=RemasterDungeonFloorContext::Surface;
+	auto zero=[](const auto &t){return t.surface==Surface::Floor && t.hasHeight &&
+		std::all_of(t.height.begin(),t.height.end(),[](int16_t h){return h==0;});};
+	auto eligible=[&](int i){const auto &t=placed[i];return zero(t.structuralReplacement?*t.structuralReplacement:t);};
+	const bool firstEligible=eligible(cell);
+	int stable=4096,terminal=4096;
+	auto equivalent=std::make_shared<std::array<bool,4096>>();
+	for(int i=0;i<4096;i++)if(proof->projectedOrigins[i] && map.occupiedFloorOwners[plane][i]==owner) {
+		stable=std::min(stable,i);
+		if(map.seedTerminalLowPathSensitive && eligible(i)!=firstEligible)continue;
+		// Replacement floor may exist in the structural solve but not in the
+		// peer's original artwork. Do not substitute it for an authored source.
+		if(map.seedTerminalLowPathSensitive && firstEligible &&
+			(zero(placed[i])!=zero(placed[cell]) || map.planeOffsets[plane][i]!=map.planeOffsets[plane][cell]))continue;
+		terminal=std::min(terminal,i);(*equivalent)[i]=true;
+	}
+	if(stable==4096 || terminal==4096)return;
+	for(auto &r:map.authoredWallSupportRelations)if(r.firstComponentEndpoint)
+		r.support=plane*4096+(r.terminalLowPath?terminal:stable);
+	// BG2's stair relations are diagnostic here; only BG1's relations feed
+	// the paired graph. Keep explicit landing witnesses from other components.
+	for(auto &r:map.authoredSupportRelations){if(r.firstComponentEndpoints&1)r.a=plane*4096+stable;if(r.firstComponentEndpoints&2)r.b=plane*4096+stable;}
+	map.equivalentSeedOrigins=std::move(equivalent);
+}
+
+// Keep the room-sized solver frame out of the recursive replacement wrapper,
+// including optimized/LTO builds. Each replacement level needs only its private
+// heap-backed inputs; exactly one large solver frame may be live at a time.
+#if defined(_MSC_VER)
+#define S9X_REMASTER_DUNGEON_NOINLINE __declspec(noinline)
+#elif defined(__GNUC__) || defined(__clang__)
+#define S9X_REMASTER_DUNGEON_NOINLINE __attribute__((noinline))
+#else
+#define S9X_REMASTER_DUNGEON_NOINLINE
+#endif
+S9X_REMASTER_DUNGEON_NOINLINE inline bool S9xRemasterSolveDungeonHeightMap (
+	const RemasterDungeonFloorContext &inputContext, uint8_t floorRise, RemasterDungeonHeightMap &result);
+
+// A surviving BG1 wall apron can continue behind an independently placed
+// BG2 bridge. Require complete ordered USA wall assemblies, an authored
+// Floor at the exact apron member, and a continuous collision-floor witness.
+// This proves a placed floor usage, not equality of the two support maps.
+inline void S9xRemasterWitnessLowerWallAprons(const RemasterDungeonFloorContext &c, RemasterDungeonHeightMap &lower)
+{
+	using Surface=RemasterDungeonFloorContext::Surface;
+	if(c.placementBackgroundIndex!=0 || !c.verifiedAlttpRom || !c.constructedMaps || !c.graphics || !c.dungeonTemplateData || !c.collisionAttributes ||
+		!c.placements || !c.peerShellPlacements || !c.peerShellMap || c.peerShellMap->roomIndex!=c.roomIndex ||
+		!c.peerShellMap->hasPlaneOffsets || !c.peerShellMap->roomDiagnostics || !lower.roomDiagnostics)return;
+	const auto &physical=*c.peerShellMap;
+	if(physical.placedFloorSupport)return; // never feed a transported datum back
+	const auto *tiles=c.placements,*peer=c.peerShellPlacements;
+	auto word=[&](int bg,int i){const auto *p=c.constructedMaps+bg*8192+2*i;return p[0]|p[1]<<8;};
+	auto sourceMatches=[&](const auto &m,const auto &t,int bg,int i) {
+		const int w=word(bg,i);
+		return t.tileHash && m.producerHashes[i]==t.tileHash && m.producerFlips[i]==(t.hflip|(t.vflip<<1)) &&
+			t.hflip==bool(w&0x4000) && t.vflip==bool(w&0x8000) && !t.stairSourceAmbiguous;
+	};
+	auto transparent=[&](int bg,int i) {
+		const int base=bg && c.bg1GraphicsBase!=0xffff?c.bg1GraphicsBase:c.graphicsBase;
+		const int addr=base+(word(bg,i)&1023)*32;
+		for(int b=0;b<32;b++)if(c.graphics[uint16_t(addr+b)])return false;
+		return true;
+	};
+	auto floor=[](const auto &t) {
+		return t.hasHeight && t.diagnosticAuthoredFloor && !t.authoredFloorContextDependent &&
+			(t.surface==Surface::Floor || t.surface==Surface::Unknown) && !t.doorAssembly && !t.diagonalHeightPreview &&
+			!t.obstacleAssembly && !t.authoredObstacle && !t.removableSupportPlanes;
+	};
+	struct Candidate {uint16_t source=0;uint8_t direction=0xff;bool lowStraight=false;};
+	auto candidates=std::make_unique<std::array<Candidate,4096>>();
+	// Scan only possible authored apron members. The fourth band is required
+	// here, unlike wall-face recognition, which can survive a trim overwrite.
+	std::vector<int> floorCells;
+	for(int i=0;i<4096;i++)if(floor(tiles[i]) && sourceMatches(lower,tiles[i],0,i) && !transparent(0,i) &&
+		lower.occupiedFloorOwners[1][i]>=0 && physical.occupiedFloorOwners[1][i]>=0 && physical.planeOffsets[1][i]!=255)
+		floorCells.push_back(i);
+	// Straight sections and the ordinary low outer-corner entrance to an
+	// apron. Corners contribute only a floor immediately downhill of a wall;
+	// crest, fold, and perpendicular faces retain their own graph semantics.
+	struct Family {int source,w,h,axis,trim;bool lowStraight;};
+	constexpr Family families[]={{0x2c8,4,2,1,3,false},{0x2d8,4,2,1,0,false},
+		{0x308,4,2,1,3,true},{0x318,4,2,1,0,true},
+		{0x2e8,2,4,0,3,false},{0x2f8,2,4,0,0,false},
+		{0x328,2,4,0,3,true},{0x338,2,4,0,0,true},
+		{0xce6,4,4,1,3,false},{0xd06,4,4,1,3,false},
+		{0xd26,4,4,1,0,false},{0xd46,4,4,1,0,false}};
+	constexpr int dx[]={0,0,-1,1},dy[]={-1,1,0,0};
+	auto neighbor=[&](int i,int x,int y) {x+=i%64;y+=i/64;return x>=0 && x<64 && y>=0 && y<64?y*64+x:-1;};
+	for(const auto &f:families)for(int flip=0;flip<4;flip++) {
+		const int dir=(f.axis?2:0)+((f.trim==3)^bool(flip&(f.axis?1:2)));
+		const int transform=(flip&1?0x4000:0)|(flip&2?0x8000:0);
+		const auto part=[&](int x,int y){return f.source+2*(f.h==4?x*f.h+y:y*f.w+x);};
+		const auto expected=[&](int a,int b){const int k=part(a,b);return (c.dungeonTemplateData[k]|c.dungeonTemplateData[k+1]<<8)^transform;};
+		for(int tangent=0;tangent<(f.axis?f.h:f.w);tangent++) {
+			const int ax=f.axis?f.trim:tangent,ay=f.axis?tangent:f.trim,trimWord=expected(ax,ay);
+			for(int i:floorCells) {
+				if(word(0,i)!=trimWord)continue;
+				const int x=i%64-(flip&1?f.w-1-ax:ax),y=i/64-(flip&2?f.h-1-ay:ay);
+				if(x<0 || y<0 || x>64-f.w || y>64-f.h)continue;
+				const auto cell=[&](int a,int b){return (y+(flip&2?f.h-1-b:b))*64+x+(flip&1?f.w-1-a:a);};
+				bool exact=true;
+				for(int b=0;exact && b<f.h;b++)for(int a=0;exact && a<f.w;a++)exact=word(0,cell(a,b))==expected(a,b);
+				if(!exact)continue;
+				const int j=neighbor(i,-dx[dir],-dy[dir]);
+				if(j<0 || tiles[j].surface!=Surface::Wall || !tiles[j].hasHeight || !sourceMatches(lower,tiles[j],0,j) || transparent(0,j))continue;
+				// A complete word pattern is not itself a floor-facing wall. Test
+				// all transformed lanes at the apron edge before assigning the foot.
+				const auto &t=tiles[j];auto height=[&](int a,int b){return t.height[(t.vflip?7-b:b)*8+(t.hflip?7-a:a)];};
+				bool face=true;
+				for(int k=0;k<8;k++) {
+					const int a=dx[dir]?(dx[dir]>0?7:0):k,b=dy[dir]?(dy[dir]>0?7:0):k;
+					face&=height(a,b)==height(a-dx[dir],b-dy[dir])-1;
+				}
+				if(!face)continue;
+				auto &v=(*candidates)[i];
+				// For a fixed complete footprint, opposite-facing straight
+				// table entries can be exact reflections of each other. They
+				// describe one contact, unlike a different size or height family.
+				const int family=f.source<0x348?f.source-((f.source-0x2c8)&0x10):f.source;
+				if(v.direction==0xff)v={uint16_t(family),uint8_t(dir),f.lowStraight};
+				else if(v.direction!=dir || v.source!=family)v.direction=0xfe;
+			}
+		}
+	}
+	auto claims=std::make_unique<RemasterDungeonHeightMap::PlacedFloorSupport>();
+	std::array<bool,4096> lowOpen={},upperOverlap={},seen={};
+	for(int i:floorCells) {
+		const auto &v=(*candidates)[i];const auto &d=physical.roomDiagnostics->cells[4096+i];
+		const auto &l=lower.roomDiagnostics->cells[4096+i];
+		const int owner=physical.occupiedFloorOwners[1][i],placed=lower.occupiedFloorOwners[1][i],base=physical.planeOffsets[1][i];
+		if(v.direction>=4 || c.collisionAttributes[4096+i] || l.wall || l.floorId!=placed ||
+			d.floorId!=owner || d.floorBase!=base || d.wall || d.heightConflict ||
+			!sourceMatches(physical,peer[i],1,i) || physical.producerOwnedStair[i])continue;
+		if(lower.planeOffsets[1][i]!=255 && lower.planeOffsets[1][i]!=base)continue;
+		const bool blank=transparent(1,i);
+		if(c.collisionAttributes[i]==0) {
+			// A second standable plane is not resolved by equal heights. It must
+			// be independently accounted for by a different opaque BG2 floor.
+			const auto &up=physical.roomDiagnostics->cells[i];const int b=physical.planeOffsets[0][i];
+			if(blank || !floor(peer[i]) || (word(0,i)&0xc3ff)==(word(1,i)&0xc3ff) ||
+				b==255 || b<=base || physical.offsets[i]!=b || up.wall || up.heightConflict ||
+				up.floorBase!=b || up.floorId<0 || up.floorId!=physical.occupiedFloorOwners[0][i])continue;
+			upperOverlap[i]=true;
+		} else if(!blank && peer[i].surface!=Surface::Obstacle && !floor(peer[i]))continue;
+		const int j=neighbor(i,-dx[v.direction],-dy[v.direction]);
+		lowOpen[i]=blank && v.lowStraight && j>=0 && transparent(1,j);
+		(*claims)[i]={int16_t(placed),int16_t(owner),int16_t(base),1,v.direction};
+	}
+	for(int start=0;start<4096;start++)if((*claims)[start].plane==1 && !seen[start]) {
+		const auto claim=(*claims)[start];const bool axis=claim.downhill>=2;
+		std::vector<int> strip(1,start);seen[start]=true;int open=0,bridge=0;
+		for(size_t n=0;n<strip.size();n++) {
+			const int i=strip[n];open+=lowOpen[i];bridge+=upperOverlap[i];
+			for(int sign:{-1,1}) {
+				const int j=neighbor(i,axis?0:sign,axis?sign:0);
+				if(j>=0 && !seen[j] && (*claims)[j]==claim){seen[j]=true;strip.push_back(j);}
+			}
+		}
+		// The lower side is attested by a complete low-wall apron under a
+		// cutout, AND continues through an independently occupied upper floor.
+		// No majority-vote component match, nearest floor, or base-only alias.
+		if(open<2 || !bridge)for(int i:strip)(*claims)[i]={};
+	}
+	std::map<int,std::pair<int,int>> ownerPairs;
+	for(const auto &v:*claims)if(v.plane==1) {
+		const auto pair=std::make_pair(int(v.physicalOwner),int(v.base));
+		const auto it=ownerPairs.emplace(v.placedOwner,pair).first;
+		if(it->second!=pair)it->second={-1,255};
+	}
+	bool any=false;
+	for(int i=0;i<4096;i++)if((*claims)[i].plane==1) {
+		auto &v=(*claims)[i];if(ownerPairs.at(v.placedOwner).first<0){v={};continue;}
+		lower.offsets[i]=v.base;lower.fallbackDirections[i]=0;any=true;
+		if(auto *trace=RemasterRoomHeightTrace::current())trace->add(RemasterRoomHeightTrace::PhysicalResult,
+			i,-1,v.base,v.plane,"Placed wall apron: independent occupied support");
+	}
+	// A narrow floor beyond reached floor art can lack a body component altogether.
+	// Carry the placement datum across an exact displayed edge without changing
+	// body occupancy or either physical map. Other visible art or another open
+	// plane needs its own ownership proof.
+	if(any && lower.reachability && lower.reachability->qualified)for(int i=0;i<4096;i++) {
+		if((*claims)[i].plane<2 || lower.offsets[i]!=255 || c.collisionAttributes[4096+i] || !c.collisionAttributes[i] ||
+			!(tiles[i].structuralFloorPlaneMask&2) || tiles[i].doorwaySupport ||
+			!floor(tiles[i]) || !sourceMatches(lower,tiles[i],0,i) || transparent(0,i) || !transparent(1,i))continue;
+		const auto &d=lower.roomDiagnostics->cells[4096+i];
+		if(d.wall || d.heightConflict || d.floorId>=0 || physical.occupiedFloorOwners[1][i]>=0 ||
+			lower.reachability->body[1][i])continue;
+		RemasterDungeonPlacedFloorSupport supported;bool conflict=false;
+		auto sample=[&](int cell,int x,int y){const auto &t=tiles[cell];return t.height[(t.vflip?7-y:y)*8+(t.hflip?7-x:x)];};
+		for(int dir=0;dir<4;dir++) {
+			const int j=neighbor(i,dx[dir],dy[dir]);if(j<0)continue;
+			if(!lower.reachability->body[1][j])continue;
+			auto v=(*claims)[j];
+			if(v.plane>=2) {
+				// The reached floor can also prove the datum locally: one open
+				// plane, exposed BG1 art, and an independently solved BG2
+				// collision datum for the same body on the transparent usage.
+				const int placed=lower.occupiedFloorOwners[1][j],owner=physical.occupiedFloorOwners[1][j];
+				const int base=physical.planeOffsets[1][j];
+				const auto &placedCell=lower.roomDiagnostics->cells[4096+j];
+				const auto &physicalCell=physical.roomDiagnostics->cells[4096+j];
+				if(placed<0 || owner<0 || base==255 || c.collisionAttributes[4096+j] || !c.collisionAttributes[j] ||
+					!floor(tiles[j]) || !(tiles[j].structuralFloorPlaneMask&2) || tiles[j].doorwaySupport ||
+					!sourceMatches(lower,tiles[j],0,j) || !sourceMatches(physical,peer[j],1,j) ||
+					transparent(0,j) || !transparent(1,j) || physical.producerOwnedStair[j] ||
+					placedCell.floorId!=placed || placedCell.wall || physicalCell.floorId!=owner ||
+					physicalCell.floorBase!=base || physicalCell.wall || physicalCell.heightConflict ||
+					(lower.offsets[j]!=255 && lower.offsets[j]!=base) ||
+					(lower.planeOffsets[1][j]!=255 && lower.planeOffsets[1][j]!=base))continue;
+				const auto pair=ownerPairs.find(placed);
+				if(pair==ownerPairs.end() || pair->second!=std::make_pair(owner,base))continue;
+				v={int16_t(placed),int16_t(owner),int16_t(base),1};
+			}
+			if(v.plane!=1 || v.adjacentWitness>=0 ||
+				lower.wallFloorOwner(1,j)!=v.placedOwner || physical.wallFloorOwner(1,j)!=v.physicalOwner)continue;
+			bool equal=true;
+			for(int k=0;k<8;k++) {
+				const int x=dx[dir]?(dx[dir]>0?7:0):k,y=dy[dir]?(dy[dir]>0?7:0):k;
+				equal &= sample(i,x,y)==sample(j,dx[dir]?7-x:x,dy[dir]?7-y:y);
+			}
+			if(!equal)continue;
+			if(supported.plane<2 && (supported.placedOwner!=v.placedOwner || supported.physicalOwner!=v.physicalOwner || supported.base!=v.base))conflict=true;
+			supported=v;supported.adjacentWitness=j;
+		}
+		if(conflict || supported.plane!=1)continue;
+		(*claims)[i]=supported;lower.offsets[i]=supported.base;
+		if(auto *trace=RemasterRoomHeightTrace::current())trace->add(RemasterRoomHeightTrace::PhysicalResult,
+			i,supported.adjacentWitness,supported.base,1,"Exact cardinal floor edge from reached floor");
+	}
+	if(any)lower.placedFloorSupport=std::move(claims);
+}
+
+S9X_REMASTER_DUNGEON_NOINLINE inline bool S9xRemasterBuildDungeonHeightMap (const RemasterDungeonFloorContext &inputContext,
 	uint8_t floorRise, RemasterDungeonHeightMap &result)
 {
+	if(inputContext.ingress.available && !inputContext.reachability && inputContext.collisionAttributes) {
+		auto c=inputContext;c.reachability=S9xRemasterBuildDungeonReachability(c);
+		return S9xRemasterBuildDungeonHeightMap(c,floorRise,result);
+	}
 	// Structural graph consumes replacement placements, while render ownership
 	// remains the current visible obstacle. This is a private solve-only copy:
 	// neither movement/collision RAM nor stock rendering is ever modified.
@@ -1598,6 +1979,13 @@ inline bool S9xRemasterBuildDungeonHeightMap (const RemasterDungeonFloorContext 
 			for(int p=0;p<2;p++)if(visible.replacementPlaneMask&(1<<p))(*attributes)[p*4096+i]=visible.replacementAttribute;
 		}
 		auto structural=inputContext;structural.placements=tiles->data();structural.collisionAttributes=attributes->data();
+		// Only substituted floor cells participate here. The export pass below
+		// evaluates actual wall placements and the receiving BG independently.
+		for(int i=0;structural.seedExportReceiver && i<4096;i++)
+			if(const auto &r=inputContext.placements[i].structuralReplacement)
+				if(r->surface==RemasterDungeonFloorContext::Surface::Wall ||
+					inputContext.placements[i].surface==RemasterDungeonFloorContext::Surface::Wall)
+					structural.seedExportReceiver=nullptr;
 		structural.movementCache=nullptr; // never share actual-movement scratch with potential topology
 		// Transport an already verified signed entry datum across this local
 		// representation only; never mint an anchor from replacement artwork.
@@ -1613,11 +2001,28 @@ inline bool S9xRemasterBuildDungeonHeightMap (const RemasterDungeonFloorContext 
 		}
 		return ok;
 	}
+	return S9xRemasterSolveDungeonHeightMap(inputContext,floorRise,result);
+}
+
+S9X_REMASTER_DUNGEON_NOINLINE inline bool S9xRemasterSolveDungeonHeightMap (
+	const RemasterDungeonFloorContext &inputContext, uint8_t floorRise, RemasterDungeonHeightMap &result)
+{
+#undef S9X_REMASTER_DUNGEON_NOINLINE
 	RemasterLightingTrace::Scope lightingTimer(RemasterLightingTrace::current(), RemasterLightingTrace::Solve);
 #ifdef ALTTP_TEST_CACHE_STAGES
 	auto &stages=S9xRemasterDungeonCacheStages();RemasterDungeonStageTimer stage(stages.solveMs,stages.solves);
 #endif
 	auto context=inputContext;
+	using namespace RemasterRoomHeightTrace;
+	auto *roomTrace=current();
+	const int bgStart=context.placementBackgroundIndex*4096;
+	if(roomTrace) {
+		++roomTrace->pass;
+		roomTrace->stage(bgStart ? "BG2: trace reachable support" : "BG1: trace reachable support");
+		// Each pass records real movement work, including passes importing a
+		// peer BG's constraints. Leave the caller's cache intact.
+		context.movementCache=nullptr;
+	}
 	S9X_BUILD_PHASE(5); // solver initialization and producer publication
 	// Persistent structural support is not current movement reachability. Only
 	// an intact indexed liftable with ROM-proved ordinary replacement floor can
@@ -1631,8 +2036,12 @@ inline bool S9xRemasterBuildDungeonHeightMap (const RemasterDungeonFloorContext 
 		}
 	// Do NOT feed post-removal attributes into ordinary movement, wall ownership
 	// or border fallbacks. Potential bodies are separately attached below.
-	result = RemasterDungeonHeightMap{};
+	// Value-reset all channels without materializing a room-sized temporary on
+	// the emulator's 512 KiB stack (also at -O0). Move assignment releases prior
+	// owned diagnostics/certificates exactly as the original value reset did.
+	result = std::move(*std::make_unique<RemasterDungeonHeightMap>());
 	result.roomIndex = context.roomIndex;
+	result.reachability=context.reachability;
 	result.offsets.fill(255);
 	if (context.placements) for (int i=0;i<4096;i++) {
 		result.producerHashes[i]=context.placements[i].tileHash;
@@ -1731,6 +2140,9 @@ inline bool S9xRemasterBuildDungeonHeightMap (const RemasterDungeonFloorContext 
 		result.planeRelationshipUnresolved = result.disconnectedPlaneCandidates;
 	}
 	seeds.push_back(S9xRemasterDungeonMovementSeed(context));
+	// These are local geometry probes, not ingress seeds. Keep their component
+	// IDs and signed datum paths for placement and actors; visible wall voting
+	// uses the independently directed graph and wallFloorOwner(), below.
 	for (uint8_t i = 0; i < context.stairCount; i++)
 	{
 		const auto &stair = context.stairs[i];
@@ -1774,6 +2186,10 @@ inline bool S9xRemasterBuildDungeonHeightMap (const RemasterDungeonFloorContext 
 			if (!legal) continue;
 		}
 		const int16_t id = static_cast<int16_t>(cells.size());
+		if(roomTrace) {
+			const int row=seed/497;
+			roomTrace->add(MovementSeed,bgStart+(row%488/8)*64+(seed%497/8),-1,id,row/488);
+		}
 		cells.push_back({});
 		std::vector<uint32_t> queue(1, seed);
 		visited[seed] = 1;
@@ -1816,6 +2232,7 @@ inline bool S9xRemasterBuildDungeonHeightMap (const RemasterDungeonFloorContext 
 					{
 						components[plane * 4096 + index] = id;
 						cells[id].push_back(static_cast<uint16_t>(plane * 4096 + index));
+						if(roomTrace)roomTrace->add(ReachSupport,bgStart+index,-1,id,plane);
 					}
 				}
 			static const int dx[4] = { 0, 0, -1, 1 }, dy[4] = { -1, 1, 0, 0 };
@@ -1856,7 +2273,10 @@ inline bool S9xRemasterBuildDungeonHeightMap (const RemasterDungeonFloorContext 
 				bool legal=true;
 				for(int yy=(y+8)/8;yy<=(y+23)/8;yy++)for(int xx=x/8;xx<=(x+15)/8;xx++)
 					legal &= context.collisionAttributes[p*4096+yy*64+xx]==0;
-				if(legal)proof->members[node/64]|=UINT64_C(1)<<(node%64);
+				if(legal) {
+					proof->members[node/64]|=UINT64_C(1)<<(node%64);
+					proof->projectedOrigins[((y+8)/8)*64+x/8]=true;
+				}
 				for(int d=0;d<4;d++) {
 					const int px=x-dx[d],py=y-dy[d];
 					if(px<0 || px>496 || py<0 || py>487)continue;
@@ -1965,6 +2385,18 @@ inline bool S9xRemasterBuildDungeonHeightMap (const RemasterDungeonFloorContext 
 		// geometric connections without adding illegal movement edges.
 		struct Edge { int a, b, rise; };
 		std::vector<Edge> edges;
+		struct CrestContact { int plane, wall, crest, dx, dy; };
+		std::vector<CrestContact> crestContacts;
+		// Placement-keyed cardinal seams, not graph-node neighbors. A movement
+		// node can represent many cells; later imports also add nonlocal edges.
+		std::vector<std::pair<int,int>> crestSeams;
+		auto crestSeamKey=[](int encoded,int dx,int dy) {
+			return encoded*4+(dx>0?0:dy>0?1:dx<0?2:3);
+		};
+		struct TrimContact { int trim, floor, rise; };
+		std::vector<TrimContact> trimFloorContacts;
+		std::vector<std::pair<int,int>> crestTrimSupport;
+		const bool crestProofInputs=context.constructedMaps && context.graphics && context.dungeonTemplateData;
 		std::vector<RemasterDungeonFloorContext::SupportRelation> verifiedStairRelations;
 		std::vector<int> ownedHighFaceSeeds;
 		std::set<std::pair<int,int>> signedShellEdges;
@@ -2004,6 +2436,16 @@ inline bool S9xRemasterBuildDungeonHeightMap (const RemasterDungeonFloorContext 
 			else if (tile.hasHeight && (tile.surface == RemasterDungeonFloorContext::Surface::Wall ||
 				tile.surface == RemasterDungeonFloorContext::Surface::Floor ||
 				tile.surface == RemasterDungeonFloorContext::Surface::Obstacle)) nodes[p * 4096 + i] = count++;
+		}
+		std::vector<int> tracePositions;
+		if(roomTrace) {
+			roomTrace->stage("Physical graph: admit structural contacts");
+		tracePositions.assign(count,-1);
+		for(int i=0;i<8192;i++)if(nodes[i]>=0) {
+			const int pos=bgStart+(i%4096);
+			if(tracePositions[nodes[i]]<0)tracePositions[nodes[i]]=pos;
+			roomTrace->add(StructuralNode,pos,-1,nodes[i],i/4096);
+		}
 		}
 		auto height = [&] (int i, int x, int y) {
 			const auto &tile = context.placements[i];
@@ -2186,8 +2628,9 @@ inline bool S9xRemasterBuildDungeonHeightMap (const RemasterDungeonFloorContext 
 			}
 		}
 			auto acceptEdge=[&](int p,int i,int j,int dx,int dy,int a,int b,int rise) {
-			(void)p;(void)i;(void)j;(void)dx;(void)dy;
-			edges.push_back({a,b,rise}); // unchanged height solve
+				(void)p;(void)i;(void)j;(void)dx;(void)dy;
+				edges.push_back({a,b,rise}); // unchanged height solve
+				if(roomTrace)roomTrace->add(StructuralSeam,bgStart+i,bgStart+j,rise,p);
 		};
 		// Nonoccupied floor artwork can extend a semantic floor assembly only
 		// when its independently related support contacts do not disagree.
@@ -2231,7 +2674,12 @@ inline bool S9xRemasterBuildDungeonHeightMap (const RemasterDungeonFloorContext 
 				if (x < 0 || x >= 64 || y < 0 || y >= 64) continue;
 				const int j = y * 64 + x, a = nodes[p * 4096 + i], b = nodes[p * 4096 + j];
 				const auto &other = context.placements[j];
-				if (b < 0 || !other.hasHeight) continue;
+				auto reject=[&](const char *reason) {
+					if(roomTrace && !bool(dx && dy) && (tile.surface==RemasterDungeonFloorContext::Surface::Wall ||
+						other.surface==RemasterDungeonFloorContext::Surface::Wall))
+						roomTrace->add(StructuralRejection,bgStart+i,bgStart+j,INT_MIN,p,reason);
+				};
+				if (b < 0 || !other.hasHeight) {reject(!other.hasHeight?"Neighbor lacks active relief":"Neighbor excluded from this plane graph");continue;}
 				if (context.placementBackgroundIndex == 0 && p == 0 && activePlanes[1] && other.distinctLowerUsage) continue;
 				const bool wall = tile.surface == RemasterDungeonFloorContext::Surface::Wall;
 				const bool otherWall = other.surface == RemasterDungeonFloorContext::Surface::Wall;
@@ -2280,7 +2728,7 @@ inline bool S9xRemasterBuildDungeonHeightMap (const RemasterDungeonFloorContext 
 				}
 				// Diagonal raster assemblies share cardinal edges too. Test all
 				// eight seam samples below instead of dropping those contacts.
-				if (otherWall && context.collisionAttributes[p * 4096 + j] == 0) continue;
+				if (otherWall && context.collisionAttributes[p * 4096 + j] == 0) {reject("Neighbor wall is nonblocking on this plane");continue;}
 				if (wall)
 				{
 					if(other.surface==RemasterDungeonFloorContext::Surface::Floor && clippedCornerCap(i,dx,dy))continue;
@@ -2292,7 +2740,7 @@ inline bool S9xRemasterBuildDungeonHeightMap (const RemasterDungeonFloorContext 
 					// seams establish a relation. Tangents require every sample to
 					// agree below; artwork similarity alone never supplies an edge.
 					if (!direction(i, dx, dy) && !direction(i, -dx, -dy) && !otherWall) continue;
-					if (otherWall && direction(i, dx, dy) != direction(j, dx, dy)) continue;
+					if (otherWall && direction(i, dx, dy) != direction(j, dx, dy)) {reject("Wall directions disagree");continue;}
 				}
 				else if (tile.supportingTrim && !otherWall && components[p*4096+j]>=0)
 				{
@@ -2345,6 +2793,15 @@ inline bool S9xRemasterBuildDungeonHeightMap (const RemasterDungeonFloorContext 
 					rise = value;
 				}
 				if (compatible) acceptEdge(p,i,j,dx,dy,a,b,rise);
+				else reject("Seam lanes imply different base offsets");
+				if(!compatible || !crestProofInputs)continue;
+				if(context.placementBackgroundIndex==0 && wall && tile.wallTemplateOffset)
+					crestSeams.emplace_back(crestSeamKey(p*4096+i,dx,dy),rise);
+				if(context.placementBackgroundIndex==0 && wall && other.surface==RemasterDungeonFloorContext::Surface::Floor &&
+					tile.wallTemplateOffset && rise>0 && direction(i,-dx,-dy))crestContacts.push_back({p,i,j,dx,dy});
+				if(context.placementBackgroundIndex==1 && tile.surface==RemasterDungeonFloorContext::Surface::Obstacle &&
+					other.surface==RemasterDungeonFloorContext::Surface::Floor && (*occupiedComponents)[p*4096+j]>=0)
+					trimFloorContacts.push_back({p*4096+i,p*4096+j,rise});
 			}
 		}
 		S9X_BUILD_NEXT(10); // ordered signed graph solve
@@ -2352,8 +2809,33 @@ inline bool S9xRemasterBuildDungeonHeightMap (const RemasterDungeonFloorContext 
 		std::vector<std::vector<std::pair<int, int>>> adjacency(count);
 		auto add = [&] (int a, int b, int rise) {
 			adjacency[a].push_back({b, rise}); adjacency[b].push_back({a, -rise});
+			if(roomTrace)roomTrace->add(RemasterRoomHeightTrace::Constraint,tracePositions[a],tracePositions[b],rise);
 		};
 		for (const auto &e : edges) add(e.a, e.b, e.rise);
+		auto zeroFloor=[](const RemasterDungeonFloorContext::Placement &t) {
+			return t.surface==RemasterDungeonFloorContext::Surface::Floor && t.hasHeight && !t.stairSourceAmbiguous &&
+				!t.authoredFloorContextDependent && !t.obstacleAssembly && !t.authoredObstacle && !t.removableSupportPlanes &&
+				std::all_of(t.height.begin(),t.height.end(),[](int16_t h){return h==0;});
+		};
+		auto neighbor=[](int i,int dx,int dy) {
+			const int x=i%64+dx,y=i/64+dy;
+			return x<0 || x>=64 || y<0 || y>=64 ? -1 : y*64+x;
+		};
+		auto wordAt=[&](int i,int bg){const auto *w=context.constructedMaps+bg*8192+2*i;return int(w[0]|w[1]<<8);};
+		// Inspect native final words/VRAM, not selected pixels or render priority.
+		auto opaqueEdge=[&](int i,int bg,int dx,int dy) {
+			const int base=bg && context.bg1GraphicsBase!=0xffff ? context.bg1GraphicsBase:context.graphicsBase;
+			const int word=wordAt(i,bg),address=base+(word&1023)*32;
+			for(int k=0;k<8;k++) {
+				int x=dx?(dx>0?7:0):k,y=dy?(dy>0?7:0):k;
+				if(word&0x4000)x=7-x;
+				if(word&0x8000)y=7-y;
+				unsigned bits=0;
+				for(int b:{0,1,16,17})bits|=context.graphics[uint16_t(address+2*y+b)];
+				if(!(bits&(128>>x)))return false;
+			}
+			return true;
+		};
 		for(size_t f=0;f<flatOwners.size();f++) {
 			const int start=*flatOwners[f].begin();std::vector<int> values(count,INT_MIN),queue(1,start);values[start]=0;bool conflict=false;
 			for(size_t k=0;k<queue.size();k++)for(auto e:adjacency[queue[k]]) {
@@ -2464,10 +2946,13 @@ inline bool S9xRemasterBuildDungeonHeightMap (const RemasterDungeonFloorContext 
 			for(int k=0;k<16384;k++)id=(id^context.constructedMaps[k])*UINT64_C(1099511628211);
 			result.shellMapIdentity=id;
 		}
+		bool seedTerminalLowPathSensitive=false;
 		if(context.constructedMaps) {
 			std::vector<int> value(count,INT_MIN);
 			for(size_t start=0;start<cells.size();start++) {
 				if(cells[start].empty() || value[start]!=INT_MIN)continue;
+				const int support=cells[start][0];
+				const int stableSupport=*std::min_element(cells[start].begin(),cells[start].end());
 				std::vector<int> parent(count,-1);
 				std::vector<int> queue(1,int(start));value[start]=0;bool conflict=false;
 				for(size_t k=0;k<queue.size();k++)for(auto next:adjacency[queue[k]]) {
@@ -2479,16 +2964,29 @@ inline bool S9xRemasterBuildDungeonHeightMap (const RemasterDungeonFloorContext 
 				for(int encoded=0;encoded<8192;encoded++) {
 					const int i=encoded%4096,n=nodes[encoded];const auto &t=context.placements[i];
 					const bool low=t.wallTemplateOffset>=0xbe6 && t.wallTemplateOffset<=0xc46 && (t.wallTemplateOffset-0xbe6)%0x20==0;
-					const int support=cells[start][0];const auto &floor=context.placements[support%4096];
-					const bool terminal=low && support/4096==encoded/4096 && (*occupiedComponents)[support]>=0 &&
-						context.collisionAttributes[support]==0 && floor.surface==RemasterDungeonFloorContext::Surface::Floor && floor.hasHeight &&
-						std::all_of(floor.height.begin(),floor.height.end(),[](int16_t h){return h==0;});
 					if(n<0 || !S9xRemasterDungeonTraversalContains(queue,parent,int(start),n) ||
-						t.surface!=RemasterDungeonFloorContext::Surface::Wall ||
-						(!terminal && (t.distinctLowerUsage || !solidFace(context.collisionAttributes[encoded]))))continue;
+						t.surface!=RemasterDungeonFloorContext::Surface::Wall)continue;
+					// In the owned BG2->BG1 handoff, don't toggle between an
+					// ordinary wall identity and a terminal anchor when neither
+					// form can cross the actual receiver's authored edge.
+					const bool terminalCandidate=low && support/4096==encoded/4096 &&
+						(start!=0 || !context.seedExportReceiver ||
+						 S9xRemasterDungeonMayReceiveSeedWallPath(context.seedExportReceiver,t,i));
+					if(start==0 && terminalCandidate)seedTerminalLowPathSensitive=true;
+					const bool terminal=terminalCandidate && (*occupiedComponents)[support]>=0 &&
+						context.collisionAttributes[support]==0 && result.producerZeroFloor[support%4096];
+					if(!terminal && (t.distinctLowerUsage || !solidFace(context.collisionAttributes[encoded])))continue;
 					const int word=context.constructedMaps[i*2]|context.constructedMaps[i*2+1]<<8;
-					result.authoredWallSupportRelations.push_back({encoded,cells[start][0],value[n],uint16_t(word),t.height});
+					// Only plane-1 wall exports can enter the paired-wall graph,
+					// and only terminal exports can import an actual shell floor
+					// datum. For the remaining plane-0 paths the peer only checks
+					// the endpoint's plane and reports its cell. Use a stable cell
+					// of the very same occupied support, not the first BFS pixel.
+					const bool identityOnly=start==0 && !terminal && encoded<4096 && support<4096;
+					const int endpoint=identityOnly ? stableSupport : support;
+					result.authoredWallSupportRelations.push_back({encoded,endpoint,value[n],uint16_t(word),t.height});
 					auto &r=result.authoredWallSupportRelations.back();r.terminalLowPath=terminal;r.source=t.wallTemplateOffset;r.hflip=t.hflip;r.vflip=t.vflip;
+					r.firstComponentEndpoint=start==0 && !identityOnly;
 					for(int v=n;v>=0;v=parent[v])r.path.push_back(v);
 				}
 			}
@@ -2496,6 +2994,8 @@ inline bool S9xRemasterBuildDungeonHeightMap (const RemasterDungeonFloorContext 
 		// Export only consistent authored-path differences between signed stair
 		// endpoints, never configured rises or normalized placement bases.
 		std::vector<int> representative(cells.size(),-1), authoredBase(count,INT_MIN);
+		std::vector<bool> crestPathConflict;
+		if(!crestContacts.empty())crestPathConflict.resize(count);
 		for(size_t n=0;n<cells.size();n++)if(!cells[n].empty())representative[n]=cells[n][0];
 		for(size_t start=0;start<cells.size();start++) {
 			if(representative[start]<0 || authoredBase[start]!=INT_MIN)continue;
@@ -2505,18 +3005,85 @@ inline bool S9xRemasterBuildDungeonHeightMap (const RemasterDungeonFloorContext 
 				if(authoredBase[next.first]==INT_MIN){authoredBase[next.first]=v;queue.push_back(next.first);}
 				else if(authoredBase[next.first]!=v)conflict=true;
 			}
+			if(conflict && !crestPathConflict.empty())for(int n:queue)crestPathConflict[n]=true;
 			// Cross-BG identity is proven for reproduced signed stair endpoints,
 			// not arbitrary occupied cells beneath differing overlay artwork.
 			if(!conflict)for(const auto &e:constraints)
 				if(std::find(queue.begin(),queue.end(),e.low)!=queue.end() &&
 					std::find(queue.begin(),queue.end(),e.high)!=queue.end())
-					result.authoredSupportRelations.push_back({representative[e.low],representative[e.high],authoredBase[e.high]-authoredBase[e.low]});
+					result.authoredSupportRelations.push_back({representative[e.low],representative[e.high],authoredBase[e.high]-authoredBase[e.low],
+						uint8_t((e.low==0?1:0)|(e.high==0?2:0))});
 		}
 		for(const auto &r:verifiedStairRelations) {
 			const int a=components[r.a],b=components[r.b];
 			if(a<0 || b<0)continue;
 			if(std::none_of(result.authoredSupportRelations.begin(),result.authoredSupportRelations.end(),[&](const RemasterDungeonFloorContext::SupportRelation &e){return components[e.a]==a && components[e.b]==b;}))
 				result.authoredSupportRelations.push_back(r);
+		}
+		// Export only an exact uphill seam reached from reproduced lower ground.
+		// The receiver checks that the cover starts at the crest rather than
+		// occluding the wall or its foot. No normalized datum is exported.
+		auto crestSeam=[&](int cell,int dx,int dy) {
+			const int key=crestSeamKey(cell,dx,dy);
+			// The original seam loop visits planes, cells, then these directions
+			// in key order; only its exact eight-lane cardinal admissions enter.
+			const auto e=std::lower_bound(crestSeams.begin(),crestSeams.end(),key,
+				[](const auto &edge,int k){return edge.first<k;});
+			return e!=crestSeams.end() && e->first==key?e->second:INT_MIN;
+		};
+		auto crestWallCollision=[](uint8_t attr,int dx) {
+			// Indoor solid collision (including 04), or the ledge family on
+			// this axis, qualified by an exact ROM-owned wall and its relief.
+			return attr==1 || attr==2 || attr==3 || attr==4 || attr==0x0b || attr==0x26 || attr==0x43 ||
+				(attr>=0x6c && attr<=0x6f) || (dx?(attr==0x2a || attr==0x2b):(attr==0x28 || attr==0x29));
+		};
+		if(!crestContacts.empty())for(const auto &c:crestContacts) {
+			const int p=c.plane,plane=p*4096,other=(1-p)*4096;
+			const auto &top=context.placements[c.crest];
+			if(!zeroFloor(top) || context.collisionAttributes[plane+c.crest]!=0 ||
+				context.collisionAttributes[other+c.crest]!=2 || (*occupiedComponents)[plane+c.crest]<0)continue;
+			// The opposite plane may hold a wet-stair overlay marker, not a
+			// second owned wall. It cannot replace donor-plane solid evidence.
+			auto covered=[&](int i) {
+				const auto a=context.collisionAttributes[other+i];
+				return (*occupiedComponents)[other+i]<0 && (a==0x1c || crestWallCollision(a,c.dx));
+			};
+			int i=c.wall,j=c.crest,rise=0;
+			while(i>=0) {
+				const auto &w=context.placements[i];
+				if(w.surface!=RemasterDungeonFloorContext::Surface::Wall)break;
+				if(!w.wallTemplateOffset || !w.hasHeight || w.stairSourceAmbiguous || w.diagonalHeightPreview ||
+					w.doorAssembly || w.lowerDoorWallPart || w.obstacleAssembly || w.authoredObstacle || w.removableSupportPlanes ||
+					!crestWallCollision(context.collisionAttributes[plane+i],c.dx) || !covered(i) ||
+					!direction(i,-c.dx,-c.dy))break;
+				bool monotone=true;
+				for(int k=0;k<8;k++)for(int n=1;n<8;n++) {
+					const int x=c.dx?(c.dx>0?n:7-n):k,y=c.dy?(c.dy>0?n:7-n):k;
+					monotone &= height(i,x,y)>height(i,x-c.dx,y-c.dy);
+				}
+				if(!monotone)break;
+				const int seam=crestSeam(plane+i,c.dx,c.dy);
+				if(seam<=0)break;
+				rise+=seam;j=i;i=neighbor(i,-c.dx,-c.dy);
+			}
+			if(i<0 || rise<=0)continue;
+			const auto &foot=context.placements[i];
+			const int a=(*occupiedComponents)[plane+i],b=(*occupiedComponents)[plane+c.crest];
+			if(a<0 || b<0 || a==b || nodes[plane+i]!=a || context.collisionAttributes[plane+i]!=0 || !covered(i) ||
+				!foot.diagnosticAuthoredFloor || foot.authoredFloorContextDependent || !foot.hasHeight || foot.stairSourceAmbiguous ||
+				foot.doorAssembly || foot.lowerDoorWallPart || foot.obstacleAssembly || foot.authoredObstacle || foot.removableSupportPlanes ||
+				crestSeam(plane+j,-c.dx,-c.dy)!=0)continue;
+			bool exactFoot=true;
+			for(int k=0;k<8;k++) {
+				const int x=c.dx?(c.dx>0?7:0):k,y=c.dy?(c.dy>0?7:0):k;
+				exactFoot &= height(i,x,y)==0 && height(j,c.dx?7-x:x,c.dy?7-y:y)==0;
+			}
+			if(!exactFoot)continue;
+			// The consistency walk above leaves only signed differences here.
+			// Verify the donor's whole component separately from the path itself.
+			if(crestPathConflict[a] || crestPathConflict[b] || authoredBase[a]==INT_MIN || authoredBase[b]==INT_MIN ||
+				authoredBase[b]-authoredBase[a]!=rise)continue;
+			result.crestSupportPaths.push_back({plane+i,plane+c.crest,c.dx,c.dy,rise});
 		}
 		S9X_BUILD_NEXT(14); // shell imports and relative datum graph
 		// Join the visible shells BEFORE choosing any relative datum. These
@@ -2532,6 +3099,190 @@ inline bool S9xRemasterBuildDungeonHeightMap (const RemasterDungeonFloorContext 
 			if(!physicalGraph[e.first]){physicalGraph[e.first]=true;physicalQueue.push_back(e.first);}
 		uint64_t peerIdentity=UINT64_C(14695981039346656037);
 		if(context.constructedMaps)for(int k=0;k<16384;k++)peerIdentity=(peerIdentity^context.constructedMaps[(k+8192)%16384])*UINT64_C(1099511628211);
+		const auto *crestMap=context.peerCrestMap?context.peerCrestMap:context.peerShellMap;
+		const auto *crestPlacements=context.peerCrestMap?context.peerCrestPlacements:context.peerShellPlacements;
+		if(crestProofInputs && context.placementBackgroundIndex==1 && !trimFloorContacts.empty() &&
+			crestPlacements && crestMap && crestMap->roomIndex==context.roomIndex &&
+			crestMap->shellMapIdentity==peerIdentity && !crestMap->crestSupportPaths.empty()) {
+			// A ground contact is not a comparison against the trim's raised lip.
+			// Reproduce the cardinal edge already admitted by the receiving graph,
+			// require the full zero-local ground edge, and independently confirm the
+			// same authored-zero BG1 plateau continues behind the landing. No
+			// equality is inferred from coincident floor/component labels alone.
+			struct Vote { int foot, rise, floor; bool conflict=false; std::vector<int> trim; };
+			std::map<int,Vote> votes;
+			for(const auto &r:crestMap->crestSupportPaths) {
+				if(r.foot<0 || r.foot>=8192 || r.crest<0 || r.crest>=8192 || r.foot/4096!=r.crest/4096 ||
+					r.dx<-1 || r.dx>1 || r.dy<-1 || r.dy>1 || std::abs(r.dx)+std::abs(r.dy)!=1 || r.rise<=0)continue;
+				const int p=r.crest/4096,q=1-p,i=r.crest%4096,foot=(*occupiedComponents)[r.foot];
+				const int plateau=(*occupiedComponents)[r.crest];
+				if(foot<0 || plateau<0 || foot==plateau || !opaqueEdge(i,0,-r.dx,-r.dy))continue;
+				// Check the whole exposed face and foot against the final VRAM
+				// on both BGs. This is receiver evidence, not a selected viewport.
+				auto uncovered=[&](int cell) {
+					const int address=context.graphicsBase+(wordAt(cell,0)&1023)*32;
+					for(int b=0;b<32;b++)if(context.graphics[uint16_t(address+b)])return false;
+					return true;
+				};
+				int t=neighbor(i,-r.dx,-r.dy);
+				for(;t>=0 && t!=r.foot%4096;t=neighbor(t,-r.dx,-r.dy))
+					if(!opaqueEdge(t,1,r.dx,r.dy) || !opaqueEdge(t,1,-r.dx,-r.dy) || !uncovered(t))break;
+				if(t<0 || t!=r.foot%4096 || !opaqueEdge(t,1,r.dx,r.dy) || !uncovered(t))continue;
+				auto groundEdge=[&](int t) {
+					const auto &trim=context.placements[t];
+					if(trim.surface!=RemasterDungeonFloorContext::Surface::Obstacle || !trim.hasHeight ||
+						trim.stairSourceAmbiguous || trim.authoredObstacle || trim.obstacleAssembly || trim.removableSupportPlanes ||
+						trim.doorAssembly || trim.lowerDoorWallPart || !solidFace(context.collisionAttributes[q*4096+t]) ||
+						context.collisionAttributes[p*4096+t]!=0 || (*occupiedComponents)[p*4096+t]!=plateau ||
+						!zeroFloor(crestPlacements[t]) || !opaqueEdge(t,0,r.dx,r.dy))return false;
+					for(int k=0;k<8;k++)if(height(t,r.dx?(r.dx>0?7:0):k,r.dy?(r.dy>0?7:0):k)!=0)return false;
+					return true;
+				};
+				if(!groundEdge(i))continue;
+				int floor=-1,owner=-1;bool conflict=false;
+				auto contact=[&](int t) {
+					const int j=neighbor(t,r.dx,r.dy);
+					if(j<0 || !zeroFloor(context.placements[j]) || !zeroFloor(crestPlacements[j]) ||
+						(*occupiedComponents)[p*4096+j]!=plateau || !opaqueEdge(j,0,-r.dx,-r.dy) ||
+						!opaqueEdge(j,1,-r.dx,-r.dy))return false;
+					const int f=q*4096+j,n=(*occupiedComponents)[f];
+					if(n<0 || n==foot || std::none_of(trimFloorContacts.begin(),trimFloorContacts.end(),[&](const TrimContact &e){
+						return e.trim==q*4096+t && e.floor==f && e.rise==0;
+					}))return false;
+					if(owner>=0 && owner!=n)conflict=true;
+					floor=f;owner=n;return true;
+				};
+				std::vector<int> proven;
+				if(contact(i))proven.push_back(i);
+				// An obstacle can hide direct floor contact for part of a ROM
+				// rail. Only the complete ordered final-word run may carry a
+				// witness sideways, and only over contiguous equal tangent
+				// seams in the same plane. Never traverse the covering obstacle.
+				const int rail=context.placements[i].thinRailAssembly;
+				if(rail && r.dy)for(int dx:{-1,1}) {
+					std::vector<int> path(1,i);
+					for(int t=i,j=neighbor(t,dx,0);j>=0 && context.placements[j].thinRailAssembly==rail;
+						t=j,j=neighbor(t,dx,0)) {
+						if(!groundEdge(j) || !opaqueEdge(t,0,dx,0) || !opaqueEdge(j,0,-dx,0))break;
+						bool same=true;
+						for(int k=0;k<8;k++)same &= height(t,dx>0?7:0,k)==height(j,dx>0?0:7,k);
+						if(!same)break;
+						path.push_back(j);
+						if(contact(j))proven.insert(proven.end(),path.begin(),path.end());
+					}
+				}
+				if(conflict || owner<0 || proven.empty())continue;
+				// Existing direct contacts to another occupied floor veto the
+				// transfer, even if both graphs independently normalize to zero.
+				for(int t:proven)for(const auto &e:trimFloorContacts)
+					if(e.trim==q*4096+t && ((*occupiedComponents)[e.floor]!=owner || e.rise!=0))conflict=true;
+				if(conflict)continue;
+				auto [it,inserted]=votes.emplace(owner,Vote{foot,r.rise,floor});
+				if(!inserted && (it->second.foot!=foot || it->second.rise!=r.rise))it->second.conflict=true;
+				for(int t:proven)it->second.trim.push_back(q*4096+t);
+				if(roomTrace)roomTrace->add(StructuralSeam,bgStart+i,bgStart+(floor%4096),0,q,
+					"Wall crest meets independently supported trim ground");
+			}
+			// Stage against the unchanged graph. Do not let a lower-numbered
+			// owner turn a competing vote into an apparent pre-existing datum.
+			struct Pending { int foot, owner, rise, floor; std::vector<int> trim; bool reject=false; };
+			std::vector<Pending> pending;
+			const auto &entrySupport=context.entrySupport;
+			std::set<int> receivers;
+			std::map<int,int> trimClaims;
+			for(const auto &entry:votes) {
+				const int owner=entry.first;const auto &v=entry.second;
+				if(v.conflict || std::any_of(constraints.begin(),constraints.end(),[&](const Constraint &c){return c.low==owner || c.high==owner;}))continue;
+				if(entrySupport.cell>=0 && entrySupport.cell<8192 && components[entrySupport.cell]==owner &&
+					entrySupport.destinationState && entrySupport.destinationState==S9xRemasterDungeonEntryStateKey(inputContext,floorRise))continue;
+				// Do not change a support graph which has another occupied datum,
+				// or inject into an inconsistent graph. Neither the candidate nor
+				// configured stair fallback is allowed to adjudicate a conflict.
+				std::vector<int> values(count,INT_MIN),queue(1,owner);values[owner]=0;
+				bool conflict=false;
+				for(size_t k=0;k<queue.size();k++)for(auto e:adjacency[queue[k]]) {
+					const int n=e.first,h=values[queue[k]]+e.second;
+					if((n!=owner && n<int(cells.size()) && !cells[n].empty()) || (values[n]!=INT_MIN && values[n]!=h))conflict=true;
+					if(values[n]==INT_MIN){values[n]=h;queue.push_back(n);}
+				}
+				if(conflict)continue;
+				if(values[v.foot]!=INT_MIN)continue;
+				std::vector<int> footValues(count,INT_MIN),footQueue(1,v.foot);footValues[v.foot]=0;
+				for(size_t k=0;k<footQueue.size();k++)for(auto e:adjacency[footQueue[k]]) {
+					const int n=e.first,h=footValues[footQueue[k]]+e.second;
+					if(footValues[n]==INT_MIN){footValues[n]=h;footQueue.push_back(n);}
+					else if(footValues[n]!=h)conflict=true;
+				}
+				if(conflict)continue;
+				Pending candidate{v.foot,owner,v.rise,v.floor,{}};
+				for(int t:v.trim) {
+					if(nodes[t]<0)continue;
+					const int n=nodes[t];
+					if(values[n]==INT_MIN) {
+						// Only a terminal unsupported member can acquire the
+						// run's datum. Don't merge a second physical graph.
+						if(physicalGraph[n] || !adjacency[n].empty())continue;
+					} else if(values[n]!=0)continue;
+					candidate.trim.push_back(t);
+					// A shared graph node or visible cell cannot take two owners.
+					for(int key:{n,count+(t%4096)}) {
+						auto [it,inserted]=trimClaims.emplace(key,owner);
+						if(!inserted && it->second!=owner)it->second=-1;
+					}
+				}
+				receivers.insert(owner);
+				pending.push_back(std::move(candidate));
+			}
+			std::set<int> chained;
+			for(const auto &v:pending)if(receivers.count(v.foot)) {
+				chained.insert(v.foot);chained.insert(v.owner);
+			}
+			for(auto &v:pending) {
+				// A crest receiver may not supply a second candidate's datum.
+				// With disjoint single-owner receivers, all surviving edges are
+				// leaves on consistent original donor graphs, so cannot form a
+				// signed cycle or alter an existing signed stair path.
+				v.reject=chained.count(v.owner) || std::any_of(v.trim.begin(),v.trim.end(),[&](int t) {
+					return trimClaims.at(nodes[t])<0 || trimClaims.at(count+(t%4096))<0;
+				});
+			}
+			if(!pending.empty() && !constraints.empty()) {
+				// Preserve the exact original fallback schedule, including an
+				// indirect bypass made of several crest edges and an earlier
+				// configured stair. Compare connectivity before each fallback.
+				std::vector<int> original(count,-1),queue;
+				for(int start=0;start<count;start++)if(original[start]<0) {
+					original[start]=start;queue.assign(1,start);
+					for(size_t k=0;k<queue.size();k++)for(auto e:adjacency[queue[k]])if(original[e.first]<0) {
+						original[e.first]=start;queue.push_back(e.first);
+					}
+				}
+				auto augmented=original;
+				auto root=[](std::vector<int> &groups,int n) {
+					while(groups[n]!=n){groups[n]=groups[groups[n]];n=groups[n];}return n;
+				};
+				for(const auto &v:pending)if(!v.reject)augmented[root(augmented,v.owner)]=root(augmented,v.foot);
+				for(const auto &e:constraints) {
+					const int lo=root(original,e.low),hi=root(original,e.high);
+					if(lo==hi)continue;
+					const int a=root(augmented,e.low),b=root(augmented,e.high);
+					if(a==b)for(auto &v:pending)if(!v.reject && root(augmented,v.owner)==a)v.reject=true;
+					// Keep rejected edges in this scratch graph: subsequent vetoes
+					// can be conservative, but never depend on vote insertion order.
+					original[hi]=lo;augmented[b]=a;
+				}
+			}
+			for(const auto &v:pending)if(!v.reject) {
+				if(roomTrace)roomTrace->add(RemasterRoomHeightTrace::Constraint,tracePositions[v.foot],tracePositions[v.owner],v.rise,
+					v.floor/4096,"Signed other-BG wall crest to occupied trim support");
+				add(v.foot,v.owner,v.rise);
+				for(int t:v.trim) {
+					const int n=nodes[t];
+					if(!physicalGraph[n]){add(v.owner,n,0);physicalGraph[n]=true;}
+					crestTrimSupport.emplace_back(t,v.owner);
+				}
+			}
+		}
 		if(context.peerShellPlacements && context.peerShellMap && context.constructedMaps &&
 			context.peerShellMap->shellMapIdentity==peerIdentity)
 		for(const auto &r:context.peerShellMap->authoredWallSupportRelations) {
@@ -2548,13 +3299,13 @@ inline bool S9xRemasterBuildDungeonHeightMap (const RemasterDungeonFloorContext 
 				const int i=y*64+x,n=nodes[p*4096+i];const auto &a=context.placements[i];
 				if(n<0 || !a.hasHeight || a.surface!=RemasterDungeonFloorContext::Surface::Wall ||
 					!(a.highCornerFace || a.highPerimeterFace) || a.wallTemplateOffset+0x80!=b.wallTemplateOffset)continue;
-				auto sample=[](const auto&t,int x,int y){return t.height[(t.vflip?7-y:y)*8+(t.hflip?7-x:x)];};
+				auto sample=S9xRemasterDungeonShellHeight;
 				int delta=INT_MIN;bool exact=true;
 				for(int k=0;k<8;k++) {
 					const int ax=dx?(dx>0?7:0):k,ay=dy?(dy>0?7:0):k,bx=dx?(dx>0?0:7):k,by=dy?(dy>0?0:7):k;
 					const int ga=sample(a,ax,ay)-sample(a,ax-dx,ay-dy),gb=sample(b,bx+dx,by+dy)-sample(b,bx,by);
 					const int v=r.rise+sample(b,bx,by)-ga-sample(a,ax,ay);
-					if(std::abs(ga)!=1 || ga!=gb || (delta!=INT_MIN && delta!=v))exact=false;delta=v;
+					if(!S9xRemasterDungeonShellGradient(ga,gb) || (delta!=INT_MIN && delta!=v))exact=false;delta=v;
 				}
 				if(exact){
 					// A visible shell contact must not replace an existing physical
@@ -2565,6 +3316,7 @@ inline bool S9xRemasterBuildDungeonHeightMap (const RemasterDungeonFloorContext 
 					// External occupied-support witness, NOT the same-coordinate BG2
 					// component (which can be a covered floor/ceiling on another datum).
 					const int anchor=count++;adjacency.resize(count);shellSupportAnchors[anchor]=supportBase;
+					if(roomTrace)tracePositions.push_back((4096-bgStart)+(r.support%4096));
 					add(anchor,n,delta);result.visibleShellContacts++;signedShellEdges.insert({p*4096+i,j});
 				}
 			}
@@ -2577,7 +3329,10 @@ inline bool S9xRemasterBuildDungeonHeightMap (const RemasterDungeonFloorContext 
 			std::vector<int> queue(1, e.low); seen[e.low] = true;
 			for (size_t n = 0; n < queue.size(); n++) for (auto next : adjacency[queue[n]])
 				if (!seen[next.first]) { seen[next.first] = true; queue.push_back(next.first); }
-			if (!seen[e.high]) { add(e.low, e.high, floorRise); result.configuredStairFallbacks++; }
+			if (!seen[e.high]) {
+				if(roomTrace)roomTrace->add(RemasterRoomHeightTrace::Constraint,tracePositions[e.low],tracePositions[e.high],floorRise,0,"Configured stair rise fallback");
+				add(e.low, e.high, floorRise); result.configuredStairFallbacks++;
+			}
 		}
 		std::vector<int> bases(count, INT_MIN);
 		std::vector<bool> bad(count, false);
@@ -2591,21 +3346,27 @@ inline bool S9xRemasterBuildDungeonHeightMap (const RemasterDungeonFloorContext 
 		// then apply the explicit lowest-support-relative-zero convention.
 		const bool entryStateMatches=context.entrySupport.destinationState &&
 			context.entrySupport.destinationState==S9xRemasterDungeonEntryStateKey(inputContext,floorRise);
+		if(roomTrace)roomTrace->stage("Physical graph: traverse signed paths and choose datums");
 		for (int start = 0; start < count; start++)
 		{
 			if (bases[start] != INT_MIN || (!supportNode[start] && !flatNode[start] && !shellSupportAnchors.count(start))) continue;
 			bases[start] = 0;
+			if(roomTrace)roomTrace->add(PhysicalRoot,tracePositions[start]);
 			std::vector<int> queue(1, start);
 			bool conflict = false;
 			int mismatches = 0;
 			for (size_t n = 0; n < queue.size(); n++) for (auto next : adjacency[queue[n]])
 			{
 				const int value = bases[queue[n]] + next.second;
-				if (bases[next.first] == INT_MIN) { bases[next.first] = value; queue.push_back(next.first); }
+				if (bases[next.first] == INT_MIN) {
+					bases[next.first] = value; queue.push_back(next.first);
+					if(roomTrace)roomTrace->add(PhysicalVisit,tracePositions[queue[n]],tracePositions[next.first],value,next.second);
+				}
 				else if (bases[next.first] != value)
 				{
 					conflict = true;
 					mismatches++;
+					if(roomTrace)roomTrace->add(PhysicalCycle,tracePositions[queue[n]],tracePositions[next.first],value,bases[next.first],"Path disagrees with earlier base");
 					if (result.geometryConflicts.size() < 64)
 						result.geometryConflicts.push_back({queue[n], next.first, value, bases[next.first]});
 				}
@@ -2629,6 +3390,8 @@ inline bool S9xRemasterBuildDungeonHeightMap (const RemasterDungeonFloorContext 
 			if(!anchored && shellDatum==INT_MIN)result.relativeAnchors.push_back({start, minimum, supports, isolatedFlat});
 			if(anchored && shellDatum!=INT_MIN && shellDatum!=bases[entryNode]-entry.base)conflict=true;
 			const int datum=shellDatum!=INT_MIN?shellDatum:anchored ? bases[entryNode]-entry.base : minimum;
+			if(roomTrace)roomTrace->add(PhysicalDatum,tracePositions[start],-1,datum,supports,
+				shellDatum!=INT_MIN?"Imported occupied support":anchored?"Verified entry support":isolatedFlat?"Lowest isolated flat":"Lowest occupied support");
 			for (int node : queue) bases[node] -= datum;
 			if(anchored && !conflict)result.entrySupportConsumed=true;
 			// Normalization is a declared relative datum, never conflict repair.
@@ -2705,12 +3468,6 @@ inline bool S9xRemasterBuildDungeonHeightMap (const RemasterDungeonFloorContext 
 		// floor component. Admit only exact ROM phase pairs and a full authored
 		// unit-gradient seam. Keep physical supports and contradictory datums intact.
 		if(context.peerShellPlacements && context.peerShellMap && context.peerShellMap->hasPlaneOffsets) {
-			auto complementary=[](int a,int b) {
-				for(auto pair:{std::array<int,2>{0x2e8,0x328},{0x2f8,0x338},{0x2c8,0x308},{0x2d8,0x318},
-					{0xb66,0xbe6},{0xb86,0xc06},{0xba6,0xc26},{0xbc6,0xc46}})
-					if((a==pair[0]&&b==pair[1])||(a==pair[1]&&b==pair[0]))return true;
-				return false;
-			};
 			for(int p=0;p<2;p++)for(int i=0;i<4096;i++) {
 				const auto &a=context.placements[i];
 				if(a.surface!=RemasterDungeonFloorContext::Surface::Wall || !a.hasHeight)continue;
@@ -2720,7 +3477,7 @@ inline bool S9xRemasterBuildDungeonHeightMap (const RemasterDungeonFloorContext 
 					const int x=i%64+dx,y=i/64+dy;if(x<0||x>=64||y<0||y>=64)continue;
 					const int j=y*64+x;const auto &b=context.peerShellPlacements[j];
 					if(b.surface!=RemasterDungeonFloorContext::Surface::Wall || !b.hasHeight ||
-						!complementary(a.wallTemplateOffset,b.wallTemplateOffset))continue;
+						!S9xRemasterDungeonComplementaryShellSources(a.wallTemplateOffset,b.wallTemplateOffset))continue;
 					const int base=context.peerShellMap->planeOffsets[p][j];
 					RemasterDungeonHeightMap::VisibleShellCandidate record;
 					record.bg=context.placementBackgroundIndex;record.plane=p;record.cell=i;record.peer=j;record.dx=dx;record.dy=dy;
@@ -2733,7 +3490,7 @@ inline bool S9xRemasterBuildDungeonHeightMap (const RemasterDungeonFloorContext 
 						if(!r.terminalLowPath && r.wall==p*4096+j && r.support>=p*4096 && r.support<(p+1)*4096 && r.height==b.height) {
 							record.relation=true;record.support=r.support;
 						}
-					auto sample=[](const auto &t,int x,int y){return t.height[(t.vflip?7-y:y)*8+(t.hflip?7-x:x)];};
+					auto sample=S9xRemasterDungeonShellHeight;
 					int delta=INT_MIN;bool seam=true;
 					for(int k=0;k<8;k++) {
 						const int ax=dx? (dx>0?7:0):k,ay=dy?(dy>0?7:0):k;
@@ -2741,14 +3498,16 @@ inline bool S9xRemasterBuildDungeonHeightMap (const RemasterDungeonFloorContext 
 						const int ga=sample(a,ax,ay)-sample(a,ax-dx,ay-dy);
 						const int gb=sample(b,bx+dx,by+dy)-sample(b,bx,by);
 						record.edge[k]=sample(a,ax,ay);record.peerEdge[k]=sample(b,bx,by);record.slope[k]=ga;record.peerSlope[k]=gb;
-						if(std::abs(ga)!=1 || ga!=gb){seam=false;record.gradient=false;}
+						if(!S9xRemasterDungeonShellGradient(ga,gb)){seam=false;record.gradient=false;}
 						const int d=base+sample(b,bx,by)-ga-sample(a,ax,ay);
 						if(delta!=INT_MIN&&delta!=d){seam=false;record.uniform=false;}delta=d;
 					}
 					record.proposed=delta;
-					record.reason=!record.gradient?"gradient_mismatch":!record.uniform?"nonuniform_seam":physical?"independent_physical_graph":
+					const char *reason=!record.gradient?"gradient_mismatch":!record.uniform?"nonuniform_seam":physical?"independent_physical_graph":
 						signedPath?"signed_graph_constraint":record.occupied?"occupied_artwork":base==255?"peer_unsolved":!record.relation?"missing_support_path":"accepted";
+					record.reason=reason;
 					result.visibleShellCandidates.push_back(record);
+					if(roomTrace)roomTrace->add(ShellContact,bgStart+i,4096-bgStart+j,delta,p,reason);
 					// Signed paths were integrated before normalization. The peer's
 					// separately normalized base is NOT a second absolute anchor.
 					if(signedPath)continue;
@@ -2887,6 +3646,38 @@ inline bool S9xRemasterBuildDungeonHeightMap (const RemasterDungeonFloorContext 
 			}
 		}
 #endif
+		if(context.reachability) {
+			const auto &reach=*context.reachability;
+			auto owners=std::make_shared<RemasterDungeonHeightMap::WallFloorOwners>();
+			for(int p=0;p<2;p++) {
+				(*owners)[p].fill(-1);
+				for(int i=0;i<4096;i++)if(reach.body[p][i] || !reach.qualified)(*owners)[p][i]=result.occupiedFloorOwners[p][i];
+				// Extend the SAME solved owner/base, never through a missing
+				// placement, a conflicting usage, or another owner. This is not
+				// a traversal edge or a new actor occupancy claim.
+				auto datum=[&](int i) {
+					const auto &d=diagnosticStorage->cells[p*4096+i];const auto &t=context.placements[i];
+					return context.collisionAttributes[p*4096+i]==0 && (t.structuralFloorPlaneMask&(1<<p)) &&
+						t.hasHeight && t.diagnosticAuthoredFloor &&
+						!t.authoredFloorContextDependent && !t.stairSourceAmbiguous && !t.diagonalHeightPreview &&
+						(t.surface==RemasterDungeonFloorContext::Surface::Floor || t.surface==RemasterDungeonFloorContext::Surface::Unknown) &&
+						!t.obstacleAssembly && !t.authoredObstacle && !t.removableSupportPlanes && !t.doorAssembly &&
+						!d.wall && !d.heightConflict && d.floorId>=0 && d.floorBase!=255 && d.floorBase==result.planeOffsets[p][i];
+				};
+				std::vector<uint16_t> queue;
+				for(int i=0;i<4096;i++)if(reach.body[p][i] && (*owners)[p][i]>=0 && datum(i) && (*owners)[p][i]==diagnosticStorage->cells[p*4096+i].floorId)queue.push_back(i);
+				for(size_t k=0;k<queue.size();k++) {
+					const int i=queue[k];const auto &d=diagnosticStorage->cells[p*4096+i];
+					for(const auto &delta:{std::array<int,2>{1,0},{-1,0},{0,1},{0,-1}}) {
+						const int x=i%64+delta[0],y=i/64+delta[1];if(x<0 || x>=64 || y<0 || y>=64)continue;
+						const int j=y*64+x;const auto &n=diagnosticStorage->cells[p*4096+j];
+						if((*owners)[p][j]>=0 || n.floorId!=d.floorId || n.floorBase!=d.floorBase || !datum(j))continue;
+						(*owners)[p][j]=d.floorId;queue.push_back(j);
+					}
+				}
+			}
+			result.wallFloorOwners=std::move(owners);
+		}
 		// A terminal movement claim supports actors only. Preserve the independent
 		// BG graph, offsets, diagnostics and structural ownership verbatim.
 		for(int p=0;p<2;p++)if(activePlanes[p])for(int i=0;i<4096;i++) {
@@ -3234,6 +4025,48 @@ inline bool S9xRemasterBuildDungeonHeightMap (const RemasterDungeonFloorContext 
 				} else if(conflict)result.structuralConflicts++;
 			}
 		}
+		// A complete thin rail requires a uniquely witnessed side and plane, not
+		// a single floor component. Every member needs its own occupied contact
+		// at the same base on that side/plane. Agreeing datums do not join floor
+		// owners, and opposite sides remain distinct even if their bases agree.
+		std::map<int,std::vector<int>> thinRails;
+		for(int i=0;i<4096;i++)if(context.placements[i].thinRailAssembly)
+			thinRails[context.placements[i].thinRailAssembly].push_back(i);
+		for(const auto &run:thinRails) {
+			std::set<std::tuple<int,int,int>> candidates;
+			bool witnessedContact=false;
+			for(int p=0;p<2;p++)for(int dy:{-1,1}) {
+				int base=255;bool complete=true;
+				for(int i:run.second) {
+					const int j=i+dy*64;
+					if(j<0 || j>=4096){complete=false;break;}
+					const auto &n=context.placements[j];const int component=(*occupiedComponents)[p*4096+j];
+					witnessedContact |= component>=0 && result.planeOffsets[p][j]!=255 &&
+						(n.surface==RemasterDungeonFloorContext::Surface::Floor || n.diagnosticAuthoredFloor);
+					// Solid rail body corroborates this plane, not its elevation.
+					const int attr=context.collisionAttributes[p*4096+i];
+					if((attr!=1 && attr!=2 && attr!=4) || component<0 || result.planeOffsets[p][j]==255 ||
+						!(n.surface==RemasterDungeonFloorContext::Surface::Floor || n.diagnosticAuthoredFloor) ||
+						(n.distinctLowerUsage && p!=(context.placementBackgroundIndex==1?0:1)) ||
+						(base!=255 && base!=result.planeOffsets[p][j])) {complete=false;break;}
+					base=result.planeOffsets[p][j];
+				}
+				if(complete)candidates.insert({p,dy,base});
+			}
+			// Do not erase an independently solved authored obstacle when this
+			// recognizer has no witnessed support hypothesis to adjudicate.
+			if(!witnessedContact)continue;
+			for(int i:run.second)result.offsets[i]=255;
+			if(candidates.size()==1)for(int i:run.second) {
+				const auto c=*candidates.begin();result.offsets[i]=std::get<2>(c);result.structuralPlaneOffsets[std::get<0>(c)][i]=std::get<2>(c);
+			}
+		}
+		// Use the proved floor owner for the visible trim, not the max of
+		// the two collision planes. Intrinsic lip samples remain unchanged.
+		for(const auto &e:crestTrimSupport)if(!bad[e.second] && !bad[nodes[e.first]] && bases[e.second]!=INT_MIN) {
+			const int p=e.first/4096,i=e.first%4096;
+			result.offsets[i]=bases[e.second];result.structuralPlaneOffsets[p][i]=bases[e.second];
+		}
 		// Only explicitly marked, transformed floorward contacts seed doorway
 		// datums. Carry the datum through the exact complete ROM assembly,
 		// retaining authored frame/opening relief (including stairs). Hidden art
@@ -3314,6 +4147,59 @@ inline bool S9xRemasterBuildDungeonHeightMap (const RemasterDungeonFloorContext 
 				}
 			}
 			if(!changed)break;
+		}
+		// Visible ownership is distinct from the two legitimate support
+		// hypotheses. An intact U can be disambiguated by its OWN transformed
+		// side seams against independently solved same-BG ROM walls. Require
+		// both sides in at least two bands, and reject every incompatible contact.
+		// Missing metadata on the peer BG is never positive visibility evidence.
+		std::map<int,std::set<int>> doorwayOwners;
+		std::set<int> seamDiscriminatedFrames;
+		std::set<std::pair<int,int>> checkedDoorwayOwners;
+		for(const auto &entry:frameBases) {
+			const auto &t=context.placements[entry.first.first];const int p=entry.first.second;
+			if(t.splitDoorPart || t.closedDoorAssembly || t.doorDirection>=4)continue;
+			const int assembly=t.doorAssembly,origin=assembly-1;
+			if(!checkedDoorwayOwners.insert({assembly,p}).second)continue;
+			std::array<std::set<int>,2> bands;bool compatible=true;
+			for(const auto &member:frameBases) {
+				const int i=member.first.first;const auto &f=context.placements[i];
+				if(member.first.second!=p || f.doorAssembly!=assembly || frameConflicts.count(member.first))continue;
+				const int band=f.doorDirection==0?origin/64+2-i/64:f.doorDirection==1?i/64-origin/64:
+					f.doorDirection==2?origin%64+2-i%64:i%64-origin%64;
+				if(band<0 || band>2 || !f.hasHeight)continue;
+				int maximum=INT16_MIN;const uint64_t mask=f.hasDoorframeMask?f.doorframeMask:UINT64_MAX;
+				for(int k=0;k<64;k++)if(mask&(UINT64_C(1)<<k))maximum=std::max(maximum,int(f.height[k]));
+				const int block=maximum>=0?maximum/8*8:0;bool phased=block>0 && block==band*8;
+				for(int k=0;k<64;k++)if(mask&(UINT64_C(1)<<k))phased &= f.height[k]==0 || (f.height[k]>=block && f.height[k]<=block+7);
+				const int base=member.second+8*band-(phased?block:0);
+				for(int side=0;side<2;side++) {
+					const int dx=f.doorDirection<2?(side?1:-1):0,dy=f.doorDirection<2?0:(side?1:-1);
+					const int x=i%64+dx,y=i/64+dy;if(x<0 || x>=64 || y<0 || y>=64)continue;
+					const int j=y*64+x;const auto &w=context.placements[j];
+					if(w.surface!=RemasterDungeonFloorContext::Surface::Wall || !w.wallTemplateOffset || !w.hasHeight || result.offsets[j]==255)continue;
+					bool supported=false;for(int plane=0;plane<2;plane++)supported|=result.structuralPlaneOffsets[plane][j]==result.offsets[j];
+					if(!supported)continue;
+					// Clipped outer crest is not a full frame/wall tangent seam.
+					// Only affine eight-sample side faces discriminate ownership.
+					bool affine=true;
+					const int first=height(j,dx?(dx>0?0:7):0,dy?(dy>0?0:7):0);
+					const int step=height(j,dx?(dx>0?0:7):1,dy?(dy>0?0:7):1)-first;
+					for(int k=0;k<8;k++)affine &= height(j,dx?(dx>0?0:7):k,dy?(dy>0?0:7):k)==first+k*step;
+					if(!affine)continue;
+					bands[side].insert(band);
+					for(int k=0;k<8;k++)if(base+height(i,dx?(dx>0?7:0):k,dy?(dy>0?7:0):k)!=
+						result.offsets[j]+height(j,dx?(dx>0?0:7):k,dy?(dy>0?0:7):k))compatible=false;
+				}
+			}
+			if(bands[0].size()>=2 && bands[1].size()>=2) {
+				seamDiscriminatedFrames.insert(assembly);if(compatible)doorwayOwners[assembly].insert(p);
+			}
+		}
+		for(auto it=visibleFrames.begin();it!=visibleFrames.end();) {
+			const int assembly=context.placements[it->first].doorAssembly;
+			if(seamDiscriminatedFrames.count(assembly) && doorwayOwners[assembly].size()==1 &&
+				!doorwayOwners[assembly].count(it->second))it=visibleFrames.erase(it);else ++it;
 		}
 		// A conflicting member invalidates its entire assembly on that plane.
 		for(const auto &entry:frameBases) {
@@ -3422,12 +4308,13 @@ inline bool S9xRemasterBuildDungeonHeightMap (const RemasterDungeonFloorContext 
 			// Same ownership proof as authored footprints: a complete distinct
 			// lower floor plus exclusively solid upper body identifies the visible
 			// obstacle plane, without choosing Link's plane or the higher base.
+			const bool chest=t.obstacleTemplate==0x149c || t.obstacleTemplate==0x14a4;
 			bool underpass=context.placementBackgroundIndex==1,solid=false,exclusive=true;
 			for(int yy=0;yy<h;yy++)for(int xx=0;xx<2;xx++) {
 				const int cell=origin+yy*64+xx;const auto &part=context.placements[cell];
-				underpass &= part.distinctLowerUsage && (part.floorPlaneMask&2);
-				const int a=context.collisionAttributes[cell];solid |= obstacleBodySolid(a);
-				exclusive &= (a==0 || obstacleBodySolid(a)) && context.collisionAttributes[4096+cell]==0;
+				underpass &= part.distinctLowerUsage && (chest || (part.floorPlaneMask&2));
+				const int a=context.collisionAttributes[cell];solid |= chest?a==0x58:obstacleBodySolid(a);
+				exclusive &= (chest?a==0x58:(a==0 || obstacleBodySolid(a))) && context.collisionAttributes[4096+cell]==0;
 			}
 			const int bodyPlane=underpass && solid && exclusive?0:-1;
 			int support=-1,base=255,plane=-1;bool conflict=false;uint8_t supportedFeet=0;
@@ -3454,7 +4341,8 @@ inline bool S9xRemasterBuildDungeonHeightMap (const RemasterDungeonFloorContext 
 			}
 		}
 		// Authored arbitrary footprints consume already solved movement support.
-		// Every named contact must be witnessed; no Z-zero or nearest-floor inference.
+		// Every named contact must be witnessed. A uniquely most-supported base
+		// can win on one proved plane, but votes never select the gameplay plane.
 		S9X_BUILD_NEXT(11); // authored assemblies and stair proof
 		std::map<uint16_t,std::vector<int>> authoredAssemblies;
 		for(int i=0;i<4096;i++)if(context.placements[i].authoredObstacle) {
@@ -3465,11 +4353,14 @@ inline bool S9xRemasterBuildDungeonHeightMap (const RemasterDungeonFloorContext 
 		}
 		for(const auto &entry:authoredAssemblies) {
 			int support=-1,plane=-1,base=255;bool conflict=false,complete=true;int contacts=0,witnessedContacts=0;
+			struct BaseVotes { int owner=-1, count=0; };
+			std::map<int,BaseVotes> votes;
+			std::set<int> votedCells;
 			// A complete distinct BG1 zero-local floor under a BG2 footprint is
 			// lower support, not another owner of the visible obstacle. Completed
 			// solid/hookshottable body attributes corroborate the upper-plane usage.
 			// This is ownership evidence only: floor height still comes exclusively
-			// from EVERY declared movement contact on that plane. All-00 bodies,
+			// from independently proved contacts on that plane. All-00 bodies,
 			// missing lower floor metadata and unsupported special attributes stay ambiguous.
 			int bodyPlane=-1;
 			bool underpass=context.placementBackgroundIndex==1;
@@ -3494,7 +4385,10 @@ inline bool S9xRemasterBuildDungeonHeightMap (const RemasterDungeonFloorContext 
 				// edge. Another member's lower-plane occupancy is not a floor contact.
 				int x=i%64+dx,y=i/64+dy;
 				while(x>=0 && x<64 && y>=0 && y<64 && context.placements[y*64+x].authoredObstacleAssembly==entry.first){x+=dx;y+=dy;}
-				std::vector<int> contactCells{i,x>=0 && x<64 && y>=0 && y<64?y*64+x:-1};
+				const int outside=x>=0 && x<64 && y>=0 && y<64?y*64+x:-1;
+				// Prefer the physical outward contact as the vote identity. An
+				// interior mark and the terminal member may name that same foot.
+				std::vector<int> contactCells{outside,i};
 				bool directContact=false;
 				for(int p=0;p<2;p++)if(activePlanes[p] && (bodyPlane<0 || p==bodyPlane))for(int cell:contactCells)
 					if(cell>=0 && (*occupiedComponents)[p*4096+cell]>=0 && result.planeOffsets[p][cell]!=255)directContact=true;
@@ -3511,9 +4405,32 @@ inline bool S9xRemasterBuildDungeonHeightMap (const RemasterDungeonFloorContext 
 					if(ground && neighbor.surface==RemasterDungeonFloorContext::Surface::Floor && neighbor.hasHeight &&
 						std::all_of(neighbor.height.begin(),neighbor.height.end(),[](int16_t h){return h==0;}))contactCells.push_back(i+dx);
 				}
+				int contactPlane=-1,contactOwner=-1,contactBase=255,voteCell=-1;
 				for(int p=0;p<2;p++)if(activePlanes[p])for(int cell:contactCells) {
 					if(bodyPlane>=0 && p!=bodyPlane)continue;
 					if(cell<0)continue;int n=(*occupiedComponents)[p*4096+cell];
+					// The floor-continuity pass already transported a unique reached
+					// same-plane owner/base here without expanding actor occupancy.
+					// Use it only at the outward edge of this exact footprint and
+					// only where transformed authored edges actually meet at Z=0.
+					// A raised trim on other lanes is not a second floor datum.
+					if(n<0 && cell==outside && result.wallFloorOwners && !context.reachability->body[p][cell]) {
+						const auto &d=diagnosticStorage->cells[p*4096+cell];
+						const int owner=(*result.wallFloorOwners)[p][cell], foot=cell-dx-64*dy;
+						if(owner>=0 && d.floorId==owner && !d.heightConflict && d.floorBase!=255 &&
+							d.floorBase==result.planeOffsets[p][cell] && context.placements[foot].hasHeight &&
+							!context.placements[foot].stairSourceAmbiguous) {
+							for(int k=0;k<8;k++) {
+								const int ax=dx?(dx>0?7:0):k,ay=dy?(dy>0?7:0):k;
+								const int bx=dx?7-ax:ax,by=dy?7-ay:ay;
+								if(height(foot,ax,ay)!=0 || height(cell,bx,by)!=0)continue;
+								// Diagnostic owner IDs encode a representative placement,
+								// not the movement-component index used by other witnesses.
+								n=(*occupiedComponents)[owner%8192];
+								break;
+							}
+						}
+					}
 					// A narrow explicit floor strip can have a solved structural base
 					// without admitting Link's entire 16x16 collision body. Trace only
 					// legal, authored Floor placements at that SAME solved base to an
@@ -3533,15 +4450,36 @@ inline bool S9xRemasterBuildDungeonHeightMap (const RemasterDungeonFloorContext 
 								if(xx>=0 && xx<64 && yy>=0 && yy<64)queue.push_back(yy*64+xx);}
 						}n=owner;
 					}
+					if(n==-2)conflict=true;
 					if(n<0 || result.planeOffsets[p][cell]==255)continue;
 					// Another obstacle's rendered member offset is never support evidence.
 					witnessed=true;const int b=result.planeOffsets[p][cell];
-					if(support>=0 && (support!=n || plane!=p || base!=b))conflict=true;
-					support=n;plane=p;base=b;
+					if(contactOwner>=0) {
+						if(contactOwner!=n || contactPlane!=p || contactBase!=b)conflict=true;
+					} else {
+						contactOwner=n;contactPlane=p;contactBase=b;voteCell=cell;
+					}
 				}
 				complete &= witnessed;
 				witnessedContacts+=witnessed;
+				if(!witnessed)continue;
+				if(plane>=0 && plane!=contactPlane)conflict=true;
+				plane=contactPlane;
+				auto &tally=votes[contactBase];
+				if(tally.owner==-1)tally.owner=contactOwner;
+				else if(tally.owner!=contactOwner)tally.owner=-2;
+				if(votedCells.insert(voteCell).second)tally.count++;
 			}
+			int most=0;bool tied=false;
+			for(const auto &vote:votes) {
+				if(vote.second.count>most){most=vote.second.count;tied=false;base=vote.first;support=vote.second.owner;}
+				else if(vote.second.count==most)tied=true;
+			}
+			// Independently proved contacts can agree on the winning height
+			// without identifying a singular component for downstream anchoring.
+			if(support==-2)support=-1;
+			conflict|=tied;
+			if(conflict){base=255;support=-1;plane=-1;}
 			result.authoredObstacleEvidence.push_back({entry.first,context.placements[entry.second.front()].authoredObstacleGroup,
 				plane,support,base,static_cast<uint16_t>(entry.second.size()),static_cast<uint16_t>(contacts),static_cast<uint16_t>(witnessedContacts),conflict});
 			if(conflict)result.structuralConflicts++;
@@ -3638,7 +4576,7 @@ inline bool S9xRemasterBuildDungeonHeightMap (const RemasterDungeonFloorContext 
 							else {relative[j]=r;queue.push_back(j);}
 						} else if(n.authoredObstacle && n.authoredObstacleAssembly && result.offsets[j]!=255) {
 							for(const auto &e:result.authoredObstacleEvidence)if(e.assembly==n.authoredObstacleAssembly &&
-								e.plane==p && !e.conflict && e.floorBase!=255){anchors.insert(result.offsets[j]-r);assemblyContact=true;}
+								e.plane==p && e.component>=0 && !e.conflict && e.floorBase!=255){anchors.insert(result.offsets[j]-r);assemblyContact=true;}
 						}
 					}
 				}
@@ -3671,7 +4609,7 @@ inline bool S9xRemasterBuildDungeonHeightMap (const RemasterDungeonFloorContext 
 			if (components[i] >= 0 || components[4096+i] >= 0) continue;
 			// Verified rail trim already has independent plane-specific assembly
 			// support. Do not erase it with the identity-less one-cell fallback.
-			if(tile.supportingTrim) continue;
+			if(tile.supportingTrim || tile.thinRailAssembly) continue;
 			if(tile.removableSupportPlanes)continue; // unresolved persistent body cannot be rescued by adjacency fallback
 			if(tile.obstacleAssembly || tile.authoredObstacle)continue; // whole-foot ambiguity cannot be rescued by per-part proximity
 			// An authored obstacle already attached by plane-specific support
@@ -3797,17 +4735,25 @@ inline bool S9xRemasterBuildDungeonHeightMap (const RemasterDungeonFloorContext 
 			}
 		}
 		if(seedCertificate && !cells.empty() && !cells[0].empty()) {
-			// cells[n] order is otherwise unobserved. cells[0][0] is used for
-			// terminal-low-wall eligibility and exported signed-path endpoints.
-			// Uniform floor eligibility proves no new export can appear; existing
-			// representative-bearing exports restrict reuse to the same first cell.
-			auto zeroFloor=[&](int i){const auto &t=context.placements[i%4096];return
-				t.surface==RemasterDungeonFloorContext::Surface::Floor && t.hasHeight &&
-				std::all_of(t.height.begin(),t.height.end(),[](int16_t h){return h==0;});};
+			result.seedTerminalLowPathSensitive=seedTerminalLowPathSensitive;
+			// The SCC preserves every occupied cell and all later traversals.
+			// Retain the first-cell check for real graph endpoints, and where
+			// authored-zero eligibility could admit a new terminal low path.
 			const int rep=cells[0][0];result.seedRepresentativeInvariant=true;
-			for(auto i:cells[0])if(zeroFloor(i)!=zeroFloor(rep))result.seedRepresentativeInvariant=false;
-			for(const auto &r:result.authoredWallSupportRelations)if(r.support==rep)result.seedRepresentativeInvariant=false;
+			if(seedTerminalLowPathSensitive)
+				for(auto i:cells[0])if(result.producerZeroFloor[i%4096]!=result.producerZeroFloor[rep%4096])result.seedRepresentativeInvariant=false;
+			for(const auto &r:result.authoredWallSupportRelations)
+				if((r.terminalLowPath || r.wall>=4096 || r.support>=4096) && r.support==rep)result.seedRepresentativeInvariant=false;
 			for(const auto &r:result.authoredSupportRelations)if(r.a==rep || r.b==rep)result.seedRepresentativeInvariant=false;
+		}
+		if(roomTrace) {
+			roomTrace->stage("Physical graph: final placement offsets");
+			for(int i=0;i<4096;i++) {
+				const bool reached=components[i]>=0 || components[4096+i]>=0 ||
+					(nodes[i]>=0 && bases[nodes[i]]!=INT_MIN) || (nodes[4096+i]>=0 && bases[nodes[4096+i]]!=INT_MIN);
+				if(reached || result.offsets[i]!=255)
+					roomTrace->add(PhysicalResult,bgStart+i,-1,result.offsets[i]==255?INT_MIN:result.offsets[i],reached);
+			}
 		}
 		return true; // unresolved is a cached result too, not a reason to reuse stale geometry
 	}
@@ -3912,22 +4858,38 @@ inline int32_t S9xRemasterLinkFloorHeight(const RemasterDungeonFloorContext &con
 		if(attribute>=0x80 && attribute<=0x8f)return map.actorThresholdBases[plane][cell];
 	}
 	int32_t ramp = 255;
-	bool matched = false;
+	bool matched = false, landingHandoff = false;
 	for (size_t i = 0; i < context.stairCount && i < context.stairs.size(); i++)
 	{
 		const auto &s = context.stairs[i];
-		if (s.x > 60 || !s.y || s.y > 59 || x < (s.x + 1) * 8 || x >= (s.x + 3) * 8 ||
-			y < s.y * 8 || y > (s.y + 4) * 8) continue;
+		if (s.x > 60 || !s.y || s.y > 59 || x < (s.x + 1) * 8 || x >= (s.x + 3) * 8) continue;
+		const int progress = y - s.y * 8;
 		const int north = (s.y - 1) * 64 + s.x + 1;
 		const int south = (s.y + 4) * 64 + s.x + 1;
 		const int np = s.changesPlane ? (s.highIsNorth ? 0 : 1) : plane;
 		const int sp = s.changesPlane ? (s.highIsNorth ? 1 : 0) : plane;
+		const bool outside = progress < 0 || progress > 32;
+		const bool northEnd = progress < 0;
+		const int landing = northEnd ? north : south, landingPlane = northEnd ? np : sp;
+		// The native handler may retain the old collision plane for a few
+		// frames after the foot clears the tread. Bridge only the adjoining
+		// landing row, in the active handler, and never replace known support.
+		if (outside && (ordinary != 255 || !s.changesPlane || plane == landingPlane ||
+			context.module != 7 || context.submodule != (s.highIsNorth ? 8 : 16) ||
+			progress < -8 || progress >= 40 || !context.collisionAttributes)) continue;
 		const int32_t a = map.planeOffsets[np][north], b = map.planeOffsets[sp][south];
 		// Both columns must attest the same landing; unresolved or conflicting
 		// support must not be rescued by interpolation or neighboring floors.
 		if (a == 255 || b == 255 || map.planeOffsets[np][north + 1] != a ||
 			map.planeOffsets[sp][south + 1] != b) return ordinary;
-		const int progress = y - s.y * 8;
+		if (outside) {
+			const auto *attr = context.collisionAttributes + landingPlane * 4096 + landing;
+			if (matched || attr[0] != 0 || attr[1] != 0 || (s.highIsNorth ? a <= b : b <= a)) return ordinary;
+			ramp = northEnd ? a : b;
+			matched = landingHandoff = true;
+			continue;
+		}
+		if (landingHandoff) return ordinary;
 		const int32_t value = static_cast<int32_t>(std::lround(
 			(static_cast<double>(a) * (32 - progress) + static_cast<double>(b) * progress) / 32));
 		if (matched && ramp != value) return ordinary;
@@ -3952,7 +4914,7 @@ struct RemasterDungeonFrameRegionIndex {
 };
 struct RemasterDungeonProjectionCache
 {
-	struct Decision { int32_t offset=0, floor=255; uint8_t directions=0; bool border=false; };
+	struct Decision { int32_t offset=0, floor=255; uint8_t directions=0; bool border=false; int32_t supportedFloor=255; };
 	struct Cell {
 		bool valid=false;
 		uint64_t generation=0;
@@ -3961,9 +4923,11 @@ struct RemasterDungeonProjectionCache
 		uint8_t palette=0, priority=0, facing=0;
 		bool h=false,v=false,hasMetadata=false;
 		RemasterTileRole role=RemasterTileRole::Unknown;
+		RemasterTileRole supportRole=RemasterTileRole::Unknown;
 		std::string group;
 		std::array<int16_t,64> local={};
 		bool localHeight=false;
+		int32_t inputBase=0;
 		std::array<Decision,64> decisions;
 	};
 	std::array<std::unique_ptr<Cell>,4096> cells;
@@ -3979,6 +4943,10 @@ inline bool S9xRemasterStaticRoomEnabled()
 	const char *value=std::getenv("S9X_REMASTER_STATIC_ROOM");
 	return !value || std::strcmp(value,"0")!=0;
 }
+
+inline void S9xRemasterApplyDungeonActorHeights (RemasterFrame &frame,
+	const RemasterDungeonFloorContext &context, const RemasterDungeonHeightMap &map,
+	const RemasterDungeonHeightMap *sourceRoomMap = nullptr);
 
 inline void S9xRemasterApplyDungeonHeightMap (RemasterFrame &frame,
 	const RemasterDungeonFloorContext &context, const RemasterDungeonHeightMap &map,
@@ -4011,6 +4979,7 @@ inline void S9xRemasterApplyDungeonHeightMap (RemasterFrame &frame,
 	std::vector<int32_t> firstOffset(originalCount, 255);
 	std::vector<uint8_t> firstBorderDirections(originalCount, 255);
 	std::vector<int32_t> firstFloor(originalCount, 255);
+	std::vector<int32_t> firstSupportedFloor(originalCount,255);
 	std::set<std::string> wallFaceMaterials;
 	for (const RemasterFrameMaterial &material : frame.materials)
 		if (material.surfaceClass == RemasterSurfaceClass::WallFace)
@@ -4407,6 +5376,48 @@ inline void S9xRemasterApplyDungeonHeightMap (RemasterFrame &frame,
 		instance.hasPlacementHeight=true;
 		instance.placementHeight=S9xRemasterMixedFloorHeight(instanceMetadata[original]->height,base,floor);
 	};
+	// Numeric offsetAt deliberately maps unknown to zero for legacy consumers.
+	// Never use that lossy result as support proof. Require exact producer and
+	// non-conflicting occupied floor diagnostics on the same solved map datum.
+	std::map<RemasterTileContentId,RemasterTileRole> supportRoles;
+	for(const auto &m:frame.assetMetadata)supportRoles[m.tileId]=m.tileRole;
+	std::vector<RemasterTileRole> supportInstanceRoles(originalCount,RemasterTileRole::Unknown);
+	for(size_t n=0;n<originalCount;++n){const auto found=supportRoles.find(frame.tileInstances[n].tileId);
+		supportInstanceRoles[n]=S9xRemasterResolveInstanceTileRole(found==supportRoles.end()?RemasterTileRole::Unknown:found->second,frame.tileInstances[n]);}
+	auto supportedFloorAt=[&](const RemasterFramePixel &pixel,uint32_t x,uint32_t y,int32_t offset) -> int32_t {
+		const auto &i=frame.tileInstances[pixel.instanceId-1];
+		if(!context.verifiedAlttpRom || !context.indoors || i.source!=RemasterSourceType::Background ||
+			i.sourceIndex!=backgroundIndex || S9xRemasterInstanceGeometryUnresolved(i) ||
+			supportInstanceRoles[pixel.instanceId-1]!=RemasterTileRole::Floor)return 255;
+		const auto room=S9xRemasterDungeonRoomForScreenPosition(context,x,y);
+		const auto *m=room==context.roomIndex?&map:sourceRoomMap;
+		const size_t cell=(((context.backgroundScrollY+y)&511)/8)*64+((context.backgroundScrollX+x)&511)/8;
+		if(!m || m->roomIndex!=room || !m->hasRoomGeometry || !m->hasPlaneOffsets || !m->roomDiagnostics ||
+			!m->producerHashes[cell] || m->producerHashes[cell]!=i.tileId.hash ||
+			m->producerFlips[cell]!=(i.hFlip|(i.vFlip<<1)) || m->offsets[cell]==255 || m->offsets[cell]!=offset ||
+			(room==context.roomIndex && !currentPlacementMatches(i,cell)))return 255;
+		if(m->placedFloorSupport) {
+			const auto &v=(*m->placedFloorSupport)[cell];
+			if(v.plane<2 && v.base==offset && v.placedOwner==m->occupiedFloorOwners[v.plane][v.adjacentWitness>=0?size_t(v.adjacentWitness):cell]) {
+				const auto *words=room==context.roomIndex?context.constructedMaps:nullptr;
+				if(context.retainedOutgoingMaps && context.retainedOutgoingRoom==room)words=context.retainedOutgoingMaps;
+				if(!words)return 255;
+				const auto *at=words+(backgroundIndex?0:8192)+cell*2;const int word=at[0]|at[1]<<8;
+				if(i.tileNumber!=(word&1023) || i.palette!=((word>>10)&7))return 255;
+				return i.heightOffset+offset;
+			}
+		}
+		bool observed=false;
+		for(int p=0;p<2;++p){const auto &d=m->roomDiagnostics->cells[p*4096+cell];
+			if(d.heightConflict)return 255;
+			if(d.floorId<0 || d.wall || !d.planeObserved)continue;
+			// Opposite physical planes may legitimately have different bases
+			// (bridge/underpass). The map's selected offset identifies this BG
+			// usage; only a matching occupied plane can attest that selection.
+			if(m->planeOffsets[p][cell]==offset && d.floorBase==offset)observed=true;
+		}
+		return observed?i.heightOffset+offset:255;
+	};
 	// Selection is immutable between the observation and splitting passes.
 	// Retain exact per-pixel decisions for this invocation only (including door
 	// masks/source-room ownership), not a camera/animation-sensitive scene cache.
@@ -4429,7 +5440,7 @@ inline void S9xRemasterApplyDungeonHeightMap (RemasterFrame &frame,
 	// walking the pixels again. Original instances remain unchanged until the end.
 	const bool directProjection=retained!=nullptr;
 	auto visit = [&] (std::vector<RemasterFramePixel> &pixels, bool assign,
-		std::map<std::tuple<uint32_t, int32_t, uint8_t, int32_t>, uint32_t> &copies) {
+		std::map<std::tuple<uint32_t, int32_t, uint8_t, int32_t, int32_t>, uint32_t> &copies) {
 		if (pixels.size() != static_cast<size_t>(frame.width) * frame.height)
 			return;
 		RemasterLightingTrace::traffic(RemasterLightingTrace::ApplyPublish,pixels.size()*sizeof(RemasterFramePixel),pixels.size()*sizeof(uint32_t));
@@ -4485,15 +5496,18 @@ inline void S9xRemasterApplyDungeonHeightMap (RemasterFrame &frame,
 						auto &c=*slot;
 						if(c.valid && c.tileId==i.tileId && c.tileNumber==i.tileNumber && c.palette==i.palette &&
 							c.priority==i.ppuPriority && c.facing==i.geometryFacing && c.h==i.hFlip && c.v==i.vFlip &&
-							c.hasMetadata==bool(m) && c.role==(m?m->tileRole:RemasterTileRole::Unknown) &&
+								c.hasMetadata==bool(m) && c.role==(m?m->tileRole:RemasterTileRole::Unknown) && c.supportRole==supportInstanceRoles[originalId-1] &&
+								c.inputBase==i.heightOffset && c.decisions[pixelDependent?pixel.tilePixel:0].supportedFloor==supportedFloorAt(pixel,x,y,c.decisions[pixelDependent?pixel.tilePixel:0].offset) &&
 							c.group==i.assetGroup && c.localHeight==hasLocal && c.local==local)++retained->hits;
 						else {
 							++retained->misses;++retained->builds;++c.generation;c.valid=true;c.tileId=i.tileId;c.tileNumber=i.tileNumber;
 							c.palette=i.palette;c.priority=i.ppuPriority;c.facing=i.geometryFacing;c.h=i.hFlip;c.v=i.vFlip;
-							c.hasMetadata=bool(m);c.role=m?m->tileRole:RemasterTileRole::Unknown;c.group=i.assetGroup;c.localHeight=hasLocal;c.local=local;
+								c.hasMetadata=bool(m);c.role=m?m->tileRole:RemasterTileRole::Unknown;c.supportRole=supportInstanceRoles[originalId-1];c.group=i.assetGroup;c.localHeight=hasLocal;c.local=local;
+								c.inputBase=i.heightOffset;
 							for(int p=0;p<(pixelDependent?64:1);++p) {
 								auto sample=pixel;sample.tilePixel=uint8_t(p);auto &d=c.decisions[p];
 								d.offset=offsetAt(sample,x,y);d.floor=floorAt(sample,x,y);
+								d.supportedFloor=supportedFloorAt(sample,x,y,d.offset);
 								const auto *b=borderAt(sample,x,y);d.border=b!=nullptr;d.directions=b?b->directions:0;
 							}
 							if(!pixelDependent)c.decisions.fill(c.decisions[0]);
@@ -4509,6 +5523,7 @@ inline void S9xRemasterApplyDungeonHeightMap (RemasterFrame &frame,
 #endif
 				if(auto *t=RemasterLightingTrace::current())t->projectionDecisions++;
 				decision.offset=offsetAt(pixel,x,y);decision.floor=floorAt(pixel,x,y);
+				decision.supportedFloor=supportedFloorAt(pixel,x,y,decision.offset);
 				const auto *border=borderAt(pixel,x,y);decision.border=border!=nullptr;decision.directions=border?border->directions:0;
 #ifndef ALTTP_TEST_REFERENCE_SPATIAL_SELECTION
 				if(!pixelDependent){last.cell=cell;last.room=room;last.decision=decision;}
@@ -4544,18 +5559,20 @@ inline void S9xRemasterApplyDungeonHeightMap (RemasterFrame &frame,
 					first = offset;
 					firstBorderDirections[originalId - 1] = borderDirections;
 					firstFloor[originalId - 1] = floor;
+					firstSupportedFloor[originalId-1]=decision.supportedFloor;
 				}
 				if(!directProjection)continue;
 			}
-			if (offset == first && borderDirections == firstBorderDirections[originalId - 1] && floor == firstFloor[originalId - 1])
+			if (offset == first && borderDirections == firstBorderDirections[originalId - 1] && floor == firstFloor[originalId - 1] && decision.supportedFloor==firstSupportedFloor[originalId-1])
 				continue;
-			const auto key = std::make_tuple(originalId, offset, borderDirections, floor);
+			const auto key = std::make_tuple(originalId, offset, borderDirections, floor, decision.supportedFloor);
 			auto found = copies.find(key);
 			if (found == copies.end())
 			{
 				RemasterFrameTileInstance copy = frame.tileInstances[originalId - 1];
 				copy.hasPlacementHeight = false;
 				copy.heightOffset += offset;
+				copy.supportedFloorBase=decision.supportedFloor;
 				if (border) assignBorderHeight(copy, borderDirections);
 				assignFloorHeight(copy,originalId-1,offset,floor);
 				frame.tileInstances.push_back(copy);
@@ -4564,7 +5581,7 @@ inline void S9xRemasterApplyDungeonHeightMap (RemasterFrame &frame,
 			pixel.instanceId = found->second;
 			}
 	};
-	std::map<std::tuple<uint32_t, int32_t, uint8_t, int32_t>, uint32_t> copies;
+	std::map<std::tuple<uint32_t, int32_t, uint8_t, int32_t, int32_t>, uint32_t> copies;
 	visit(frame.mainPixels, false, copies);
 	visit(frame.subPixels, false, copies);
 	for(auto &pixels:frame.observedBgPixels)visit(pixels,false,copies);
@@ -4577,6 +5594,8 @@ inline void S9xRemasterApplyDungeonHeightMap (RemasterFrame &frame,
 		if (firstOffset[i] != 255)
 		{
 			frame.tileInstances[i].heightOffset += firstOffset[i];
+			if(frame.tileInstances[i].source==RemasterSourceType::Background && frame.tileInstances[i].sourceIndex==backgroundIndex)
+				frame.tileInstances[i].supportedFloorBase=firstSupportedFloor[i];
 			if (firstBorderDirections[i] != 255 && firstBorderDirections[i])
 				assignBorderHeight(frame.tileInstances[i], firstBorderDirections[i]);
 			assignFloorHeight(frame.tileInstances[i],i,firstOffset[i],firstFloor[i]);
@@ -4641,8 +5660,18 @@ inline void S9xRemasterApplyDungeonHeightMap (RemasterFrame &frame,
 	}
 	}
 
+	if (backgroundIndex == 1) // BG1 must not offset actors a second time.
+		S9xRemasterApplyDungeonActorHeights(frame, context, map, sourceRoomMap);
+}
+
+// Use the live physical scene in mainPixels (temporarily swapped in by EndFrame).
+// Link's attested parts inherit support even if sub-only or completely occluded.
+inline void S9xRemasterApplyDungeonActorHeights (RemasterFrame &frame,
+	const RemasterDungeonFloorContext &context, const RemasterDungeonHeightMap &map,
+	const RemasterDungeonHeightMap *sourceRoomMap)
+{
+	if (map.roomIndex != context.roomIndex) return;
 	// Ground-supported OAM art follows the solved cell beneath the assembled
-	if (backgroundIndex != 1) return; // BG1 geometry must not offset actors twice.
 	// visible object. This is spatial rather than priority-based: ALTTP reuses
 	// both artwork and OAM priorities on different visual floors.
 	// LinkOam_Main reserves 12 entries at byte offset 0xe0 or 0x190 for
@@ -4663,7 +5692,21 @@ inline void S9xRemasterApplyDungeonHeightMap (RemasterFrame &frame,
 				if (linkBlock >= 0 && linkBlock != block) { linkBlock = -1; break; }
 				linkBlock = block;
 			}
-	const int32_t linkOffset = S9xRemasterLinkFloorHeight(context, map);
+	const auto isLinkPart = [linkBlock](const RemasterFrameTileInstance &i) {
+		return linkBlock >= 0 && i.source == RemasterSourceType::Object &&
+			i.sourceIndex >= linkBlock && i.sourceIndex < linkBlock + 12;
+	};
+	const int32_t linkOffset = linkBlock < 0 ? 255 : S9xRemasterLinkFloorHeight(context, map);
+	bool needsBounds = false;
+	for (auto &i : frame.tileInstances)
+		if (isLinkPart(i)) {
+			if (linkOffset != 255) i.heightOffset += linkOffset;
+		} else if (i.source == RemasterSourceType::Object && i.sourceIndex < 128) {
+			needsBounds = true;
+		}
+	// Static BG preparation has no OBJ instances. A Link-only live frame also
+	// needs no screen-space contact scan: all its parts use the gameplay anchor.
+	if (!needsBounds) return;
 	struct Bounds { int x0 = 10000, y0 = 10000, x1 = -1, y1 = -1; };
 	std::vector<Bounds> objectBounds(frame.tileInstances.size());
 	for (uint32_t y = 0; y < frame.height; y++)
@@ -4777,12 +5820,7 @@ inline void S9xRemasterApplyDungeonHeightMap (RemasterFrame &frame,
 	for (size_t i = 0; i < objectBounds.size(); i++)
 	{
 		auto &instance = frame.tileInstances[i];
-		if (instance.source == RemasterSourceType::Object && linkBlock >= 0 &&
-			instance.sourceIndex >= linkBlock && instance.sourceIndex < linkBlock + 12)
-		{
-			if (linkOffset != 255) instance.heightOffset += linkOffset;
-			continue; // Unknown Link support must not fall back to a part's floor.
-		}
+		if (isLinkPart(instance)) continue; // Unknown Link support never falls back to a part's floor.
 		if(instance.source==RemasterSourceType::Object && instance.sourceIndex<128 &&
 			followerRoot[instance.sourceIndex]>=0 && map.roomDiagnostics) {
 			const int root=followerRoot[instance.sourceIndex];
@@ -5888,6 +6926,13 @@ inline bool S9xDeserializeRemasterFrame (const std::vector<uint8_t> &bytes, Rema
 			if(instance.savedPlacementOffset < -32767 || instance.savedPlacementOffset > 32767 ||
 				(instance.savedPlacementOffsetStatus<2 && instance.savedPlacementOffset!=0))return false;
 		}
+		if(result.schemaVersion>=47) {
+			uint32_t bits;if(!input.ReadU32(bits))return false;
+			std::memcpy(&instance.supportedFloorBase,&bits,sizeof(bits));
+			if(instance.supportedFloorBase!=255 && (instance.supportedFloorBase < -32767 ||
+				instance.supportedFloorBase > 32767 || instance.supportedFloorBase!=instance.heightOffset ||
+				instance.source!=RemasterSourceType::Background || instance.sourceIndex>1))return false;
+		}
 	}
 	result.lights.resize(lightCount);
 	for (RemasterFrameLight &light : result.lights)
@@ -5945,6 +6990,20 @@ inline bool S9xDeserializeRemasterFrame (const std::vector<uint8_t> &bytes, Rema
 				if(!input.ReadU32(id)||!id||id>result.tileInstances.size()||!input.ReadU16(at.area)||at.area>321||
 					!input.ReadU8(at.background)||at.background>1||!input.ReadU16(at.x)||!input.ReadU16(at.y)||
 					!result.contextLocations.emplace(id,at).second)return false;
+			}
+			continue;
+		}
+		if (tag == 0x3146424fu) { // OBF1: authored overworld backdrop floors
+			uint32_t count;
+			if (result.schemaVersion < 46 || !result.area.valid() || result.area.id < 320 || result.area.id > 321 ||
+				!result.overworldBackdropFloors.empty() || !input.ReadU32(count) || !count ||
+				count > size_t((result.width + 14) / 8) * ((result.height + 14) / 8)) return false;
+			for (uint32_t i = 0; i < count; ++i) {
+				RemasterContextLocation at; at.area = result.area.id; at.background = 1;
+				uint16_t bits;
+				if (!input.ReadU16(at.x) || !input.ReadU16(at.y) || !input.ReadU16(bits) ||
+					at.x > 8191 || at.y > 8191 || bits == 0x8000 ||
+					!result.overworldBackdropFloors.emplace(at, static_cast<int16_t>(bits)).second) return false;
 			}
 			continue;
 		}
@@ -6039,10 +7098,8 @@ inline bool S9xReadRemasterFrame (const std::string &path, RemasterFrame &frame)
 	return (input.good() || input.eof()) && S9xDeserializeRemasterFrame(bytes, frame);
 }
 
-// ALTTP's outdoor color-zero backdrop is visible ground between transparent
-// foliage pixels. It has no decoded tile to author or select. Keep this a
-// provisional surface, never authored object/terrain coverage. Lighting can
-// recover a signed placement base separately from same-cell BG2 evidence.
+// ALTTP's outdoor color-zero backdrop has no decoded tile. Eligible exposed
+// pixels can receive separately authored floor geometry, or provisional ground.
 inline bool S9xRemasterFrameBackdropGroundAt (
 	const RemasterFrame &frame, size_t offset, bool useScene = false)
 {
@@ -6246,7 +7303,9 @@ inline std::pair<int, int> S9xRemasterFrameHeightRange (const RemasterFrame &fra
 		const RemasterFrameTileInstance &instance = frame.tileInstances[pixel.instanceId - 1];
 		const RemasterFrameAssetMetadata *metadata = byInstance[pixel.instanceId - 1];
 		if (S9xRemasterInstanceGeometryUnresolved(instance)) continue;
-		if ((!metadata || !metadata->hasHeight) && !instance.hasPlacementHeight && !instance.heightOffset)
+		if ((!metadata || !metadata->hasHeight) && !instance.hasPlacementHeight && !instance.heightOffset &&
+			!S9xRemasterPixelHasSolvedFloor(frame,pixel,
+				frame.profileRomSha256=="66871d66be19ad2c34c927d6b14cd8eb6fc3181965b6e517cb361f7316009cfb"))
 			continue;
 		const int localHeight = instance.hasPlacementHeight ? instance.placementHeight[pixel.tilePixel] :
 			(metadata && metadata->hasHeight ? metadata->height[pixel.tilePixel] : 0);
@@ -6560,6 +7619,7 @@ inline bool S9xSerializeRemasterFrame (const RemasterFrame &frame, std::vector<u
 	}
 	for (const RemasterFrameTileInstance &instance : frame.tileInstances)
 	{
+		if(frame.schemaVersion<47 && instance.supportedFloorBase!=255)return false;
 		if (instance.heightOffset < -32767 || instance.heightOffset > 32767) return false;
 		RemasterFrameSerialization::TileId(bytes, instance.tileId);
 		RemasterFrameSerialization::U8(bytes, static_cast<uint8_t>(instance.source));
@@ -6616,6 +7676,7 @@ inline bool S9xSerializeRemasterFrame (const RemasterFrame &frame, std::vector<u
 		RemasterFrameSerialization::U8(bytes,instance.savedPlacementOffsetStatus);
 		RemasterFrameSerialization::U32(bytes,static_cast<uint32_t>(instance.savedPlacementOffset));
 		}
+		if(frame.schemaVersion>=47)RemasterFrameSerialization::U32(bytes,static_cast<uint32_t>(instance.supportedFloorBase));
 	}
 	for (const RemasterFrameLight &light : frame.lights)
 	{
@@ -6715,6 +7776,19 @@ inline bool S9xSerializeRemasterFrame (const RemasterFrame &frame, std::vector<u
 			RemasterFrameSerialization::U32(bytes,entry.first);RemasterFrameSerialization::U16(bytes,entry.second.area);
 			RemasterFrameSerialization::U8(bytes,entry.second.background);
 			RemasterFrameSerialization::U16(bytes,entry.second.x);RemasterFrameSerialization::U16(bytes,entry.second.y);
+		}
+	}
+	if (!frame.overworldBackdropFloors.empty()) {
+		if (frame.schemaVersion < 46 || frame.area.id < 320 || frame.area.id > 321 ||
+			frame.overworldBackdropFloors.size() > size_t((frame.width + 14) / 8) * ((frame.height + 14) / 8)) return false;
+		RemasterFrameSerialization::U32(bytes, 0x3146424fu);
+		RemasterFrameSerialization::U32(bytes, uint32_t(frame.overworldBackdropFloors.size()));
+		for (const auto &entry : frame.overworldBackdropFloors) {
+			const auto &at = entry.first;
+			if (at.area != frame.area.id || at.background != 1 || at.x > 8191 || at.y > 8191 || entry.second == -32768) return false;
+			RemasterFrameSerialization::U16(bytes, at.x);
+			RemasterFrameSerialization::U16(bytes, at.y);
+			RemasterFrameSerialization::U16(bytes, uint16_t(entry.second));
 		}
 	}
 	if (frame.offscreenRepresentativeEmitters < -1 || frame.offscreenRepresentativeEmitters > 8 ||

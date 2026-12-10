@@ -1,0 +1,691 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Dungeon height trace</title>
+<style>
+  :root { color-scheme:dark; font:15px system-ui; background:#151920; color:#ecf1f7 }
+  body { margin:1.2rem } h1 { margin-bottom:.3rem } h2 { font-size:1.08rem }
+  p { margin:.6rem 0 } label { display:inline-block; margin:.3rem .55rem .3rem 0 }
+  input, select, button { font:inherit } button { cursor:pointer }
+  #step { display:block; width:100%; margin:.5rem 0 } #event { display:block; min-height:3em }
+  main { display:flex; gap:1.2rem; flex-wrap:wrap; align-items:flex-start }
+  #maps { display:flex; gap:.65rem; flex:1 1 680px; max-width:1120px }
+  figure { flex:1 1 0; min-width:0; margin:0 } figcaption { margin:.3rem 0 }
+  canvas { width:100%; max-width:768px; image-rendering:pixelated; background:#252c36; display:block; cursor:crosshair }
+  aside { flex:1 1 320px; max-width:540px } pre { white-space:pre-wrap; overflow-wrap:anywhere; margin:.55rem 0 }
+  #history { max-height:15em; overflow:auto } #history button { display:block; text-align:left; margin:2px 0 }
+  #problems { max-width:100% } .muted { color:#b2bfce } .legend { font-size:.92rem }
+  #analysis { overflow-wrap:anywhere }
+  .warn { color:#ffaeaa }
+</style>
+<h1 id="title">Dungeon height trace</h1>
+<p id="analysis" class="muted" hidden></p>
+<p id="info" class="muted"></p>
+<section aria-label="Timeline">
+  <button id="start" type="button">Start</button>
+  <button id="back" type="button" aria-label="Previous decision">−1</button>
+  <button id="play" type="button">Play</button>
+  <button id="forward" type="button" aria-label="Next decision">+1</button>
+  <button id="end" type="button">End</button>
+  <label>Stage <select id="stages"></select></label>
+  <input id="step" type="range" min="0" value="0" aria-label="Solver decision">
+  <output id="event" for="step"></output>
+</section>
+<main>
+  <div style="flex:1 1 680px;max-width:1120px">
+    <label>Layers <select id="layers"><option value="both">Both, side by side</option><option value="room">Both, full-room BG ordering</option><option value="gameplay">Both, gameplay composite (captured viewport)</option><option value="combined">Both, raw tile-priority preview</option><option value="0">BG1</option><option value="1">BG2</option></select></label>
+    <label>Overlay <select id="overlay">
+      <option value="problems">Problems</option><option value="types">Metadata type</option><option value="solverTypes">Solver surface classification</option><option value="bases">Placement base (timeline)</option>
+      <option value="height">Published height (final)</option><option value="normal">Published normals (final)</option>
+      <option value="local">Solver local height</option><option value="authoredNormal">Authored normals</option>
+      <option value="owner">Winning BG</option>
+      <option value="reachability">Reachability by BG</option>
+      <option value="collision0">Collision plane 0</option><option value="collision1">Collision plane 1</option><option value="art">Room art</option>
+    </select></label>
+    <label><input type="checkbox" id="paths" checked> Show traced paths</label>
+    <div id="maps">
+      <figure id="bg1"><figcaption>BG1 · 64 × 64</figcaption><canvas id="map1" width="512" height="512" tabindex="0" aria-label="BG1 room map"></canvas></figure>
+      <figure id="bg2"><figcaption>BG2 · 64 × 64</figcaption><canvas id="map2" width="512" height="512" tabindex="0" aria-label="BG2 room map"></canvas></figure>
+    </div>
+    <p id="legend" class="legend"></p>
+    <p id="orderNote" class="muted"></p>
+    <p class="muted">Click a pixel to inspect its winning tile, then use the arrow keys to move within that BG. Shift-click in either full-room stack to inspect the other BG. Use side by side to see problems on hidden tiles. Yellow follows the current trace step; support routes use the colors in Wall support sources.</p>
+  </div>
+  <aside>
+    <h2>Problems</h2>
+    <p id="counts" class="muted"></p>
+    <label>Filter <select id="filter"></select></label>
+    <select id="problems" aria-label="Problem tile" size="6"></select>
+    <h2>Selected tile</h2>
+    <form id="lookup">
+      <label>BG <select id="bg"><option value="0">1</option><option value="1">2</option></select></label>
+      <label>X <input required id="x" type="number" value="0" min="0" max="63"></label>
+      <label>Y <input required id="y" type="number" value="0" min="0" max="63"></label>
+      <button>Find</button>
+    </form>
+    <pre id="detail"></pre>
+    <h2>Wall support sources</h2>
+    <p id="wallSupportNote" class="muted"></p>
+    <div id="wallSupports"></div>
+    <h2>Recorded decisions for this tile</h2>
+    <p class="muted">Click a decision to jump to it. Decisions after the cursor are dimmed.</p>
+    <div id="history"></div>
+  </aside>
+</main>
+<script>
+'use strict';
+const data = /* ROOM HEIGHT DATA */;
+const ui = Object.fromEntries([...document.querySelectorAll('[id]')].map(el => [el.id, el]));
+const analysis = null /* ROOM HEIGHT ANALYSIS */;
+const reachability = data.reachability ?? (null /* ROOM REACHABILITY DATA */);
+if (analysis) {
+  ui.analysis.textContent=`Build location: ${analysis.buildLocation} · Analyzed: ${analysis.timestamp}`;
+  ui.analysis.hidden=false;
+}
+const canvases = [ui.map1, ui.map2], figures = [ui.bg1, ui.bg2];
+const ctx = canvases.map(c => c.getContext('2d'));
+const isStacked = () => ui.layers.value==='combined' || ui.layers.value==='room';
+const bothLayers = () => isStacked() || ['both','gameplay'].includes(ui.layers.value);
+const singleCanvas = () => isStacked() || ui.layers.value==='gameplay';
+const viewport = data.viewport;
+const roomComposition = data.roomComposition;
+ui.layers.querySelector('option[value="gameplay"]').disabled = !viewport;
+ui.layers.querySelector('option[value="room"]').disabled = !roomComposition;
+const surface = ['Unknown','Floor','Wall','Obstacle','Stair','Doorway','Closed door','Out of bounds'];
+const roles = ['Unknown','Floor','Wall','Wall corner','Obstacle','Stair top','Stair bottom','Other','Door','Particle','Doorway','Out of bounds'];
+const claims = ['Not evaluated','Solved','Unanchored','Conflict','Unsupported'];
+const eventNames = ['Stage','Movement seed','Occupied support reached','Structural seam','Physical constraint',
+  'Physical root','Physical traversal','Physical cycle','Physical datum','Physical result','Wall candidate',
+  'Wall seam','Wall floor contact','Wall equation','Wall root','Wall traversal','Wall cycle','Wall datum vote',
+  'Wall equation result','Visual claim','Visual publication','Boundary sheet seam','Peer shell contact',
+  'Rejected structural seam','Terminal fold','Wall excluded','Structural node admitted','Wall ownership join'];
+const E = Object.fromEntries(eventNames.map((name,i) => [name,i]));
+const problems = [
+  [2,'Wall has no applied offset','#ff536f'], [16,'Conflicting evidence','#ff2480'],
+  [4,'Missing authored height','#ffe064'], [8,'Missing authored normals','#a989ff'],
+  [1,'Not reached by height solve','#ffb054'], [32,'Unknown metadata role','#60d8ee'],
+  [64,'Alternate source not proven for structural solve','#7bd98a']
+];
+const surfaceColors = ['#59616d','#51cc7e','#518fff','#eda342','#54c9cf','#d3af65','#8d617f','#96a993'];
+const roleColors = ['#59616d','#51cc7e','#518fff','#8590ef','#eda342','#54c9cf','#7fbfcd','#b1b1b1','#8d617f','#e2d490','#d3af65','#96a993'];
+const metadataRole = tile => tile[28] ?? tile[3];
+const where = pos => pos < 0 ? '—' : `BG${1+(pos>>12)} (${pos%64},${(pos>>6)%64})`;
+const hex = n => `0x${n.toString(16).toUpperCase()}`;
+const value = n => n ?? 'unknown';
+const posEvents = Array.from({length:8192}, () => []);
+const everReached = new Uint8Array(8192);
+const flags = new Uint8Array(8192);
+let selected = -1, cursor = 0, timer = null, renderedOverlay = '';
+const parents = new Map();
+const wallPasses = new Map(), wallPassByTile = new Map();
+const tileFoldVotes = new Map();
+const supportColors = ['#63eeff','#ff76cf','#a8ef72','#bbacff','#ffae67'];
+let supportGroups = [], supportParents = new Map(), focusedSupport = -1;
+const bases = new Array(8192).fill(null), reached = new Uint8Array(8192);
+const last = data.events.length;
+const roomID = data.room.toString(16).toUpperCase().padStart(3,'0');
+ui.title.textContent = document.title = `Room 0x${roomID} · Dungeon height trace`;
+ui.info.textContent = `Frame ${data.frame} · Link (${data.link[0]}, ${data.link[1]}), collision plane ${data.link[2]} · Configured stair fallback ${data.fallbackRise} · ${['No visible-wall pass','Viewport-based wall publication','Complete-room wall publication'][data.wallScope]}.`;
+if (data.events.some(e => e[0] === E.Stage && e[6] === 'Experimental wall solver: cardinal tile offsets')) {
+  ui.info.textContent += ' Experimental wall solver: cardinal tile offsets.';
+}
+if (data.reviewMapActive) ui.info.textContent += ' A compiled review map was active; the trace shows the regenerated runtime maps.';
+if (data.truncated) { ui.info.textContent += ' Event limit reached: late decisions and visit coverage are incomplete.'; ui.info.classList.add('warn'); }
+ui.step.max = last;
+ui.stages.add(new Option('Start of trace',0));
+for (const [index,e] of data.events.entries()) {
+  const [kind,pass,a,b,,extra,reason] = e;
+  if (kind === E.Stage) ui.stages.add(new Option(`${pass ? `Pass ${pass} · ` : ''}${reason}`,index+1));
+  if (a >= 0) posEvents[a].push(index);
+  if (b >= 0 && b !== a) posEvents[b].push(index);
+  if (kind === E['Occupied support reached'] || kind === E['Wall candidate'] || kind === E['Physical result'] ||
+      kind === E['Structural node admitted']) everReached[a] = 1;
+  if (kind === E['Wall traversal'] && b >= 0) everReached[b] = 1;
+  if (kind === E['Boundary sheet seam']) { everReached[a] = 1; everReached[b] = 1; }
+  if (kind === E['Visual claim'] && extra !== 0) everReached[a] = 1;
+  if (kind === E['Terminal fold'] && (reason === 'Incoming tile fold vote' || reason === 'Tangent tile fold vote')) {
+    const key = pass * 8192 + a;
+    if (!tileFoldVotes.has(key)) tileFoldVotes.set(key, []);
+    tileFoldVotes.get(key).push({to:b, index});
+  }
+  if (kind === E['Terminal fold'] && reason === 'Independent tile fold arms agree') {
+    // A terminal fold consumes its neighboring runs' support. Those runs
+    // cannot use the fold as a path to the other run's floor contacts.
+    const graph = wallPasses.get(pass);
+    const votes = tileFoldVotes.get(pass * 8192 + a);
+    if (graph && votes) graph.edges.set(a, [...(graph.edges.get(a) || []), ...votes]);
+  }
+  if (a >= 0 && (kind === E['Wall candidate'] || kind === E['Wall floor contact'] ||
+      kind === E['Wall ownership join'] || kind === E['Wall equation'])) {
+    if (!wallPasses.has(pass)) wallPasses.set(pass,{edges:new Map(),anchors:new Map()});
+    const graph=wallPasses.get(pass);
+    wallPassByTile.set(a,pass);
+    if (kind === E['Wall floor contact'] && b >= 0) {
+      if (!graph.anchors.has(a)) graph.anchors.set(a,[]);
+      graph.anchors.get(a).push(index);
+    } else if (b >= 0) {
+      wallPassByTile.set(b,pass);
+      for (const [from,to] of [[a,b],[b,a]]) {
+        if (!graph.edges.has(from)) graph.edges.set(from,[]);
+        graph.edges.get(from).push({to, index});
+      }
+    }
+  }
+}
+for (const [pos,tile] of data.tiles.entries()) {
+  // Empty tiles have no surface to solve. They stay selectable but do not
+  // inflate the unvisited count. Classification alone is not a solver visit.
+  flags[pos] = (tile[5] & ~32) | (tile[4] && !metadataRole(tile) ? 32 : 0) |
+    (tile[4] && !everReached[pos] && !data.truncated ? 1 : 0);
+}
+ui.filter.add(new Option('All problems',0));
+for (const [bit,label] of problems) ui.filter.add(new Option(label,bit));
+
+function describe(e) {
+  const [kind,pass,a,b,v,x,why,owner] = e;
+  const prefix = `${pass ? `Pass ${pass} · ` : ''}${eventNames[kind]}`;
+  if (kind === E.Stage) return `${prefix}: ${why}`;
+  const location = ` · ${where(a)}${b>=0 ? ` → ${where(b)}` : ''}`;
+  let detail = '';
+  switch (kind) {
+    case E['Movement seed']: case E['Occupied support reached']: detail = `component ${v}, collision plane ${x}`; break;
+    case E['Structural node admitted']: detail = `node ${v}, collision plane ${x}`; break;
+    case E['Structural seam']: case E['Peer shell contact']: detail = `base Δ ${value(v)}, collision plane ${x}`; break;
+    case E['Rejected structural seam']: detail = `collision plane ${x}`; break;
+    case E['Terminal fold']: detail = owner === undefined ? `base ${value(v)}` :
+        `base vote ${value(v)}, collision plane ${x}, wall support owner ${owner}`; break;
+    case E['Physical constraint']: detail = `base Δ ${value(v)} (component representatives)`; break;
+    case E['Physical traversal']: case E['Wall traversal']: detail = `relative base ${v}, signed Δ ${x}`; break;
+    case E['Wall cycle']: case E['Physical cycle']: detail = `proposed ${v}, already ${x}`; break;
+    case E['Physical datum']: detail = `subtract ${value(v)}; ${x} support node(s)`; break;
+    case E['Physical result']: detail = `placement base ${value(v)}${x ? '' : ' (terminal assignment)'}`; break;
+    case E['Wall candidate']: detail = `ROM template ${hex(v)}, downhill mask ${hex(x)}`; break;
+    case E['Wall seam']: detail = `${x&0x10000 ? 'admitted' : 'rejected'}, ${x&0x20000 ? 'tile base Δ' : 'pixel step'} ${v}, lanes ${hex(x&255)}, raw lanes ${hex(x>>8&255)}`; break;
+    case E['Wall floor contact']: detail = `floor base ${v}, collision plane ${x}${owner===undefined?'':`, wall support owner ${owner}`}`; break;
+    case E['Wall equation']: detail = `base Δ ${value(v)}`; break;
+    case E['Wall datum vote']: detail = `vote ${v}, previous ${x === -2147483648 ? 'none' : x}`; break;
+    case E['Wall equation result']: case E['Visual claim']: case E['Visual publication']: detail = `base ${value(v)}`; break;
+  }
+  return `${prefix}${location}${detail ? ` · ${detail}` : ''}${why ? ` · ${why}` : ''}`;
+}
+
+function replay(index) {
+  if (index < cursor) { cursor=0; bases.fill(null); reached.fill(0); parents.clear(); }
+  while (cursor < index) {
+    const [kind,pass,a,b,v,x,reason] = data.events[cursor++];
+    if (kind === E.Stage && reason.endsWith('trace reachable support')) {
+      const start=reason.startsWith('BG2') ? 4096 : 0;
+      bases.fill(null,start,start+4096);
+    }
+    if (kind === E['Physical traversal'] || kind === E['Wall traversal']) {
+      if (a>=0 && b>=0) parents.set(pass*8192+b,a);
+      if (b>=0) reached[b]=1;
+    }
+    if ((kind === E['Occupied support reached'] || kind === E['Wall candidate'] || kind === E['Structural node admitted'] || kind === E['Physical root'] ||
+      kind === E['Physical result'] || kind === E['Visual claim'] || kind === E['Boundary sheet seam']) && a>=0) reached[a]=1;
+    if (kind === E['Boundary sheet seam'] && b>=0) reached[b]=1;
+    if (kind === E['Physical result'] || (kind === E['Visual publication'] && reason.startsWith('Published'))) bases[a]=v;
+  }
+}
+
+const rgba = color => [color&31,(color>>5)&31,(color>>10)&31].map(c => Math.round(c*255/31));
+const color = code => [parseInt(code.slice(1,3),16),parseInt(code.slice(3,5),16),parseInt(code.slice(5,7),16)];
+const palette = data.palette?.map(rgba), types = surfaceColors.map(color);
+const metadataColors = roleColors.map(color);
+const bounds = [Infinity,-Infinity];
+for (const tile of data.tiles) for (const h of tile[24] || []) if (h !== null) {
+  bounds[0]=Math.min(bounds[0],h); bounds[1]=Math.max(bounds[1],h);
+}
+const heightColor = (h,min,max) => {
+  const q = Math.max(0,Math.min(1,(h-min)/Math.max(1,max-min)));
+  return [70+185*q,110+120*q,230-172*q];
+};
+const viewportBounds = [Infinity,-Infinity];
+for (const h of viewport?.heightField ?? []) if (h!==null) {
+  viewportBounds[0]=Math.min(viewportBounds[0],h);
+  viewportBounds[1]=Math.max(viewportBounds[1],h);
+}
+const missing = [65,45,78];
+const background = ctx.map(c => c.createImageData(512,512));
+const stacked = ctx[0].createImageData(512,512);
+const topPixel = new Int32Array(512*512);
+let stackedOverlay = '';
+const placementAt = pixel => (pixel>>18)*4096+((pixel>>12)&63)*64+((pixel>>3)&63);
+const gameplay = viewport ? ctx[0].createImageData(viewport.width,viewport.height) : null;
+
+const reachClasses = [
+  ['Reached', '#35c894'], ['Open, not reached', '#e3a454'],
+  ['No open floor support', '#6b7484'], ['Floor ownership unclear', '#b48be0'],
+  ['Connected floor support', '#4ab6e5']
+];
+const connectedFloors=new Set((reachability?.connectedFloors ?? []).map(([pos,plane])=>pos*2+plane));
+let reachMasks;
+function movementMasks() {
+  if (reachMasks) return reachMasks;
+  if (reachability) return reachMasks=reachability.bodyCells.map(cells=>{
+    const mask=new Uint8Array(4096);
+    for (const cell of cells) mask[cell]=1;
+    return mask;
+  });
+  reachMasks=[new Uint8Array(4096),new Uint8Array(4096)];
+  const [startX,startY,plane]=data.link;
+  if (!reachMasks[plane] || startX<0 || startX>496 || startY<0 || startY>487) return reachMasks;
+  const attr=(x,y)=>data.tiles[(y>>3)*64+(x>>3)][14+plane];
+  const moves=[
+    [0,-1,[[0,8],[8,8],[15,8]]], [0,1,[[8,24],[0,24],[15,24]]],
+    [-1,0,[[0,8],[0,16],[0,23]]], [1,0,[[15,8],[15,16],[15,23]]]
+  ];
+  // Match the cardinal leading-edge checks in alttp_collision_reachability.py.
+  const seen=new Uint8Array(512*512), queue=[startY*512+startX];
+  seen[queue[0]]=1;
+  for (let i=0;i<queue.length;i++) {
+    const x=queue[i]&511,y=queue[i]>>9;
+    for (const px of [x,x+15]) for (const py of [y+8,y+23]) {
+      const a=attr(px,py);
+      if (a===0 || (a>=0x80 && a<=0x8f)) reachMasks[plane][(py>>3)*64+(px>>3)]=1;
+    }
+    const center=attr(x+8,y+16);
+    for (const [dx,dy,samples] of moves) {
+      const nx=x+dx,ny=y+dy,key=ny*512+nx,axis=dx!==0?1:0;
+      if (nx<0 || nx>496 || ny<0 || ny>487 || seen[key]) continue;
+      if (center>=0x80 && center<=0x8f && (center&1)!==axis) continue;
+      const legal=samples.every(([sx,sy])=>{
+        const a=attr(nx+sx,ny+sy);
+        return a===0 || (a>=0x80 && a<=0x8f && (a&1)===axis);
+      });
+      if (legal) { seen[key]=1; queue.push(key); }
+    }
+  }
+  return reachMasks;
+}
+
+function isPlacedFloor(t) {
+  return t[4]>0 && metadataRole(t)===1;
+}
+
+function floorForPlane(cell,plane) {
+  const lower=data.tiles[cell], upper=data.tiles[cell+4096];
+  // A placed apron can borrow the physical datum recorded in the other BG.
+  const apronPlane=lower[30];
+  if (apronPlane===plane && isPlacedFloor(lower)) return 0;
+  const tiles=[lower,upper];
+  const candidates=tiles.map((t,bg)=>isPlacedFloor(t) && (bg || apronPlane==null)?bg:-1).filter(bg=>bg>=0);
+  if (!candidates.length) return -1;
+  const datumMatches=(t,p)=>t[6]!=null && t[7+p]===t[6] && t[8-p]!==t[6];
+  if (candidates.length===1) {
+    const bg=candidates[0], tile=tiles[bg];
+    // Transparent proxy and non-floor overlays may carry a physical datum,
+    // but are not alternative floor artwork. A base on a blocked plane is
+    // not evidence against the occupied open plane.
+    if (tile[15-plane]===0 && datumMatches(tile,1-plane)) return -1;
+    return tile[16+plane]>=0 || tiles[1-bg][4]===0 ? bg : -1;
+  }
+  const floorAtDatum=p=>{
+    const matches=candidates.filter(bg=>datumMatches(tiles[bg],p));
+    if (matches.length===1) return matches[0];
+    // Two heights can be recorded for the same collision usage. If exactly
+    // one is backed by the peer's distinct lower support, it is underlay art.
+    if (matches.length===2 && upper[6]>lower[6] && upper[8-p]===lower[6] && lower[17-p]>=0) return 1;
+    return -1;
+  };
+  const match=floorAtDatum(plane);
+  if (match>=0) return match;
+  if (candidates.every(bg=>datumMatches(tiles[bg],plane))) return -1;
+  // If one floor belongs to the other elevation, do not lend its reach to
+  // this plane. The peer still needs its own occupied floor evidence.
+  const other=floorAtDatum(1-plane);
+  return other>=0 && tiles[1-other][16+plane]>=0?1-other:-1;
+}
+
+function placementReachability(pos) {
+  const tile=data.tiles[pos], cell=pos&4095, bg=pos>>12;
+  if (!isPlacedFloor(tile)) return -1;
+  const masks=movementMasks();
+  let open=false, ambiguous=false, connected=false;
+  for (let plane=0;plane<2;plane++) {
+    if (tile[14+plane]!==0 && !masks[plane][cell]) continue;
+    const floor=floorForPlane(cell,plane);
+    if (floor===bg) {
+      if (masks[plane][cell]) return 0;
+      open=true;
+    } else if (floor<0) ambiguous=true;
+    if (connectedFloors.has(pos*2+plane) && (floor<0 || floor===bg)) connected=true;
+  }
+  return connected?4:ambiguous?3:open?1:2;
+}
+
+function drawGameplay(overlay) {
+  const c=ctx[0];c.clearRect(0,0,512,512);
+  if (!viewport) return;
+  const pixels=gameplay.data;
+  for (let i=0;i<viewport.rgb.length;i++) {
+    const at=i*4, owner=viewport.owner[i];
+    let rgb;
+    if (overlay==='art') {
+      const word=viewport.rgb[i];rgb=[(word>>10)&31,(word>>5)&31,word&31].map(v=>Math.round(v*255/31));
+    } else if (overlay==='height' && viewport.heightField) {
+      const h=viewport.heightField[i];rgb=h===null?missing:heightColor(h,...viewportBounds);
+    } else if (owner<0) rgb=[49,53,60];
+    else {
+      const pos=placementAt(owner);
+      const offset=(owner&262143)*4;
+      if (overlay==='problems') {
+        const filter=Number(ui.filter.value);
+        const problem=problems.find(([bit])=>flags[pos]&bit && (!filter || filter===bit));
+        rgb=problem?color(problem[2]):[49,53,60];
+      } else if (overlay==='bases') rgb=bases[pos]===null?[107,119,152]:heightColor(bases[pos],-24,64);
+      else rgb=background[owner>>18].data.subarray(offset,offset+3);
+    }
+    pixels.set(rgb,at);pixels[at+3]=255;
+  }
+  for (const dx of [0,-512]) for (const dy of [0,-512]) c.putImageData(gameplay,data.camera[0]+dx,data.camera[1]+dy);
+}
+function drawBackground(overlay) {
+  const reachColors=reachClasses.map(([,ink])=>color(ink));
+  for (let pos=0;pos<8192;pos++) {
+    const t=data.tiles[pos], word=t[0], pixels=background[pos>>12].data;
+    const reach=overlay==='reachability'?reachColors[placementReachability(pos)]:null;
+    const ox=(pos%64)*8,oy=((pos>>6)%64)*8;
+    for (let y=0;y<8;y++) for (let x=0;x<8;x++) {
+      const p=y*8+x, source=(word&0x8000?7-y:y)*8+(word&0x4000?7-x:x);
+      const ink=parseInt(t[23][source],16);
+      let rgb=ink?(palette?.[((word>>10)&7)*16+ink] ?? [ink*17,ink*17,ink*17]):[33,40,49];
+      if (ink && reach) rgb=rgb.map((value,i)=>Math.round(value*.47+reach[i]*.53));
+      if (overlay==='types') rgb=ink?metadataColors[metadataRole(t)]:rgb;
+      if (overlay==='solverTypes') rgb=ink?types[t[2]]:rgb;
+      if (overlay==='owner' && ink) rgb=pos<4096?[85,167,250]:[255,180,74];
+      if (overlay==='height' && ink) rgb=t[24]?.[p]==null?missing:heightColor(t[24][p],...bounds);
+      if (overlay==='normal' && ink) rgb=t[25]?.[p*3]==null?missing:t[25].slice(p*3,p*3+3);
+      if (overlay==='local' && ink) rgb=t[21]?heightColor(t[21][source],-8,32):missing;
+      if (overlay==='authoredNormal' && ink) {
+        rgb=t[22]?t[22].slice(source*3,source*3+3):missing;
+        if (t[22] && !t[20]) {
+          if (word&0x4000) rgb[0]=255-rgb[0];
+          if (word&0x8000) rgb[1]=255-rgb[1];
+        }
+      }
+      if (overlay.startsWith('collision')) {
+        const attr=t[overlay==='collision0'?14:15];
+        rgb=attr===0?[47,123,90]:attr===1?[136,63,78]:heightColor(attr,0,170);
+      }
+      const at=((oy+y)*512+ox+x)*4;
+      pixels[at]=rgb[0]; pixels[at+1]=rgb[1]; pixels[at+2]=rgb[2]; pixels[at+3]=ink?255:0;
+    }
+  }
+  renderedOverlay=overlay;
+}
+
+function drawStacked() {
+  const layerView=ui.layers.value;
+  const overlay=ui.overlay.value;
+  const dynamic=overlay==='problems' || overlay==='bases';
+  const key=`${layerView}/${overlay}`;
+  if (!dynamic && stackedOverlay===key) { ctx[0].putImageData(stacked,0,0);return; }
+  const [main,sub,dx,dy]=layerView==='room'?roomComposition:[3,0,0,0];
+  const a=background[0].data,b=background[1].data, pixels=stacked.data;
+  const filter=Number(ui.filter.value);
+  const accents=data.tiles.map((_,pos)=>{
+    if(overlay==='bases') return bases[pos]!==null?heightColor(bases[pos],-24,64):reached[pos]?[107,119,152]:null;
+    if(overlay!=='problems' || !flags[pos]) return null;
+    const problem=problems.find(([bit])=>flags[pos]&bit && (!filter || filter===bit));
+    return problem?color(problem[2]):null;
+  });
+  for (let y=0;y<512;y++) for (let x=0;x<512;x++) {
+    const pixel=y*512+x, p1=((y+dy)&511)*512+((x+dx)&511), at=pixel*4, aAt=p1*4;
+    const opaque=(a[aAt+3]?1:0)|(b[at+3]?2:0);
+    const enabled=(opaque&main)||(opaque&sub);
+    const preferBG2=!(data.tiles[placementAt(p1)][0]&0x2000) && (data.tiles[placementAt(pixel+262144)][0]&0x2000);
+    const bg2=enabled===2 || (enabled===3 && (preferBG2 || (layerView==='combined' && overlay==='reachability')));
+    const owner=enabled?(bg2?pixel+262144:p1):-1;
+    topPixel[pixel]=owner;
+    const src=bg2?b:a, offset=bg2?at:aAt, accent=owner>=0?accents[placementAt(owner)]:null;
+    for(let channel=0;channel<3;channel++) {
+      const base=owner<0?33:src[offset+channel];
+      pixels[at+channel]=accent?(overlay==='bases'?accent[channel]:base*.44+accent[channel]*.56):base;
+    }
+    pixels[at+3]=255;
+  }
+  stackedOverlay=key;
+  ctx[0].putImageData(stacked,0,0);
+}
+
+function mark(pos, color, inset=0) {
+  if (pos<0) return;
+  const c=ctx[singleCanvas()?0:pos>>12]; c.strokeStyle=color; c.lineWidth=1;
+  const [x,y]=point(pos);
+  for (const dx of [0,-512]) for (const dy of [0,-512]) c.strokeRect(x-3.5+inset+dx,y-3.5+inset+dy,7-2*inset,7-2*inset);
+}
+function point(pos) {
+  const [, ,dx,dy]=ui.layers.value==='room' && pos<4096?roomComposition:[0,0,0,0];
+  return [(pos%64*8-dx+512)%512+4,(((pos>>6)%64)*8-dy+512)%512+4];
+}
+function line(a,b,color) {
+  if (a<0 || b<0 || (!singleCanvas() && (a>>12)!==(b>>12))) { mark(a,color,2); mark(b,color,2); return; }
+  const c=ctx[singleCanvas()?0:a>>12]; c.strokeStyle=color; c.lineWidth=1.5;
+  c.beginPath(); c.moveTo(...point(a)); c.lineTo(...point(b)); c.stroke();
+}
+function drawMaps() {
+  const overlay=ui.overlay.value;
+  if (renderedOverlay!==overlay) drawBackground(overlay);
+  const combined=isStacked();
+  const live=ui.layers.value==='gameplay';
+  if (live) drawGameplay(overlay);
+  else if (combined) drawStacked();
+  else ctx.forEach((c,i) => c.putImageData(background[i],0,0));
+  const filter=Number(ui.filter.value);
+  for (let pos=0;!live && !combined && pos<8192;pos++) {
+    const c=ctx[pos>>12], x=pos%64*8,y=((pos>>6)%64)*8;
+    if (overlay==='problems' && flags[pos]) {
+      const p=problems.find(([bit]) => flags[pos]&bit && (!filter || filter===bit));
+      if (p) { c.fillStyle=`${p[2]}90`; c.fillRect(x,y,8,8); }
+    }
+    if (overlay==='bases' && (bases[pos]!==null || reached[pos])) {
+      c.fillStyle=bases[pos]===null?'#6b7798':`rgb(${heightColor(bases[pos],-24,64).join(',')})`;
+      c.fillRect(x,y,8,8);
+    }
+  }
+  for (const c of ctx) {
+    c.strokeStyle='#ffffff80'; c.lineWidth=1; c.setLineDash([4,4]);
+    for (const dx of [0,-512]) for (const dy of [0,-512]) c.strokeRect(data.camera[0]+dx+.5,data.camera[1]+dy+.5,viewport?.width ?? 256,viewport?.height ?? 224);
+    c.setLineDash([]);
+  }
+  const active=data.events[cursor-1];
+  if (active && ui.paths.checked && !live) {
+    const [kind,pass,a,b,,extra]=active;
+    const rejected=kind===E['Wall cycle'] || kind===E['Physical cycle'] || kind===E['Rejected structural seam'] || kind===E['Wall excluded'] ||
+      (kind===E['Terminal fold'] && b<0 && !extra) || (kind===E['Wall seam'] && !(extra&0x10000)) ||
+      (kind===E['Wall equation'] && !extra) || (kind===E['Wall datum vote'] && active[6]==='Competing floor datum');
+    const anchor=kind===E['Wall floor contact'] || kind===E['Wall datum vote'];
+    if (b>=0) line(a,b,rejected?'#ff46a4':anchor?'#63eeff':'#ffd861');
+    mark(a,rejected?'#ff46a4':'#fff');
+    let next=selected>=0 && parents.has(pass*8192+selected)?selected:
+      kind===E['Wall traversal'] || kind===E['Physical traversal'] ? b : a;
+    const seen=new Set();
+    while (next>=0 && !seen.has(next)) {
+      seen.add(next); const parent=parents.get(pass*8192+next);
+      if (parent===undefined) break;
+      line(parent,next,'#ffd861'); next=parent;
+    }
+  }
+  if (ui.paths.checked && !live) for (const group of supportGroups) {
+    const index=group.entries.includes(focusedSupport)?focusedSupport:group.entries[0];
+    const [,,wall,floor]=data.events[index];
+    line(wall,floor,group.color);mark(floor,group.color);
+    for (let at=wall;supportParents.get(at);) {
+      const parent=supportParents.get(at);
+      const [kind,,,,,valid]=data.events[parent.index];
+      line(at,parent.pos,kind===E['Wall equation'] && !valid?'#ff46a4':group.color);at=parent.pos;
+    }
+  }
+  if (!live) mark(selected,'#fff');
+  const legends={problems:problems.map(([bit,label,c])=>`<span style="color:${c}">■ ${label}</span>`).join(' · '),
+    types:roles.map((s,i)=>`<span style="color:${roleColors[i]}">■ ${s}</span>`).join(' · ')+' · Role shown by the metadata inspector.',
+    solverTypes:surface.map((s,i)=>`<span style="color:${surfaceColors[i]}">■ ${s}</span>`).join(' · ')+' · Surface used by the height solver; may differ from metadata.',
+    bases:'Blue → gold: −24 → 64 and beyond · gray-blue: reached, no base yet · artwork: no placement result at this step',
+    height:live && viewport.heightField?'Captured lighting height after per-frame wall ordering · blue to gold: low to high · purple: absent':Number.isFinite(bounds[0])?`Blue → gold: ${bounds[0]} → ${bounds[1]} signed height units · purple: absent · cached room geometry before per-frame wall ordering`:'Complete-room published height is unavailable in this render mode. Use Placement base or Solver local height.',
+    normal:data.wallScope===2?'RGB encodes displayed XYZ · purple: absent':'Complete-room published normals are unavailable in this render mode. Use Authored normals.',
+    local:'Blue → gold: −8 → 32 and beyond · purple: no active local height in the classifier',
+    authoredNormal:'RGB encodes selected authored XYZ in display orientation · purple: absent',
+    owner:'Blue: BG1 · gold: BG2 · dark: no winning BG',
+    collision0:'Green: 00 · red: 01 · other colors: special attributes', collision1:'Green: 00 · red: 01 · other colors: special attributes'};
+  if (overlay==='reachability') {
+    ui.legend.replaceChildren();
+    for (const [label,ink] of reachClasses) {
+      const swatch=document.createElement('span');swatch.style.color=ink;swatch.textContent=`■ ${label} · `;
+      ui.legend.append(swatch);
+    }
+    const scope=reachability?.scope ?? `Captured Link start on plane ${data.link[2]} · cardinal walking and open passage lanes only. This report has no other doorway starts or stair transitions.`;
+    ui.legend.append(`${scope} Each BG shows its own floor status, including beneath overlapping floors. Open, not reached does not prove unreachable. In the raw preview, opaque BG2 pixels cover BG1.`);
+  } else ui.legend.innerHTML=(legends[overlay] || '')+(live?(overlay==='height' && viewport.heightField?' · Inspect solver paths in the room maps.':' · Dark gray: no matched BG owner. Inspect solver paths in the room maps.'):'');
+}
+
+function describeTile() {
+  if (selected<0) { ui.detail.textContent='Select a tile or problem to inspect it.'; return; }
+  const t=data.tiles[selected], word=t[0];
+  const list=problems.filter(([bit])=>flags[selected]&bit).map(([,label])=>label);
+  const nonFlatFloor=t[2]===0 && t[3]===1 && t[21]?.some(h=>h!==t[21][0]);
+  ui.detail.textContent=[`${where(selected)} · pixels (${selected%64*8},${((selected>>6)%64)*8})–(${selected%64*8+7},${((selected>>6)%64)*8+7})`,
+    `v1:4bpp:${t[1]} · tile ${hex(word&1023)} · word ${hex(word)} · ${word&0x4000?'H ':''}${word&0x8000?'V ':''}flip flags`,
+    `Metadata role: ${roles[metadataRole(t)]}${t[29]?' (sidecar)':t[3]?' (profile)':''} · ${t[4]}/64 nontransparent pixels`,
+    `Solver surface: ${surface[t[2]]}${nonFlatFloor?' — non-flat local relief; not a flat plateau':''}`,
+    `Active solver relief: ${t[21]?`${Math.min(...t[21])}…${Math.max(...t[21])}`:'absent'} · authored height/normals: ${t[26]?'yes':'no'}/${t[22]?'yes':'no'} · source: ${['default','flip variant','named context'][t[19]]}`,
+    `Base at cursor: ${value(bases[selected])} · final physical placement base: ${value(t[6])}`,
+    `Collision bases: plane 0 ${value(t[7])}, plane 1 ${value(t[8])} · attributes ${hex(t[14])}/${hex(t[15])}`,
+    ...(ui.overlay.value!=='reachability'?[]:[`Floor reachability on this BG: ${reachClasses[placementReachability(selected)]?.[0] ?? 'not a placed floor'}`]),
+    `Floor IDs: ${t[16]}/${t[17]} · uphill mask ${hex(t[18])} · wall template ${hex(t[13])} · fallback directions ${hex(t[27])}`,
+    `Visual claim: ${claims[t[9]]}, base ${value(t[10])}, component ${t[11]} · ${t[12]?'published on eligible pixels':'not published'}`,
+    `Problems: ${list.join('; ') || 'none flagged'}`].join('\n');
+}
+function updateHistory() {
+  ui.history.replaceChildren();
+  const entries=posEvents[selected] || [];
+  for (const index of entries) {
+    const button=document.createElement('button');
+    button.type='button';button.dataset.step=index+1;
+    button.textContent=`${index+1}: ${describe(data.events[index])}`;
+    button.onclick=()=>setStep(index+1);ui.history.append(button);
+  }
+}
+function updateWallSupports() {
+  const graph=wallPasses.get(wallPassByTile.get(selected));
+  supportGroups=[];supportParents=new Map();focusedSupport=-1;
+  ui.wallSupports.replaceChildren();
+  ui.wallSupportNote.textContent='No connected wall floor contacts recorded for this tile.';
+  if (!graph) return;
+  const queue=[selected], contacts=new Map();
+  supportParents.set(selected,null);
+  for (const pos of queue) {
+    for (const index of graph.anchors.get(pos) || []) {
+      const [, ,wall,floor,base,plane,,owner]=data.events[index];
+      const key=JSON.stringify([plane,owner??(floor>>12),base]);
+      if (!contacts.has(key)) contacts.set(key,{plane,owner,base,entries:[]});
+      const group=contacts.get(key);
+      if (!group.entries.some(i=>data.events[i][2]===wall && data.events[i][3]===floor)) group.entries.push(index);
+    }
+    for (const {to,index} of graph.edges.get(pos) || []) {
+      if (supportParents.has(to)) continue;
+      supportParents.set(to,{pos,index});queue.push(to);
+    }
+  }
+  supportGroups=[...contacts.values()].map((group,i)=>({...group,color:supportColors[i%supportColors.length]}));
+  if (!supportGroups.length) return;
+  const owners=new Set(supportGroups.filter(g=>g.owner!==undefined).map(g=>`${g.plane}:${g.owner}`));
+  const ownershipConflict=data.tiles[selected][9]===3 && owners.size>1;
+  ui.wallSupportNote.textContent=(ownershipConflict?'Ownership conflict: this wall connects to distinct floor owners. ':'')+
+    'Final recorded wall graph, independent of the slider. The map shows one route per source group; click any contact to show its route and jump to its decision.'+
+    (supportGroups.some(g=>g.owner===undefined)?' This report does not record floor owner IDs for all contacts.':'');
+  for (const group of supportGroups) {
+    const section=document.createElement('details'), title=document.createElement('summary');
+    title.style.color=group.color;
+    title.textContent=`Plane ${group.plane} · base ${group.base}${group.owner===undefined?'':` · owner ${group.owner}`} · ${group.entries.length} contact(s)`;
+    section.append(title);
+    for (const index of group.entries) {
+      const [,,wall,floor]=data.events[index];
+      const button=document.createElement('button');button.type='button';
+      button.textContent=`${where(floor)} anchors ${where(wall)}`;
+      button.onclick=()=>{stop();focusedSupport=index;setStep(index+1);};
+      section.append(button);
+    }
+    ui.wallSupports.append(section);
+  }
+}
+function setStep(index) {
+  replay(Math.max(0,Math.min(last,index)));
+  ui.step.value=cursor;
+  const options=[...ui.stages.options];
+  ui.stages.value=options.filter(o=>Number(o.value)<=cursor).pop().value;
+  ui.event.textContent=`${cursor.toLocaleString()} / ${last.toLocaleString()} · ${cursor?describe(data.events[cursor-1]):'Before the first recorded decision'}`;
+  for (const button of ui.history.children) button.style.opacity=Number(button.dataset.step)>cursor?.55:1;
+  drawMaps();describeTile();
+}
+function selectTile(pos) {
+  selected=pos;ui.x.value=pos%64;ui.y.value=(pos>>6)%64;ui.bg.value=pos>>12;
+  if (!bothLayers() && Number(ui.layers.value)!==(pos>>12)) { ui.layers.value=pos>>12; updateLayers(); }
+  updateHistory();updateWallSupports();setStep(cursor);
+}
+function listProblems() {
+  const bit=Number(ui.filter.value), layer=ui.layers.value;
+  const inLayer=pos=>bothLayers() || Number(layer)===(pos>>12);
+  const counts=[0,0];
+  const matches=[];
+  for (let pos=0;pos<8192;pos++) if (flags[pos] && inLayer(pos)) {
+    counts[pos>>12]++;
+    if (!bit || flags[pos]&bit) matches.push(new Option(`${where(pos)} · ${problems.find(([b])=>flags[pos]&b && (!bit || bit===b))[1]}`,pos));
+  }
+  ui.problems.replaceChildren(...matches);
+  ui.problems.selectedIndex=-1;
+  ui.counts.textContent=`${counts[0]+counts[1]} flagged placements in view · ${matches.length} match filter`;
+}
+function updateLayers() {
+  const view=ui.layers.value;
+  figures[0].querySelector('figcaption').textContent=view==='gameplay'?'Stock viewport · off-camera area unknown':view==='room'?'Full-room BG ordering · captured screen setup':isStacked()?'Raw BG1 + BG2 · 64 × 64':'BG1 · 64 × 64';
+  ui.orderNote.textContent=view==='room'?'Shows the winning BG pixels using the captured main/sub screen enables, relative scroll, transparency and tile priority. Sprites, HUD and color blending are omitted.':view==='combined'?'Raw tile priority assumes aligned BGs on one screen. It ignores the game’s screen enables, scroll differences and color math.':view==='gameplay'?'Actual captured stock pixels. Off-camera ordering was not observed.':roomComposition?'Full-room BG ordering is available in the Layers menu.':'Full-room BG ordering unavailable for this capture; a stable Mode 1 room with matching maps and no BG windows or mosaic is required.';
+  figures.forEach((f,i)=>{f.hidden=singleCanvas()?i===1:ui.layers.value!=='both' && Number(ui.layers.value)!==i;});
+  listProblems();drawMaps();
+}
+function stop() { clearInterval(timer);timer=null;ui.play.textContent='Play'; }
+ui.play.onclick=()=>{
+  if (timer!==null) { stop();return; }
+  if (cursor===last) setStep(0);
+  ui.play.textContent='Pause';
+  timer=setInterval(()=>{setStep(cursor+Math.max(1,Math.ceil(last/500)));if(cursor===last)stop();},40);
+};
+ui.start.onclick=()=>{stop();setStep(0);}; ui.end.onclick=()=>{stop();setStep(last);};
+ui.back.onclick=()=>{stop();setStep(cursor-1);}; ui.forward.onclick=()=>{stop();setStep(cursor+1);};
+ui.step.oninput=()=>{stop();setStep(Number(ui.step.value));}; ui.stages.onchange=()=>{stop();setStep(Number(ui.stages.value));};
+ui.overlay.onchange=()=>{drawMaps();describeTile();}; ui.paths.onchange=drawMaps;
+ui.filter.onchange=()=>{listProblems();drawMaps();}; ui.layers.onchange=updateLayers;
+ui.problems.onchange=()=>{if(ui.problems.value!=='')selectTile(Number(ui.problems.value));};
+ui.lookup.onsubmit=e=>{e.preventDefault(); selectTile(Number(ui.bg.value)*4096+Number(ui.y.value)*64+Number(ui.x.value));};
+const tileDirections={ArrowUp:[0,-1],ArrowDown:[0,1],ArrowLeft:[-1,0],ArrowRight:[1,0]};
+canvases.forEach((canvas,bg)=>{
+  canvas.onkeydown=e=>{
+    const direction=tileDirections[e.key];
+    if (selected<0 || !direction || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    e.preventDefault();
+    const x=selected%64+direction[0],y=((selected>>6)&63)+direction[1];
+    if (x>=0 && x<64 && y>=0 && y<64) selectTile((selected>>12)*4096+y*64+x);
+  };
+  canvas.onclick=e=>{
+    const r=canvas.getBoundingClientRect(), x=Math.floor((e.clientX-r.left)*512/r.width),y=Math.floor((e.clientY-r.top)*512/r.height);
+    if (x<0 || y<0 || x>=512 || y>=512) return;
+    canvas.focus({preventScroll:true});
+    if (ui.layers.value==='gameplay') {
+      const sx=(x-data.camera[0]+512)%512,sy=(y-data.camera[1]+512)%512;
+      if (!viewport || sx>=viewport.width || sy>=viewport.height) return;
+      const owner=viewport.owner[sy*viewport.width+sx];
+      if (owner>=0) selectTile(placementAt(owner));
+      return;
+    }
+    const pixel=y*512+x;
+    if (!isStacked()) {selectTile(placementAt(pixel+bg*262144));return;}
+    const owner=topPixel[pixel];
+    if (owner<0) return;
+    const [, ,dx,dy]=ui.layers.value==='room'?roomComposition:[0,0,0,0];
+    selectTile(placementAt(!e.shiftKey?owner:owner>>18?((y+dy)&511)*512+((x+dx)&511):pixel+262144));
+  };
+});
+updateLayers();setStep(last);
+</script>
+</html>

@@ -16,7 +16,7 @@ int main(int argc, char **argv) {
      int ink=-1;for(const auto &a:f->assets)if(a.tileId==i.tileId){ink=a.indices[p.tilePixel];break;}
      std::cout<<",\"source\":"<<int(i.source)<<",\"bg\":"<<int(i.sourceIndex)+1<<",\"hash\":\""<<std::hex<<i.tileId.hash<<std::dec
       <<"\",\"k\":"<<int(p.tilePixel)<<",\"ink\":"<<ink<<",\"base\":"<<i.heightOffset<<",\"has_height\":"<<g.hasHeight
-      <<",\"status\":"<<int(i.geometryStatus)<<",\"role\":"<<int(g.tileRole)<<",\"has_normals\":"<<g.hasNormals<<",\"palette_artwork\":"<<i.hasPaletteArtwork<<",\"placement\":"<<i.hasPlacementHeight<<",\"local\":"<<g.height[p.tilePixel]
+      <<",\"status\":"<<int(i.geometryStatus)<<",\"supported_floor_base\":"<<i.supportedFloorBase<<",\"role\":"<<int(g.tileRole)<<",\"has_normals\":"<<g.hasNormals<<",\"palette_artwork\":"<<i.hasPaletteArtwork<<",\"placement\":"<<i.hasPlacementHeight<<",\"local\":"<<g.height[p.tilePixel]
       <<",\"hflip\":"<<i.hFlip<<",\"vflip\":"<<i.vFlip<<",\"context\":"<<f->contextGeometry.count(p.instanceId);
      const auto v=S9xRemasterPixelVisualClaim(*f,p);
      std::cout<<",\"visual_claim\":{\"status\":\""<<S9xRemasterVisualClaimName(v.status)

@@ -60,6 +60,38 @@ static void exercise(Run &run)
 	require(S9xRemasterBuildDungeonHeightMap(context, 50, *map), "synthetic solve failed");
 	require(map->offsets[13 * 64 + 10] == 32 && map->offsets[20 * 64 + 10] == 0,
 		"authored ramp relationship changed");
+	// A nested replacement must add only small wrapper frames. Test both plane
+	// masks and all transforms, preserving the independently solved ramp oracle.
+	auto expected = std::make_unique<RemasterDungeonHeightMap>(*map);
+	const int cell = 20*64+10;
+	const auto floor = (*tiles)[cell];
+	for (int plane = 0; plane < 2; ++plane) for (int flip = 0; flip < 4; ++flip) {
+		auto inner = floor; inner.structuralReplacement = std::make_shared<const decltype(floor)>(floor);
+		inner.replacementPlaneMask = 1 << plane; inner.replacementAttribute = 0;
+		auto &visible = (*tiles)[cell]; visible = inner;
+		visible.surface = Surface::Obstacle; visible.height.fill(17); visible.tileHash = 1234;
+		visible.hflip = flip & 1; visible.vflip = flip & 2;
+		visible.structuralReplacement = std::make_shared<const decltype(inner)>(inner);
+		attributes[plane*4096+cell] = 0x75;
+		context.previousRoomIndex = 6;
+		context.entrySupport = {cell,-24,6,1,2,0};
+		context.entrySupport.destinationState = S9xRemasterDungeonEntryStateKey(context,50);
+		require(S9xRemasterBuildDungeonHeightMap(context,50,*map), "nested replacement solve failed");
+		require(map->entrySupportConsumed && map->offsets[cell] == -24, "replacement entry remap changed");
+		context.entrySupport = {}; context.previousRoomIndex = 0xffff;
+		require(S9xRemasterBuildDungeonHeightMap(context,50,*map), "replacement solve failed");
+		require(map->offsets == expected->offsets && map->planeOffsets == expected->planeOffsets,
+			"replacement masks/attributes changed structural geometry");
+		require(map->producerHashes[cell] == 1234 && map->producerFlips[cell] == flip &&
+			map->producerObstacle[cell] && map->producerAuthoredObstacle[cell] && !map->producerZeroFloor[cell],
+			"replacement visible producer publication changed");
+		require(attributes[plane*4096+cell] == 0x75 && (*tiles)[cell].height[0] == 17,
+			"replacement modified borrowed inputs");
+		attributes[plane*4096+cell] = plane ? 1 : 0;
+		(*tiles)[cell] = floor;
+	}
+	require(S9xRemasterBuildDungeonHeightMap(context,50,*map) && map->offsets == expected->offsets,
+		"nonreplacement solve changed");
 	RemasterFrame applied;
 	applied.width = applied.height = 8; applied.mainPixels.resize(64); applied.subPixels.resize(64);
 	RemasterFrameTileInstance instance;

@@ -106,5 +106,6 @@ inline void S9xRemasterPreviewPlacementOffsets(const RemasterProfile &p,Remaster
 		if(available && S9xRemasterApplyNorthWallRamp(p,f.contextLocations.at(id),i))
 			f.schemaVersion=std::max<uint32_t>(f.schemaVersion,45);
 	}
+	S9xRemasterApplyBackdropFloors(p, f);
 }
 #endif

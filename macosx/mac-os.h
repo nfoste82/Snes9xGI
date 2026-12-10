@@ -280,6 +280,7 @@ extern id<S9xInputDelegate> inputDelegate;
 - (BOOL)isShowingRemasterHeightOffsets;
 - (NSString *)captureRemasterTileInventory;
 - (NSString *)captureRemasterFrame;
+- (BOOL)traceRemasterRoomHeights;
 - (NSString *)captureRemasterPerformance;
 - (void)showRemasterRecording;
 - (void)toggleRemasterRecording:(id)sender;

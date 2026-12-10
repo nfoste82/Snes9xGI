@@ -40,6 +40,52 @@ static void checkContextDependentFloorSeam()
  }
 }
 
+static void checkCutGrassSupport()
+{
+ std::vector<uint8_t> wram(0x4000), rom(0x80000), vram(0x10000);
+ wram[0x70a]=0xf0;wram[0x70b]=1;wram[0x70e]=0x3e;
+ const unsigned member=0x78000+0xdc5*8+2; // top-right Map8 member
+ rom[member]=1;rom[member+1]=0x40; // horizontally flipped Map8 artwork
+ rom[0x71459+1]=0x48;
+ for(unsigned y=0;y<8;++y)vram[32+y*2]=255;
+ uint8_t indices[64];std::fill_n(indices,64,1);
+
+ RemasterDungeonFloorContext c;c.verifiedAlttpRom=true;c.module=9;
+ c.overworldWram=wram.data();c.overworldRom=rom.data();c.graphics=vram.data();
+ c.linkX=2;c.linkY=0;c.backgroundScrollY=16;
+ // The cut Map16 cell contains Link's foot at (10,20).
+ const unsigned cell=0x2000+64*2;
+ wram[cell]=0xc5;wram[cell+1]=0x0d;
+ RemasterFrame f;f.width=16;f.height=8;f.area.id=320;
+ f.observedBgPixels[1].resize(128);f.tileInstances.resize(3);
+ f.observedBgPixels[1][4*16+10].instanceId=1;
+ f.observedBgPixels[1][4*16+10].tilePixel=37;
+ f.contextLocations[1]={320,1,2,1};
+ auto &grass=f.tileInstances[0];grass.source=RemasterSourceType::Background;grass.sourceIndex=1;
+ grass.tileId={S9xRemasterHashTile(4,indices),1,4};grass.hFlip=true;
+ grass.savedPlacementOffsetStatus=3;grass.heightOffset=grass.savedPlacementOffset=-32;
+ grass.terrainOffset.hasHeight=true;grass.terrainOffset.height[34]=0.5f;
+ auto &body=f.tileInstances[1];body.source=RemasterSourceType::Object;body.sourceIndex=102;body.vramAddress=0x8000;
+ auto &shield=f.tileInstances[2];shield.source=RemasterSourceType::Object;shield.sourceIndex=103;shield.heightOffset=2;
+ float height=0;
+ check(S9xRemasterApplyOverworldLinkSupport(f,c,&height) && height==-31.5f &&
+  body.heightOffset==-32 && body.terrainOffset.height[0]==0.5f &&
+  shield.heightOffset==-30 && shield.terrainOffset.height[0]==0.5f,
+  "verified cut grass supplies the signed placement base and per-pixel terrain to Link and equipment");
+ wram[cell]=0xc7;
+ check(!S9xRemasterOverworldLinkSupport(f,c,height),"other unknown Map16 tiles do not inherit cut-grass support");
+ wram[cell]=0xc5;grass.hFlip=false;
+ check(!S9xRemasterOverworldLinkSupport(f,c,height),"cut-grass map and raster must agree on appearance");
+ grass.hFlip=true;c.submodule=1;
+ check(!S9xRemasterOverworldLinkSupport(f,c,height),"unsettled maps do not attest cut-grass support");
+ c.submodule=0;grass.savedPlacementOffsetStatus=1;
+ check(!S9xRemasterOverworldLinkSupport(f,c,height),"cut grass needs a resolved placement datum");
+ grass.savedPlacementOffsetStatus=3;
+ RemasterFrameAssetMetadata wall;wall.tileId=grass.tileId;wall.tileRole=RemasterTileRole::Wall;
+ f.assetMetadata={wall};
+ check(!S9xRemasterOverworldLinkSupport(f,c,height),"cut-grass fallback does not override an authored non-floor role");
+}
+
 static void checkLadderSupport()
 {
  // The reported Light World ladder occupies Map8 columns 77–78, rows 341–345.
@@ -111,8 +157,81 @@ static void checkLadderSupport()
  check(!S9xRemasterOverworldLinkSupport(f,c,height,&p),"invalid live landing does not invent a climb height");
 }
 
+static void checkArmosSupport()
+{
+ RemasterFrame frame;
+ frame.width=64;frame.height=64;frame.area.id=320;
+ frame.observedBgPixels[1].resize(frame.width*frame.height);
+ RemasterDungeonFloorContext live;
+ live.verifiedAlttpRom=true;live.module=9;live.hasObstacleActors=true;
+ live.actorScrollX=800;live.actorScrollY=1600;
+ for (unsigned actor=0;actor<2;++actor) {
+  const uint16_t x=8+actor*32, y=24;
+  // Use a different scroll origin for rendered BG2 than for the sprite producer.
+  const int sampleX=x+8, sampleY=y+12-1;
+  RemasterFrameTileInstance floor;
+  floor.source=RemasterSourceType::Background;floor.sourceIndex=1;
+  floor.tileId={actor+1,1,4};floor.heightOffset=actor ? -9 : 160;
+  floor.savedPlacementOffsetStatus=3;
+  floor.terrainOffset.hasHeight=true;floor.terrainOffset.height[32]=0.5f;
+  frame.tileInstances.push_back(floor);
+  const uint32_t id=uint32_t(frame.tileInstances.size());
+  frame.contextLocations[id]={320,uint16_t((live.actorScrollX+sampleX)/8),204,1};
+  frame.observedBgPixels[1][sampleY*frame.width+sampleX].instanceId=id;
+  frame.observedBgPixels[1][sampleY*frame.width+sampleX].tilePixel=32;
+  RemasterFrameAssetMetadata metadata;
+  metadata.tileId=floor.tileId;metadata.tileRole=RemasterTileRole::Floor;
+  frame.assetMetadata.push_back(metadata);
+
+  live.obstacleActors[actor]={uint16_t(x+live.actorScrollX),uint16_t(y+live.actorScrollY),0x51,9};
+  const unsigned slot=13+actor*3;
+  live.terrainOam[slot]={x,uint8_t(y-16),0xc0,0x2d,2};
+  live.terrainOam[slot+1]={x,uint8_t(y),0xe0,0x2d,2};
+  live.terrainOam[slot+2]={x,uint8_t(y+10),0x6c,0x28,2};
+  for (unsigned part=0;part<3;++part) {
+   RemasterFrameTileInstance tile;
+   tile.source=RemasterSourceType::Object;tile.sourceIndex=slot+part;
+   tile.tileNumber=part==0 ? 0x1d1 : part==1 ? 0x1e0 : 0x6d;
+   tile.palette=part==2 ? 4 : 6;tile.ppuPriority=2;
+   tile.heightOffset=2;tile.hasPlacementHeight=true;tile.placementHeight[0]=13;
+   frame.tileInstances.push_back(tile);
+  }
+ }
+ RemasterFrameTileInstance unrelated=frame.tileInstances.back();
+ unrelated.sourceIndex=102;
+ frame.tileInstances.push_back(unrelated);
+
+ const auto apply=[&](RemasterFrame &candidate,const RemasterDungeonFloorContext &evidence) {
+  S9xRemasterApplyOverworldArmosSupport(candidate,evidence,800,1601);
+ };
+ RemasterFrame candidate=frame;
+ apply(candidate,live);
+ for (unsigned actor=0;actor<2;++actor) for (unsigned part=1;part<=3;++part) {
+  const auto &tile=candidate.tileInstances[actor*4+part];
+  check(tile.heightOffset==(actor ? -7 : 162) && tile.terrainOffset.height[63]==0.5f &&
+   tile.placementHeight[0]==13,"each Armos part and shadow inherits its own floor, preserving local relief");
+ }
+ check(candidate.tileInstances.back().heightOffset==2,"unrelated OBJ remains independent");
+
+ candidate=frame;candidate.assetMetadata[0].tileRole=RemasterTileRole::Wall;
+ live.terrainOam[18].x++;
+ apply(candidate,live);
+ check(candidate.tileInstances[1].heightOffset==2 && candidate.tileInstances[3].heightOffset==2 &&
+  candidate.tileInstances[5].heightOffset==-7 && candidate.tileInstances[7].heightOffset==2,
+  "reject a wall donor and a shadow with mismatched ownership without losing the other statue's body");
+ candidate=frame;live.obstacleActors[2]=live.obstacleActors[0];live.obstacleActors[1].z=1;
+ apply(candidate,live);
+ check(candidate.tileInstances[1].heightOffset==2 && candidate.tileInstances[5].heightOffset==2,
+  "reject ambiguous and airborne Armos claims");
+ candidate=frame;live.obstacleActors[2]={};live.terrainOam[14].size=0;
+ apply(candidate,live);
+ check(candidate.tileInstances[1].heightOffset==2,"an incomplete body pair cannot attest an Armos assembly");
+}
+
 int main(int argc,char**argv){
+  checkArmosSupport();
   checkContextDependentFloorSeam();
+  checkCutGrassSupport();
   checkLadderSupport();
  RemasterFrame f;RemasterDungeonFloorContext c;c.verifiedAlttpRom=true;c.linkX=16;c.linkY=0;
  f.width=f.height=64;f.area.id=320;f.observedBgPixels[1].resize(4096);f.tileInstances.resize(3);

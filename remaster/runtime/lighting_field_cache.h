@@ -64,7 +64,7 @@ struct RemasterLightingFieldCache
 	static bool instanceEqual(const RemasterFrameTileInstance &a, const RemasterFrameTileInstance &b)
 	{
 		return a.terrainOffset == b.terrainOffset && a.visualClaim == b.visualClaim && a.tileId == b.tileId && a.source == b.source && a.sourceIndex == b.sourceIndex &&
-			a.heightOffset == b.heightOffset && a.savedPlacementOffsetStatus == b.savedPlacementOffsetStatus &&
+			a.heightOffset == b.heightOffset && a.supportedFloorBase==b.supportedFloorBase && a.savedPlacementOffsetStatus == b.savedPlacementOffsetStatus &&
 			a.savedPlacementOffset == b.savedPlacementOffset && a.hasPlacementHeight == b.hasPlacementHeight &&
 			a.placementHeight == b.placementHeight && a.hFlip == b.hFlip && a.vFlip == b.vFlip &&
 			a.geometryStatus == b.geometryStatus && a.placementTileRole == b.placementTileRole &&
@@ -316,7 +316,8 @@ struct RemasterLightingFieldCache
 			if(!selectionFull && !selectionDirty)selectionDirty=!std::equal(now.begin(),now.end(),old.begin(),samePixel);
 		}
 		for(size_t r=0;r<4;++r)selectionFull=selectionFull || depths_[r].size()!=frame.observedBgDepth[r].size();
-		selectionDirty=selectionDirty || depths_!=frame.observedBgDepth;
+		selectionDirty=selectionDirty || depths_!=frame.observedBgDepth || backdropFloors_!=frame.overworldBackdropFloors ||
+			(!frame.overworldBackdropFloors.empty() && backdropLocations_!=frame.contextLocations);
 		// Lighting/camera/exposure and light motion do not alter any field input.
 		// An exact unchanged observation has no per-pixel work at all. In
 		// particular, do not overwrite the renderer's derived normal components.
@@ -352,20 +353,29 @@ struct RemasterLightingFieldCache
 		}
 		const RemasterHeldLampHudLookup hudLookup(frame);
 		const bool outdoorBackdrop = alttp && (frame.area.id == 320 || frame.area.id == 321);
-		const RemasterBackdropGroundBases backdropBases(frame, alttp);
-		// 1 = authored local relief on a saved datum; 2 = also locally flat.
+		// 1 = authored local relief on a saved datum; 2 = also locally flat;
+		// 3 = shallow floor detail that can ride on a reconstructed datum.
 		std::vector<uint8_t> scalarPlacements;
+		std::vector<uint8_t> flatFloors;
 		if (outdoorBackdrop) {
 			scalarPlacements.resize(frame.tileInstances.size());
+			flatFloors.resize(frame.tileInstances.size());
 			for (size_t i = 0; i < scalarPlacements.size(); ++i) {
 				const auto &tile = frame.tileInstances[i];
 				const auto *m = instanceMetadata[i];
 				if (tile.source == RemasterSourceType::Background && tile.sourceIndex == 1 &&
 					tile.savedPlacementOffsetStatus >= 2 && tile.heightOffset == tile.savedPlacementOffset &&
-					!tile.terrainOffset.hasHeight && m && m->hasHeight)
-					scalarPlacements[i] = std::all_of(m->height.begin(), m->height.end(), [](int16_t h) { return h == 0; }) ? 2 : 1;
+					!tile.terrainOffset.hasHeight && m && m->hasHeight) {
+					const auto [low, high] = std::minmax_element(m->height.begin(), m->height.end());
+					const bool flat = *low == 0 && *high == 0;
+					const bool shallow = *low >= -2 && *high <= 2;
+					scalarPlacements[i] = flat ? 2 : shallow ? 3 : 1;
+					flatFloors[i] = flat && m->tileRole == RemasterTileRole::Floor &&
+						!S9xRemasterInstanceGeometryUnresolved(tile);
+				}
 			}
 		}
+		const RemasterBackdropGroundBases backdropBases(frame, alttp, false, outdoorBackdrop ? &flatFloors : nullptr);
 		// Fingerprint the full resolved occurrence dependency once, not per pixel.
 		// Transient draw-record IDs are deliberately excluded; content/placement and
 		// animation emission are included. Dynamic OBJ pixels never take the shortcut.
@@ -391,6 +401,7 @@ struct RemasterLightingFieldCache
 			mix(h,in.terrainOffset.hasPixelNormals);if(in.terrainOffset.hasPixelNormals)bytesHash(h,in.terrainOffset.pixelNormals);else bytesHash(h,in.terrainOffset.normal);
 			mix(h,normalMasks[n]);
 			mix(h,in.visualClaim.mask);mix(h,in.visualClaim.cell);mix(h,in.visualClaim.component);mix(h,in.visualClaim.published);mix(h,unsigned(in.visualClaim.status));
+			mix(h,in.supportedFloorBase);
 			for(char c:in.material)mix(h,c);for(char c:in.assetGroup)mix(h,c);
 			if(in.hasPaletteArtwork)bytesHash(h,in.paletteRgb555);
 			mix(h,in.hasPaletteArtwork);
@@ -519,8 +530,10 @@ struct RemasterLightingFieldCache
 			const bool valid = (!hud || worldBehindHud) && pixel.instanceId && pixel.instanceId <= frame.tileInstances.size() && pixel.tilePixel < 64;
 			const bool backdropGround = !hud && backdropCandidate;
 			const int backdropBase = backdropGround ? backdropBases.at(i % frame.width, i / frame.width) : 0;
+			const bool backdropFloor = backdropGround && (backdropBases.authored(i % frame.width, i / frame.width) ||
+				backdropBases.continuesFloor(i % frame.width, i / frame.width));
 			const uint64_t key = valid ? (uint64_t(hud) << 63) | (uint64_t(pixel.instanceId) << 8) | pixel.tilePixel :
-				hud ? UINT64_MAX : backdropGround ? (UINT64_MAX - 1) - uint16_t(backdropBase) : 0;
+				hud ? UINT64_MAX : backdropGround ? (UINT64_MAX - 1) - uint16_t(backdropBase) - (uint64_t(backdropFloor) << 16) : 0;
 			const auto *m = valid ? instanceMetadata[pixel.instanceId-1] : nullptr;
 			// Sources animate independently of cached surface fields.
 			std::fill_n(emission.begin()+i*4, 4, 0);
@@ -555,20 +568,24 @@ struct RemasterLightingFieldCache
 			samples[i] = {};
 			if (backdropGround)
 			{
-				// Same provisional domain as unauthored BG ground at this datum.
-				// No tile identity, authored normal, material or emission is invented.
+				// Explicit backdrop floors and exposed parts of proven flat BG2
+				// floors can share the ordinary ground mesh without a raster owner.
 				height[i*2] = S9xRemasterSignedHeightField(backdropBase, 0);
 				height[i*2+1] = 1;
 				occlusion[i*2] = occlusion[i*2+1] = 255;
 				surface[i*4] = height[i*2] * frame.lightingCoordinateScale;
 				surface[i*4+3] = 1;
-				samples[i].known = samples[i].sheet = samples[i].fallbackGround = true;
+				samples[i].known = samples[i].sheet = true;
+				samples[i].fallbackGround = !backdropFloor;
 				samples[i].height = samples[i].wallBase = surface[i*4];
 				samples[i].coverage = 1;
-				samples[i].domain = (uint64_t(3) << 48) | uint32_t(backdropBase);
+				samples[i].domain = backdropFloor ? RemasterSurfaceMesh::FloorDomain : (uint64_t(3) << 48) | uint32_t(backdropBase);
+				samples[i].scalarFloor = samples[i].doubledPlacementScale = backdropFloor;
+				if (backdropFloor) continue;
 			}
 			if (!valid) continue;
 			const auto &instance = frame.tileInstances[pixel.instanceId-1];
+			const bool solvedFloor = S9xRemasterPixelHasSolvedFloor(frame,pixel,alttp);
 			const auto *mat=instanceMaterials[pixel.instanceId-1];
 			if (mp.instanceId) {
 				const auto *selectors=instanceSelectors[mp.instanceId-1];
@@ -576,8 +593,8 @@ struct RemasterLightingFieldCache
 			}
 			RemasterSurfaceMesh::classify(samples[i], instance.source, instance.sourceIndex,
 				mat ? mat->surfaceClass : RemasterSurfaceClass::Unclassified, instance.assetGroup, pixel.instanceId,
-				rp.instanceId ? instanceMetadata[rp.instanceId-1]->tileRole : RemasterTileRole::Unknown,
-				instance.geometryStatus != RemasterOccurrenceGeometryStatus::Inherit);
+				solvedFloor ? RemasterTileRole::Floor : rp.instanceId ? instanceMetadata[rp.instanceId-1]->tileRole : RemasterTileRole::Unknown,
+				solvedFloor || instance.geometryStatus != RemasterOccurrenceGeometryStatus::Inherit);
 			samples[i].wallBase = instance.heightOffset / 255.0f * frame.lightingCoordinateScale;
 			if(m && m->tileRole==RemasterTileRole::OutOfBounds && instance.visualClaim.published)
 				samples[i].domain=(uint64_t(4)<<48)|uint32_t(instance.visualClaim.component+1);
@@ -594,7 +611,7 @@ struct RemasterLightingFieldCache
 			// Provisional visible BG ground, never a claim of solved/authored geometry.
 			// Explicit unresolved placements and UI remain absent. A placement base
 			// alone is not relief: use a flat sheet there rather than a prop shell.
-			const bool fallbackGround = !unresolved && !terminalUnknown && instance.source == RemasterSourceType::Background &&
+			const bool fallbackGround = !solvedFloor && !unresolved && !terminalUnknown && instance.source == RemasterSourceType::Background &&
 				(participation[i*2] != 0 || worldBehindHud) && !(m && m->hasHeight);
 			if (fallbackGround)
 			{
@@ -612,7 +629,7 @@ struct RemasterLightingFieldCache
 			const bool missingSpriteRelief = instance.source == RemasterSourceType::Object &&
 				instance.geometryStatus == RemasterOccurrenceGeometryStatus::Resolved &&
 				instance.placementTileRole == RemasterTileRole::Obstacle && !(m && m->hasHeight);
-			if (!unresolved && !terminalUnknown && !missingSpriteRelief && ((m && m->hasHeight) || instance.heightOffset || instance.terrainOffset.hasHeight || fallbackGround))
+			if (!unresolved && !terminalUnknown && !missingSpriteRelief && ((m && m->hasHeight) || instance.heightOffset || instance.terrainOffset.hasHeight || fallbackGround || solvedFloor))
 			{
 				const int local = m && m->hasHeight ? m->height[pixel.tilePixel] : 0;
 				height[i*2] = S9xRemasterSignedHeightField(instance.heightOffset, static_cast<int16_t>(local)); height[i*2+1] = 1;
@@ -643,10 +660,17 @@ struct RemasterLightingFieldCache
 				for(unsigned c=0;c<3;c++)surface[i*4+1+c]=n[c];
 				authoredNormals[i]=1;
 			}
+			else if(solvedFloor && !(m && m->hasHeight) && !instance.terrainOffset.hasHeight) {
+				// A proven support sheet has geometric +Z, not the lower BG's
+				// sculpted normal. Pin it against mesh edge/silhouette derivation,
+				// while keeping the separate semantic (not painted) provenance.
+				surface[i*4+1]=surface[i*4+2]=0;surface[i*4+3]=1;
+				authoredNormals[i]=semanticNormals[i]=1;
+			}
 			samples[i].height = surface[i*4]; samples[i].known = height[i*2+1] != 0 && (participation[i*2] != 0 || worldBehindHud);
 			samples[i].coverage = occlusion[i*2]/255.0f;
 			const auto scalar = outdoorBackdrop ? scalarPlacements[pixel.instanceId-1] : 0;
-			samples[i].scalarFloor = scalar == 2 && samples[i].domain == RemasterSurfaceMesh::FloorDomain;
+			samples[i].scalarFloor = scalar >= 2 && samples[i].domain == RemasterSurfaceMesh::FloorDomain;
 			samples[i].scalarWall = scalar && samples[i].solidWall && samples[i].domain == RemasterSurfaceMesh::WallDomain;
 			samples[i].doubledPlacementScale = outdoorBackdrop && instance.source == RemasterSourceType::Background &&
 				instance.sourceIndex == 1 && instance.savedPlacementOffsetStatus >= 2 && instance.heightOffset == instance.savedPlacementOffset;
@@ -673,6 +697,9 @@ struct RemasterLightingFieldCache
 		for(size_t r=0;r<7;r++) rasters_[r]=*rasters[r];
 		depths_=frame.observedBgDepth; rasterValid_=true;
 		rom_=frame.profileRomSha256; area_=frame.area.id; scene_=useScene;
+		backdropFloors_ = frame.overworldBackdropFloors;
+		if (backdropFloors_.empty()) backdropLocations_.clear();
+		else if (backdropLocations_ != frame.contextLocations) backdropLocations_ = frame.contextLocations;
 		originalColors_=frame.originalRgb555;
 		// Snapshot the actual last-match field producer (emplace would retain
 		// the first duplicate and can miss a subsequent switchback).
@@ -710,6 +737,8 @@ private:
 	bool rasterValid_ = false, scene_ = false;
 	std::string rom_;
 	uint32_t area_ = 0;
+	std::map<RemasterContextLocation, int16_t> backdropFloors_;
+	std::map<uint32_t, RemasterContextLocation> backdropLocations_;
 	std::array<std::vector<RemasterFramePixel>,7> rasters_;
 	std::array<std::vector<uint8_t>,4> depths_;
 	std::vector<uint16_t> originalColors_;

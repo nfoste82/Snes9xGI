@@ -1,7 +1,7 @@
 # Tool-first dungeon room-height auditor
 
 The reusable OpenCode agent is `.opencode/agents/room-height-auditor.md`, pinned
-to `litellm/gpt-6.1-sol`.
+to `litellm/gpt-6.1-terra#medium`.
 
 The companion repair expert is `.opencode/agents/room-tile-repair-expert.md`
 (renamed from `room-height-expert`). Both agent
@@ -14,7 +14,7 @@ Invoke the auditor through a parent agent:
 > report all issue classes and unsupported coverage.
 
 It also supports primary selection (`mode: all`). OpenCode sessions store their
-selected model separately: when using it as primary, select gpt-6.1-sol too.
+selected model separately: when using it as primary, select the auditor model above.
 A new subagent uses the configured model. Project discovery may require a new
 session after creating the definition. This project's `.opencode/` is locally
 git-ignored; keep/copy that definition deliberately when sharing the setup.

@@ -1037,14 +1037,18 @@ def make_handler(catalog: TileCatalog, store: AnnotationStore,
                 except (ValueError, OSError, KeyError, TypeError) as exc:
                     self.error(HTTPStatus.BAD_REQUEST, str(exc))
                 return
-            if path == '/api/height-offsets':
+            if path in ('/api/height-offsets', '/api/backdrop-floors'):
                 try:
                     length = int(self.headers.get('Content-Length', '0'))
                     if not 0 < length <= MAX_OFFSET_BODY:
                         raise ValueError('invalid height-offset request body size (expected 1 byte to 16 MiB)')
                     value = json.loads(self.rfile.read(length))
-                    if value.get('action') == 'remove-terrain-heights':
+                    if path == '/api/backdrop-floors':
+                        result = height_offsets.save_values(value['world'], value['values'], self.headers.get('If-Match'), backdrop=True)
+                    elif value.get('action') == 'remove-terrain-heights':
                         result = height_offsets.remove_terrain_heights(value['world'], value['locations'], self.headers.get('If-Match'))
+                    elif 'action' in value:
+                        raise ValueError('Unknown height-offset action; reload the editor.')
                     elif 'values' in value:
                         result = height_offsets.save_values(value['world'], value['values'], self.headers.get('If-Match'))
                     else:

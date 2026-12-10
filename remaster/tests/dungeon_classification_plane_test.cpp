@@ -1,4 +1,4 @@
-// Plane-only EndFrame boundary: preserve classification, never the plane solve.
+// EndFrame keeps the room-entry seed independent of Link's current plane.
 #define ALTTP_TEST_CACHE_STAGES
 #include "../runtime/remaster.h"
 #include "dungeon_geometry_cache_inventory.h"
@@ -17,22 +17,30 @@ int main(){try {
  RemasterProfile profile;profile.upperFloorHeight=50;profile.assets[id].hasHeight=true;
  profile.assets[id].tileRole=RemasterTileRole::Floor;profile.assets[id].height.fill(-256);
  RemasterDungeonFloorContext c;c.verifiedAlttpRom=c.indoors=true;c.roomIndex=7;c.linkX=c.linkY=88;
- c.constructedMaps=maps->data();c.graphics=gfx->data();c.collisionAttributes=attr->data();c.dungeonTemplateData=tpl->data();
+  c.constructedMaps=maps->data();c.graphics=gfx->data();c.collisionAttributes=attr->data();c.dungeonTemplateData=tpl->data();
+  c.ingress.available=true;c.replacementEvidence.available=true;c.replacementEvidence.room=c.roomIndex;
  (*maps)[(12*64+12)*2+1]=0xc0; // transformed placement
  S9xRemasterSetLiveFramesEnabled(true);S9xRemasterSetProfile(profile);
  auto &s=S9xRemasterState();uint16_t screen[64]={};
  auto run=[&]{S9xRemasterDungeonCacheStages()={};S9xRemasterBeginFrame(64,8,8,8);S9xRemasterEndFrame(screen,8,8,8,nullptr,&c);};
- run();need(S9xRemasterDungeonCacheStages().classifications==2,"initial classification");
- for(int n=0;n<8;n++) {
-  c.linkPlane=1-c.linkPlane;auto epoch=s.runtimeDungeonHeightEpoch;run();
-  need(s.runtimeDungeonHeightEpoch>epoch && S9xRemasterDungeonCacheStages().solves>=2,"plane solve skipped");
-  need(!S9xRemasterDungeonCacheStages().classifications,"plane reclassified");
-  need((*s.dungeonRetainedBg2)[0].height[0]==-256,"signed relief changed");
-  auto inv=dungeonMapInventory(s.runtimeDungeonHeightMap)+dungeonMapInventory(s.runtimeDungeonBg1HeightMap);
+  run();need(S9xRemasterDungeonCacheStages().classifications==2,"initial classification");
+  const auto entry=s.dungeonRoomSeed;
+  need(entry.valid() && entry.plane==0,"initial seed missing");
+  const auto inv=dungeonMapInventory(s.runtimeDungeonHeightMap)+dungeonMapInventory(s.runtimeDungeonBg1HeightMap);
+  for(int n=0;n<8;n++) {
+   c.linkPlane=1-c.linkPlane;c.linkX++;
+   // Exercise a temporary unpublishable handler between its usable frames.
+   c.submodule=c.linkPlane?8:16;c.constructionPhase=2;c.ingress.available=false;run();
+   c.constructionPhase=1;auto epoch=s.runtimeDungeonHeightEpoch;run();
+   need(s.runtimeDungeonHeightEpoch==epoch && !S9xRemasterDungeonCacheStages().solves,"actor plane rebuilt room");
+   need(!S9xRemasterDungeonCacheStages().classifications,"actor plane reclassified room");
+   need((*s.dungeonRetainedBg2)[0].height[0]==-256,"signed relief changed");
+   need(inv==dungeonMapInventory(s.runtimeDungeonHeightMap)+dungeonMapInventory(s.runtimeDungeonBg1HeightMap),"room inventory changed with Link's plane");
+  }
+  c.submodule=0;c.constructionPhase=0;c.ingress.available=true;
   s.dungeonClassificationInputs->valid=false;s.dungeonSnapshotValid=false;s.runtimeDungeonHeightKey=0;run();
   need(S9xRemasterDungeonCacheStages().classifications==2,"uncached oracle not exercised");
-  need(inv==dungeonMapInventory(s.runtimeDungeonHeightMap)+dungeonMapInventory(s.runtimeDungeonBg1HeightMap),"full plane inventory differs");
- }
+  need(inv==dungeonMapInventory(s.runtimeDungeonHeightMap)+dungeonMapInventory(s.runtimeDungeonBg1HeightMap),"fresh solve changed the original entry seed");
  // Entry datum/evidence changes affect solves, not authored classification.
  c.entrySupport.cell=c.linkPlane*4096+12*64+12;c.entrySupport.base=37;
  c.entrySupport.predecessorRoom=6;c.entrySupport.transitionEvidence=123;

@@ -5,9 +5,11 @@
 #endif
 #include ALTTP_TEST_RUNTIME_HEADER
 #include "dungeon_geometry_cache_inventory.h"
+#include "../runtime/lighting_field_cache.h"
 #include <iostream>
 #include <stdexcept>
 #include <chrono>
+#include "../../sha256.cpp"
 #ifdef ALTTP_TEST_ALLOCATIONS
 static uint64_t allocationCount=0,allocationBytes=0;
 void *operator new(size_t n) {++allocationCount;allocationBytes+=n;
@@ -45,6 +47,7 @@ int main(int argc,char **argv){try {
  uint64_t digest=UINT64_C(14695981039346656037);for(unsigned char b:serialized)digest=(digest^b)*UINT64_C(1099511628211);
  std::ostringstream hex;hex<<std::hex<<digest;check(text.find("\"profile_serialized_fnv1a64\":\""+hex.str()+"\"")!=std::string::npos,"profile pin");
  auto captured=std::make_unique<RemasterFrame>();check(S9xReadRemasterFrame(path,*captured),"packet");
+ const bool replayObserved=std::getenv("ALTTP_REPLAY_OBSERVED_BG")!=nullptr;
  RemasterDungeonFloorContext c;c.verifiedAlttpRom=c.indoors=true;c.roomIndex=number("room");c.previousRoomIndex=number("previous_room");
   c.submodule=number("submodule");c.collisionMode=number("collision_mode");
   // Additive lifecycle attestations; historical sidecars did not retain these.
@@ -66,6 +69,8 @@ int main(int argc,char **argv){try {
   if(text.find("\"destination_origin\":")!=std::string::npos){c.destinationOriginX=number("destination_origin");c.destinationOriginY=number("destination_origin",1);}
   c.hasDestinationOrigin=text.find("\"destination_origin_attested\":true")!=std::string::npos;
  c.linkX=number("link_xy");c.linkY=number("link_xy",1);c.linkPlane=number("plane");
+ if(text.find("\"room_seed\":")!=std::string::npos)
+  c.roomSeed={uint16_t(number("room_seed")),uint16_t(number("room_seed",1)),uint8_t(number("room_seed",2))};
  // Legacy evidence pins ROM SHA256 but predates continuity identity/grounded
  // attestations. Preserve its original conservative no-continuity capability.
  c.romIdentity=text.find("\"rom_identity\":")!=std::string::npos?number("rom_identity"):0;
@@ -73,6 +78,8 @@ int main(int argc,char **argv){try {
  c.backgroundScrollX=number("scroll");c.backgroundScrollY=number("scroll",1);c.graphicsBase=number("graphics_base");c.bg1GraphicsBase=number("bg1_graphics_base");
  for(int l=0;l<2;l++){c.ppuMapBase[l]=number("ppu_map_base",l);c.ppuMapSize[l]=number("ppu_map_size",l);}
  c.constructedMaps=input.data()+8;c.collisionAttributes=input.data()+16392;c.graphics=input.data()+24584;c.dungeonTemplateData=templates.data()+8;
+ if(std::ifstream(path+".dungeon-ingress.bin").good())check(S9xRemasterReadDungeonIngress(path+".dungeon-ingress.bin",
+  c.roomIndex,c.constructedMaps,c.collisionAttributes,c.ingress),"dungeon ingress evidence");
   if(std::ifstream(path+".terrain-input.bin").good())check(S9xRemasterReadTerrainEvidence(path+".terrain-input.bin",c),"terrain evidence");
   if(std::ifstream(path+".sprite-input.bin").good())check(S9xRemasterReadSpriteObstacleEvidence(path+".sprite-input.bin",c),"sprite evidence");
   // Never promote a legacy packet using an orphan sidecar. This is an owned
@@ -116,6 +123,7 @@ int main(int argc,char **argv){try {
    };
    shift(captured->mainPixels);shift(captured->subPixels);shift(captured->scenePixels);
    shift(captured->originalRgb555);shift(captured->sceneRgb555);
+   if(replayObserved)for(int bg=0;bg<4;bg++){shift(captured->observedBgPixels[bg]);shift(captured->observedBgDepth[bg]);}
    c.backgroundScrollY+=delta;c.actorScrollY+=delta;
    std::cout<<"CONTROLLED camera crop delta="<<delta<<" logical_mantle_y="<<sy-delta<<" (not captured camera)\n";
   }
@@ -147,7 +155,12 @@ int main(int argc,char **argv){try {
   if(s.dungeonClassificationInputs)s.dungeonClassificationInputs->valid=false;
 #endif
   S9xRemasterBeginFrame(captured->width*captured->height,captured->width,captured->width,captured->height);
-  s.tileInstances=captured->tileInstances;for(auto &i:s.tileInstances){i.heightOffset=0;i.hasPlacementHeight=false;}
+  s.tileInstances=captured->tileInstances;
+  // A captured occurrence can already be a solved clone. Only its stock
+  // identity is being reinjected; EndFrame must reconstruct its channels.
+  for(auto &i:s.tileInstances){i.heightOffset=0;i.supportedFloorBase=255;i.hasPlacementHeight=false;i.hasPlacementNormals=false;
+   i.hasPlacementOcclusion=false;i.placementNormalIgnoreTileTransform=false;i.geometryStatus=RemasterOccurrenceGeometryStatus::Inherit;
+   i.placementTileRole=RemasterTileRole::Unknown;i.visualClaim={};}
   for(const auto &a:captured->assets){auto &t=s.observedTiles[a.tileId.hash];t.hash=a.tileId.hash;t.bitDepth=a.tileId.bitDepth;std::copy_n(a.indices,64,t.indices);}
   for(size_t at=0;at<captured->mainPixels.size();at++) {
    s.mainOwners[at]=captured->mainPixels[at].owner;s.subOwners[at]=captured->subPixels[at].owner;
@@ -155,6 +168,9 @@ int main(int argc,char **argv){try {
    s.mainTilePixels[at]=captured->mainPixels[at].tilePixel;s.subTilePixels[at]=captured->subPixels[at].tilePixel;
   }
   s.scenePixels=captured->scenePixels;s.sceneRgb=captured->sceneRgb555;
+  if(replayObserved) {
+   s.observedBgPixels=captured->observedBgPixels;s.observedBgDepth=captured->observedBgDepth;
+  }
 #ifdef ALTTP_TEST_DOOR_WORK
     S9xRemasterDungeonDoorWork()={};
 #endif
@@ -169,7 +185,10 @@ int main(int argc,char **argv){try {
    const bool lampAblation=std::getenv("ALTTP_LINK_THRESHOLD_REGRESSION")!=nullptr;
    if(lampAblation){controlledLamp.verifiedRom=controlledLamp.darkWithLantern=true;controlledLamp.facing=0;
     controlledLamp.linkScreenX=int(c.linkX)-int(c.backgroundScrollX);controlledLamp.linkScreenY=int(c.linkY)-int(c.backgroundScrollY);}
-   S9xRemasterEndFrame(captured->originalRgb555.data(),captured->width,captured->width,captured->height,frame.get(),&c,lampAblation?&controlledLamp:nullptr);
+   // The replacement chunk is room-bound; carry its attested area through
+   // EndFrame instead of replaying with an unattached replacement payload.
+   S9xRemasterEndFrame(captured->originalRgb555.data(),captured->width,captured->width,captured->height,frame.get(),&c,lampAblation?&controlledLamp:nullptr,
+    c.replacementEvidence.available?&captured->area:nullptr);
    endframeMs=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
 #ifdef ALTTP_TEST_BUILD_WORK
    {const auto &w=S9xRemasterDungeonBuildWork();for(int p=1;p<16;p++)if(w.calls[p])std::cerr<<"build_phase="<<p<<" ms="<<w.ms[p]<<" calls="<<w.calls[p]<<" allocations="<<w.allocations[p]<<" bytes="<<w.bytes[p]<<'\n';
@@ -326,13 +345,46 @@ int main(int argc,char **argv){try {
     // animation/actor annotation. Independent process forces cold every frame.
     std::ofstream exact(out+"-motion.bin",std::ios::binary),timing(out+"-motion.csv");
     timing<<"sample,x,y,phase,ms,classifications,solves,door_origins,hits\n";
-    auto emit=[&](const auto &v){uint64_t n=v.size();exact.write(reinterpret_cast<const char *>(&n),8);exact.write(reinterpret_cast<const char *>(v.data()),v.size());};
+      const bool digestOnly=std::getenv("ALTTP_MOVEMENT_CONTENT_DIGESTS")!=nullptr;
+      auto emit=[&](const auto &v){
+       uint64_t n=v.size();exact.write(reinterpret_cast<const char *>(&n),8);
+       if(digestOnly){
+        SHA256_CTX sha;uint8_t d[SHA256_BLOCK_SIZE];sha256_init(&sha);
+        sha256_update(&sha,reinterpret_cast<const uint8_t *>(v.data()),n);sha256_final(&sha,d);
+        exact.write(reinterpret_cast<const char *>(d),sizeof(d));
+       }
+       else exact.write(reinterpret_cast<const char *>(v.data()),v.size());
+      };
     const int ox=c.linkX+(std::getenv("ALTTP_MOVEMENT_START_DELTA")?std::atoi(std::getenv("ALTTP_MOVEMENT_START_DELTA")):0),oy=c.linkY;
     const int count=std::getenv("ALTTP_MOVABLE_SAMPLES")?std::max(8,std::atoi(std::getenv("ALTTP_MOVABLE_SAMPLES"))):40;
+    const bool cold=std::getenv("ALTTP_MOVEMENT_COLD")!=nullptr;
+    const bool timingOnly=std::getenv("ALTTP_CLASSIFICATION_TIMING_ONLY")!=nullptr;
+    const bool verifyFields=std::getenv("ALTTP_MOVEMENT_VERIFY_FIELDS")!=nullptr;
+    std::vector<std::array<int,2>> routePositions;
+    if(const char *route=std::getenv("ALTTP_MOVEMENT_ROUTE_REPORT")) {
+     const auto bytes=read(route);const std::string report(bytes.begin(),bytes.end());
+     size_t at=report.find("\"gameplay_frames\"");check(at!=std::string::npos,"missing gameplay frames");
+     const auto end=report.find(']',at);check(end!=std::string::npos,"gameplay frames extent");
+     for(int k=0;k<count;k++) {
+      at=report.find('{',at+1);check(at<end,"gameplay frame absent");const auto close=report.find('}',at);
+      auto value=[&](const char *field){auto p=report.find(std::string("\"")+field+"\"",at);check(p<close,"gameplay sample field absent");return std::stoi(report.substr(report.find(':',p)+1));};
+      check(value("frame")==k && value("room")==c.roomIndex && value("module")==c.module &&
+       value("submodule")==c.submodule && value("plane")==c.linkPlane,"gameplay route crosses room state");
+      routePositions.push_back({value("link_x"),value("link_y")});at=close;
+     }
+    }
+     std::ofstream fields;
+     SHA256_CTX fieldDigest;
+    if(verifyFields)fields.open(out+"-motion-fields.bin",std::ios::binary);
     for(int n=0;n<count;n++) {
      // Fixed deterministic one-pixel motion, returning across pixel/tile phases.
      const int delta=n%16;c.linkX=ox+delta;c.linkY=oy;
+     if(!routePositions.empty()){c.linkX=routePositions[n][0];c.linkY=routePositions[n][1];}
      if(std::getenv("ALTTP_MOVEMENT_SERIAL_FALLBACK"))c.linkPlane=n%2;
+     if(cold) {
+      s.dungeonSnapshotValid=false;s.runtimeDungeonHeightKey=0;
+      if(s.staticRoomScene)s.staticRoomScene->valid=false;
+     }
      S9xRemasterDungeonCacheStages()={};S9xRemasterDungeonDoorWork()={};run();
      const auto v=S9xRemasterDungeonCacheStages();
 #ifdef REMASTER_DUNGEON_SEED_CERTIFICATE
@@ -340,18 +392,79 @@ int main(int argc,char **argv){try {
       const auto &p=m->seedCertificate;
       std::cout<<"certificate seed="<<(p?p->seed:UINT32_MAX)<<" rep="<<(p?p->representative:-1)<<" invariant="<<m->seedRepresentativeInvariant<<" wall_relations="<<m->authoredWallSupportRelations.size()<<" support_relations="<<m->authoredSupportRelations.size()<<'\n';
      }
-     if(n==0 && std::getenv("ALTTP_MOVEMENT_CERTIFICATE_DUMP"))for(const auto *m:{&s.runtimeDungeonBg1HeightMap,&s.runtimeDungeonHeightMap})
+     if((n==0 || v.solves) && std::getenv("ALTTP_MOVEMENT_CERTIFICATE_DUMP"))for(const auto *m:{&s.runtimeDungeonBg1HeightMap,&s.runtimeDungeonHeightMap})
       {for(const auto &r:m->authoredSupportRelations)std::cout<<"signed support a="<<r.a<<" b="<<r.b<<" rise="<<r.rise<<'\n';
-       int reps=0;for(const auto &r:m->authoredWallSupportRelations)if(m->seedCertificate && r.support==m->seedCertificate->representative){if(!reps)std::cout<<"wall export wall="<<r.wall<<" support="<<r.support<<" rise="<<r.rise<<'\n';reps++;}
-       std::cout<<"representative wall exports="<<reps<<'\n';}
+       int reps=0,terminal=0;for(const auto &r:m->authoredWallSupportRelations)if(m->seedCertificate && r.support==m->seedCertificate->representative){if(!reps)std::cout<<"wall export wall="<<r.wall<<" support="<<r.support<<" rise="<<r.rise<<'\n';reps++;terminal+=r.terminalLowPath;}
+        std::cout<<"representative wall exports="<<reps<<" terminal="<<terminal<<'\n';}
 #endif
+      if(v.solves && std::getenv("ALTTP_MOVEMENT_EXPORT_EVIDENCE")) {
+       const auto seed=S9xRemasterDungeonMovementSeed(c);
+       const auto &b1=s.runtimeDungeonBg1HeightMap,&b2=s.runtimeDungeonHeightMap;
+       for(const auto *m:{&b1,&b2}) {
+        const auto *peer=m==&b1?&b2:&b1;const auto &p=m->seedCertificate;
+        std::cout<<"sample="<<n<<" seed="<<seed<<" bg="<<(m==&b1?1:2)<<" rep="<<(p?p->representative:-1)
+         <<" invariant="<<m->seedRepresentativeInvariant<<" terminal_sensitive="<<m->seedTerminalLowPathSensitive<<'\n';
+        if(p) {
+         const auto *tiles=m==&b1?s.dungeonRetainedBg1.get():s.dungeonRetainedBg2.get();
+         std::map<int,unsigned> zeros;unsigned replacements=0;
+         for(int i=0;i<4096;i++) {
+          replacements+=bool((*tiles)[i].structuralReplacement);
+          if(p->projectedOrigins[i] && m->producerZeroFloor[i])zeros[m->planeOffsets[p->representative/4096][i]]++;
+         }
+         std::cout<<"replacement_count="<<replacements<<" zero_origin_bases=";
+         for(auto z:zeros)std::cout<<z.first<<':'<<z.second<<',';
+         std::cout<<'\n';
+        }
+        for(const auto &r:m->authoredWallSupportRelations)if(r.firstComponentEndpoint) {
+         const int plane=r.support/4096,cell=r.support%4096;
+         std::cout<<"export wall="<<r.wall<<" support="<<r.support<<" rise="<<r.rise<<" source="<<r.source
+          <<" flip="<<r.hflip<<r.vflip<<" terminal="<<r.terminalLowPath<<" receive_owner="<<peer->occupiedFloorOwners[plane][cell]
+          <<" receive_base="<<peer->planeOffsets[plane][cell]<<" source_base="<<m->planeOffsets[plane][cell]<<" path=";
+         for(auto k:r.path)std::cout<<k<<',';std::cout<<'\n';
+        }
+        for(const auto &r:m->authoredSupportRelations)if(r.firstComponentEndpoints)
+         std::cout<<"stair edge="<<r.a<<','<<r.b<<" rise="<<r.rise<<" dependent="<<int(r.firstComponentEndpoints)<<'\n';
+       }
+      }
      timing<<n<<','<<c.linkX<<','<<c.linkY<<",0,"<<endframeMs<<','<<v.classifications<<','<<v.solves<<','<<S9xRemasterDungeonDoorWork().openOrigins<<','<<s.dungeonArtworkStateHits<<'\n';timing.flush();
-     if(n && !std::getenv("ALTTP_MOVABLE_RECORD_BASELINE") && !std::getenv("ALTTP_MOVEMENT_SERIAL_FALLBACK"))
+     if(cold)check(v.solves>0,"forced-cold solve not exercised");
+     if(n && !cold && !std::getenv("ALTTP_MOVABLE_RECORD_BASELINE") && !std::getenv("ALTTP_MOVEMENT_SERIAL_FALLBACK"))
       check(!v.classifications && !v.solves,"certified common motion rebuilt");
-     if(std::getenv("ALTTP_CLASSIFICATION_TIMING_ONLY"))continue;
+      if(verifyFields) {
+       RemasterLightingFieldCache cpu;cpu.update(*frame,true);
+       if(digestOnly)sha256_init(&fieldDigest);
+       auto save=[&](const auto &v){
+        if(digestOnly)sha256_update(&fieldDigest,reinterpret_cast<const uint8_t *>(v.data()),v.size()*sizeof(v[0]));
+        else fields.write(reinterpret_cast<const char *>(v.data()),v.size()*sizeof(v[0]));
+       };
+      save(cpu.height);save(cpu.surface);save(cpu.authoredNormals);save(cpu.semanticNormals);
+      for(const auto *m:{&s.runtimeDungeonBg1HeightMap,&s.runtimeDungeonHeightMap}) {
+       check(bool(m->reachability),"ingress-aware field parity requires owned ingress");
+       const auto &r=*m->reachability;
+       save(r.body[0]);save(r.body[1]);save(r.positions);save(r.linkEquivalence);
+       const std::array<unsigned,4> reachSummary={r.doors,r.stairArcs,r.usedStairArcs,r.qualified};save(reachSummary);
+       for(const auto &p:m->planeOffsets)save(p);
+       for(const auto &p:m->structuralPlaneOffsets)save(p);
+       for(const auto &p:m->occupiedFloorOwners)save(p);
+       for(const auto &p:m->actorThresholdBases)save(p);
+       for(const auto &p:m->actorThresholdOwners)save(p);
+       save(m->offsets);save(m->fallbackDirections);
+      }
+       const std::array<int,1> linkSupport={S9xRemasterLinkFloorHeight(c,s.runtimeDungeonHeightMap)};save(linkSupport);
+       if(digestOnly){uint8_t d[SHA256_BLOCK_SIZE];sha256_final(&fieldDigest,d);fields.write(reinterpret_cast<const char *>(d),sizeof(d));}
+     }
+     if(timingOnly)continue;
      std::vector<uint8_t> bytes;check(S9xSerializeRemasterFrame(*frame,bytes),"motion packet");emit(bytes);
      emit(dungeonMapInventory(s.runtimeDungeonBg1HeightMap)+dungeonMapInventory(s.runtimeDungeonHeightMap));
      std::ostringstream full;for(auto *p:{s.dungeonRetainedBg1.get(),s.dungeonRetainedBg2.get()})for(const auto &t:*p)dungeonPlacementInventory(full,t);emit(full.str());
+    }
+    if(std::getenv("ALTTP_MOVEMENT_STAIR_INVALIDATION")) {
+     check(c.ingress.available && c.stairCount>0 && !cold,"stair dependency control requires warm ingress-backed stairs");
+     // Same Link seed, maps, attributes and ingress slots. A change to the
+     // verified stair inventory still revokes the room solve.
+     const auto epoch=s.runtimeDungeonHeightEpoch;
+     --c.stairCount;S9xRemasterDungeonCacheStages()={};run();
+     check(s.runtimeDungeonHeightEpoch>epoch && S9xRemasterDungeonCacheStages().solves>0,"stair topology change suppressed by movement reuse");
     }
     std::cout<<"PASS controlled movement frames="<<count<<'\n';return 0;
    }
@@ -401,6 +514,31 @@ int main(int argc,char **argv){try {
    }
 #endif
    run();auto epoch=s.runtimeDungeonHeightEpoch;run();
+   if(const char *report=std::getenv("ALTTP_ROOM_HEIGHT_TRACE_TEST")) {
+    check(s.runtimeDungeonHeightValid && s.runtimeDungeonBg1HeightMap.hasRoomGeometry,"complete two-BG trace fixture");
+    const auto inventory=[&]{return dungeonMapInventory(s.runtimeDungeonBg1HeightMap)+dungeonMapInventory(s.runtimeDungeonHeightMap);};
+    const auto mapsBefore=inventory();
+    const auto traceEpoch=s.runtimeDungeonHeightEpoch;
+    std::vector<uint8_t> before,after;
+    check(S9xSerializeRemasterFrame(*frame,before),"trace baseline frame");
+    unsigned callbacks=0;
+    std::string json;
+    check(S9xRemasterRequestRoomHeightReport([&](std::string data,const char *error){
+     check(!error && !data.empty(),error?error:"empty trace");
+     json=std::move(data);callbacks++;
+    }),"trace request");
+    check(!S9xRemasterRequestRoomHeightReport([](std::string,const char *){}),"duplicate trace queued");
+    run();
+    check(callbacks==1 && s.runtimeDungeonHeightEpoch==traceEpoch+1,"warm room did not regenerate exactly once");
+    check(mapsBefore==inventory(),"trace changed a complete room map");
+    check(S9xSerializeRemasterFrame(*frame,after) && before==after,"trace changed effective frame");
+    run();
+    check(callbacks==1 && !s.roomHeightReportPending.load() && !s.activeRoomHeightReport.complete && !RemasterRoomHeightTrace::current(),
+     "one-shot leaked to next frame");
+    std::ofstream output(report);output<<json;output.close();check(output.good(),"write trace");
+    std::cout<<"PASS one-shot trace forces regeneration without changing either BG map or frame\n";
+    return 0;
+   }
    if(std::getenv("ALTTP_PROFILE_RESUME_REGRESSION")) {
     std::vector<uint8_t> before;check(S9xSerializeRemasterFrame(*frame,before),"resume baseline");
     const auto maps=dungeonMapInventory(s.runtimeDungeonBg1HeightMap)+dungeonMapInventory(s.runtimeDungeonHeightMap);
@@ -555,14 +693,13 @@ int main(int argc,char **argv){try {
    std::array<std::vector<uint8_t>,2> packets;
    for(int n=0;n<count;n++) {
     c.linkPlane=n%2;
-    // Only the first sample needs a forced boundary. Subsequent samples must
-    // invalidate naturally on the plane change, after the oracle's same plane.
+     // Rebuild the first sample once, then switch only the live actor plane.
     if(!n){s.dungeonSnapshotValid=false;s.runtimeDungeonHeightKey=0;}
 #ifdef ALTTP_TEST_CACHE_STAGES
     S9xRemasterDungeonCacheStages()={};
 #endif
     const auto before=s.runtimeDungeonHeightEpoch;run();cachedMs+=endframeMs;
-    check(s.runtimeDungeonHeightEpoch>before,"plane solve invalidation lost");
+     check(s.runtimeDungeonHeightEpoch==before+(n==0),"actor plane invalidated room geometry");
     const auto inventory=dungeonMapInventory(s.runtimeDungeonBg1HeightMap)+dungeonMapInventory(s.runtimeDungeonHeightMap);
     std::vector<uint8_t> cachedPacket;check(S9xSerializeRemasterFrame(*frame,cachedPacket),"cached plane packet");
 #ifdef ALTTP_TEST_CACHE_STAGES
@@ -714,7 +851,30 @@ int main(int argc,char **argv){try {
 #else
  check(s.runtimeDungeonHeightEpoch>epoch,"full baseline not exercised");
 #endif
- check(S9xWriteRemasterFrame(*frame,out+".s9xrmf"),"packet write");
+  check(frame->replacementEvidence==c.replacementEvidence,"replacement evidence lost during replay");
+  check(S9xWriteRemasterFrame(*frame,out+".s9xrmf"),"packet write");
+#ifdef ALTTP_TEST_CAPTURE_RESULT
+  ALTTP_TEST_CAPTURE_RESULT(*captured,*frame,c,s,out);
+#endif
+  if(const char *mode=std::getenv("ALTTP_RAIL_DOOR_REGRESSION")) {
+   check(c.roomIndex==0xb9 && matched==140015,"rail/door owned capture pin");
+   RemasterLightingFieldCache field;field.update(*frame,true);
+   std::ofstream samples(out+"-rail-door-samples.csv");
+   samples<<"x,y,base,local,effective,field,expected\n";
+   bool rails=true,door=true;
+   for(auto v:{std::array<int,3>{80,40,55},{96,40,55},{80,64,55},{104,64,55},{88,200,50},{88,215,66}}) {
+    const size_t at=v[1]*frame->width+v[0];const auto &px=frame->scenePixels.at(at);
+    check(px.instanceId>0,"rail/door visible sample");const auto &i=frame->tileInstances.at(px.instanceId-1);
+    const auto *m=S9xRemasterFrameMetadataForTile(*frame,i.tileId);check(m && m->hasHeight,"own authored sample");
+    const int local=i.hasPlacementHeight?i.placementHeight[px.tilePixel]:m->height[px.tilePixel];
+    const float actual=field.height.at(at*2)*255;
+    samples<<v[0]<<','<<v[1]<<','<<i.heightOffset<<','<<local<<','<<i.heightOffset+local<<','<<actual<<','<<v[2]<<'\n';
+    bool ok=i.heightOffset+local==v[2] && std::abs(actual-v[2])<.001f;
+    (v[1]<100?rails:door)&=ok;
+   }
+   samples.close();
+   if(std::string(mode)!="record")check(std::string(mode)=="door"?door:std::string(mode)=="rails"?rails:rails&&door,"rail/door production placement/field regression");
+  }
  if(std::getenv("ALTTP_PLACEMENT_DIAGNOSTICS")) {
   auto tiles=std::make_unique<std::array<RemasterDungeonFloorContext::Placement,4096>>();
   std::ofstream diagnostic(out+"-placements.jsonl");
@@ -729,7 +889,7 @@ int main(int argc,char **argv){try {
     const int word=c.constructedMaps[address]|c.constructedMaps[address+1]<<8;
     diagnostic<<"{\"bg\":"<<bg<<",\"x\":"<<cell%64<<",\"y\":"<<cell/64<<",\"hash\":\""<<std::hex<<t.tileHash<<std::dec
      <<"\",\"word\":"<<word<<",\"surface\":"<<int(t.surface)<<",\"template\":"<<t.wallTemplateOffset
-      <<",\"has_height\":"<<t.hasHeight<<",\"authored_floor\":"<<t.diagnosticAuthoredFloor
+      <<",\"thin_rail\":"<<t.thinRailAssembly<<",\"has_height\":"<<t.hasHeight<<",\"authored_floor\":"<<t.diagnosticAuthoredFloor
       <<",\"terminal\":"<<t.terminalCorner<<",\"high_corner\":"<<t.highCornerFace<<",\"base\":"<<m.offsets[cell]
      <<",\"planes\":["<<m.structuralPlaneOffsets[0][cell]<<','<<m.structuralPlaneOffsets[1][cell]
      <<"],\"attributes\":["<<int(c.collisionAttributes[cell])<<','<<int(c.collisionAttributes[4096+cell])<<"],\"height\":[";

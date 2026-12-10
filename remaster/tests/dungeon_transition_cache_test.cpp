@@ -56,8 +56,9 @@ int main(int argc,char **argv){try{
  c.attributeConstructionState=255;c.constructionPhase=0;
  c.submodule=0;frame();check(s.runtimeDungeonHeightMap.roomIndex==0x60,"destination never invalidated");check(s.runtimeDungeonHeightEpoch==epoch+1,"destination solve count");
  frame();check(s.runtimeDungeonHeightEpoch==epoch+1,"per-frame rebuild");
- c.linkPlane=1;frame();check(s.runtimeDungeonHeightEpoch==epoch+2,"plane not invalidated");
- check(s.runtimeDungeonHeightMap.requiredPlaneCells[0]==0 && s.runtimeDungeonHeightMap.requiredPlaneCells[1]>0,"planes merged");
+  const auto required=s.runtimeDungeonHeightMap.requiredPlaneCells;
+  c.linkPlane=1;frame();check(s.runtimeDungeonHeightEpoch==epoch+1,"live plane invalidated destination");
+  check(s.runtimeDungeonHeightMap.requiredPlaneCells==required,"live plane changed destination coverage");
  c.collisionMode=1;frame();c.collisionMode=0;frame();check(s.runtimeDungeonHeightMap.roomIndex==0x60,"collision-mode return");
  if(argc==3){
   RemasterProfile pin;std::vector<RemasterProfileDiagnostic> errors;

@@ -30,6 +30,8 @@ int main(int argc,char **argv){try {
  c.backgroundScrollX=number("scroll");c.backgroundScrollY=number("scroll",1);c.graphicsBase=number("graphics_base");c.bg1GraphicsBase=number("bg1_graphics_base");
  for(int l=0;l<2;l++){c.ppuMapBase[l]=number("ppu_map_base",l);c.ppuMapSize[l]=number("ppu_map_size",l);}
  c.constructedMaps=input.data()+8;c.collisionAttributes=input.data()+16392;c.graphics=input.data()+24584;c.dungeonTemplateData=templates.data()+8;
+ if(std::ifstream(path+".dungeon-ingress.bin").good())check(S9xRemasterReadDungeonIngress(path+".dungeon-ingress.bin",
+  c.roomIndex,c.constructedMaps,c.collisionAttributes,c.ingress),"dungeon ingress evidence");
   S9xRemasterDungeonStairsFromAttributes(c);
 #ifdef REMASTER_ENDFRAME_STATIC_INPUTS
   REMASTER_ENDFRAME_STATIC_INPUTS(c);
@@ -48,7 +50,7 @@ int main(int argc,char **argv){try {
   // Incoming SCN1 IDs can reference placement/visual clones. Reinject their
   // stock identity, never yesterday's solved metadata. EndFrame owns rebuilding
   // all per-occurrence channels (including scene-only copies).
-  for(auto &i:s.tileInstances){i.heightOffset=0;i.hasPlacementHeight=false;i.hasPlacementNormals=false;i.geometryStatus=RemasterOccurrenceGeometryStatus::Inherit;i.visualClaim={};}
+  for(auto &i:s.tileInstances){i.heightOffset=0;i.supportedFloorBase=255;i.hasPlacementHeight=false;i.hasPlacementNormals=false;i.hasPlacementOcclusion=false;i.placementNormalIgnoreTileTransform=false;i.geometryStatus=RemasterOccurrenceGeometryStatus::Inherit;i.placementTileRole=RemasterTileRole::Unknown;i.visualClaim={};}
   for(const auto &a:captured->assets){auto &t=s.observedTiles[a.tileId.hash];t.hash=a.tileId.hash;t.bitDepth=a.tileId.bitDepth;std::copy_n(a.indices,64,t.indices);}
   for(size_t at=0;at<captured->mainPixels.size();at++){
    s.mainOwners[at]=captured->mainPixels[at].owner;s.subOwners[at]=captured->subPixels[at].owner;
@@ -144,14 +146,17 @@ int main(int argc,char **argv){try {
   int x=((c.backgroundScrollX+at%frame->width)&511)/8,y=((c.backgroundScrollY+at/frame->width)&511)/8;
   if(i.source==RemasterSourceType::Background && i.sourceIndex==1 && y==35 && x>=23 && x<=25)check(i.heightOffset==24,"004 consumed upper walkway still zero");
  }
- auto first=std::make_unique<RemasterFrame>(*frame);run();check(s.runtimeDungeonHeightEpoch==epoch,"unchanged frame must reuse cache");
+  auto first=std::make_unique<RemasterFrame>(*frame);run();check(s.runtimeDungeonHeightEpoch==epoch,"unchanged frame must reuse cache");
  check(frame->originalRgb555==captured->originalRgb555,"stock color changed");
  for(size_t n=0;n<captured->tileInstances.size();n++){const auto &a=captured->tileInstances[n],&b=frame->tileInstances[n];check(a.hasPaletteArtwork==b.hasPaletteArtwork && a.paletteRgb555==b.paletteRgb555,"palette artwork changed");}
  check(first->tileInstances.size()==frame->tileInstances.size(),"cache instance count");
  for(size_t n=0;n<first->tileInstances.size();n++){const auto &a=first->tileInstances[n],&b=frame->tileInstances[n];check(a.heightOffset==b.heightOffset && a.hasPlacementHeight==b.hasPlacementHeight && a.placementHeight==b.placementHeight,"cache changed consumed heights");}
  image(*frame,"-production-main",frame->mainPixels);image(*frame,"-production-sub",frame->subPixels);
  if(!frame->scenePixels.empty())image(*frame,"-production-scene",frame->scenePixels);
-  check(S9xWriteRemasterFrame(*frame,out+".s9xrmf"),"packet write");
+   for(size_t n=0;n<frame->tileInstances.size();++n)if(!S9xRemasterValidOccurrenceGeometry(frame->tileInstances[n])) {
+    const auto &i=frame->tileInstances[n];std::cerr<<"invalid occurrence "<<n+1<<" base="<<i.heightOffset<<" floor-witness="<<i.supportedFloorBase<<" status="<<int(i.geometryStatus)<<" role="<<int(i.placementTileRole)<<'\n';
+   }
+   check(S9xWriteRemasterFrame(*frame,out+".s9xrmf"),"packet write");
   // Signed complete-room review map, explicitly NOT a publishable export.
   {std::vector<uint8_t> bytes={'A','L','T','P','H','M','3',0};
    RemasterFrameSerialization::U16(bytes,c.roomIndex);
@@ -161,8 +166,9 @@ int main(int argc,char **argv){try {
    std::ofstream mapfile(out+"-review-map.bin",std::ios::binary);mapfile.write(reinterpret_cast<const char *>(bytes.data()),bytes.size());}
   auto roundtrip=std::make_unique<RemasterFrame>();check(S9xReadRemasterFrame(out+".s9xrmf",*roundtrip),"packet readback");
    check(roundtrip->schemaVersion==REMASTER_FRAME_SCHEMA_VERSION && roundtrip->tileInstances.size()==frame->tileInstances.size(),"current schema preservation");
-  for(size_t n=0;n<frame->tileInstances.size();n++)check(roundtrip->tileInstances[n].heightOffset==frame->tileInstances[n].heightOffset &&
-     roundtrip->tileInstances[n].placementHeight==frame->tileInstances[n].placementHeight,"effective serialization mismatch");
+   for(size_t n=0;n<frame->tileInstances.size();n++)check(roundtrip->tileInstances[n].heightOffset==frame->tileInstances[n].heightOffset &&
+      roundtrip->tileInstances[n].supportedFloorBase==frame->tileInstances[n].supportedFloorBase &&
+      (!frame->tileInstances[n].hasPlacementHeight || roundtrip->tileInstances[n].placementHeight==frame->tileInstances[n].placementHeight),"effective serialization mismatch (absent array payload is not serialized)");
    // Compare the full canonical wire packet, not just offsets. This covers
    // selected scene IDs, masks, normals, channel presence and contextual layers.
    std::vector<uint8_t> wire,replayed;

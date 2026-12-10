@@ -27,11 +27,14 @@ struct RemasterVisibleFaceLocalInput {
 // the existing complete placement recognition scan, without hashing memory or
 // retaining profile/frame/diagnostic pointers.
 struct RemasterVisibleFaceSupportInput {
-	std::array<int,2> owner={},base={},floorId={},floorBase={};
+	std::array<int,2> owner={},base={},floorId={},floorBase={},structuralBase={};
 	std::array<uint8_t,2> collision={},flags={};
+	bool ordinaryFloorProducer=false,qualifiedReachability=false;
+	RemasterDungeonPlacedFloorSupport placedFloor;
 	bool operator==(const RemasterVisibleFaceSupportInput &b)const {
 		return owner==b.owner && base==b.base && floorId==b.floorId &&
-			floorBase==b.floorBase && collision==b.collision && flags==b.flags;
+			floorBase==b.floorBase && structuralBase==b.structuralBase && collision==b.collision && flags==b.flags &&
+			ordinaryFloorProducer==b.ordinaryFloorProducer && qualifiedReachability==b.qualifiedReachability && placedFloor==b.placedFloor;
 	}
 };
 struct RemasterVisibleFaceSolvedCell {
@@ -40,6 +43,46 @@ struct RemasterVisibleFaceSolvedCell {
 	RemasterVisualClaimStatus status=RemasterVisualClaimStatus::Unsupported;
 	bool frame=false;
 };
+// Only already-proved competing downhill seams are eligible for ordering.
+// Masks use displayed tangent lanes, not canonical art coordinates.
+struct RemasterVisibleWallCompetition {
+	int cell,dir;
+	uint8_t lanes;
+};
+struct RemasterVisibleWallAnchor {int node,plane,owner,cell;bool qualified=false;};
+
+// Allow a continuous wall to use a separate, verified floor on each plane.
+// A ROM ownership join alone supplies no signed height relation. Two planes
+// claiming the same wall foot, or two owners on one plane, stay ambiguous.
+template<class Root,class IsFrame>
+inline std::vector<bool> S9xRemasterAgreeingWallAnchors(const S9xRemasterVisibleFace::Result &solution,
+	const std::vector<RemasterVisibleWallAnchor> &anchors,Root root,IsFrame isFrame)
+{
+	struct Evidence {std::array<int,2> owners={-1,-1};bool valid=true;};
+	const auto size=solution.status.size();
+	std::vector<Evidence> evidence(size);
+	std::vector<uint8_t> nodePlanes(size);
+	for(const auto &a:anchors) {
+		auto &e=evidence[root(a.node)];auto &owner=e.owners[a.plane];
+		nodePlanes[a.node]|=1<<a.plane;
+		e.valid &= a.qualified && nodePlanes[a.node]!=3 && (owner<0 || owner==a.owner);
+		owner=a.owner;
+	}
+	std::vector<bool> agree(size);
+	for(size_t n=0;n<size;n++) {
+		const int r=root(n);auto &e=evidence[r];
+		e.valid &= !isFrame(n) && solution.status[n]==S9xRemasterVisibleFace::Status::Solved && solution.component[n]==solution.component[r];
+	}
+	for(size_t n=0;n<size;n++)agree[n]=evidence[n].valid && evidence[n].owners[0]>=0 && evidence[n].owners[1]>=0;
+	return agree;
+}
+struct RemasterStaticWallOrderModel;
+inline bool S9xRemasterExperimentalTileWalls() {
+	static const bool enabled=[] {
+		const char *v=std::getenv("S9X_REMASTER_EXPERIMENTAL_TILE_WALLS");return v && v[0]=='1' && v[1]=='\0';
+	}();
+	return enabled;
+}
 // Bounded, value-owned scratch for one current room. No frame/profile pointers
 // survive a call. Reused capacities avoid frame-sized allocation/zeroing churn.
 struct RemasterVisibleFaceScratch {
@@ -60,6 +103,8 @@ struct RemasterVisibleFaceSolutionCache {
 	std::array<std::array<uint64_t,4096>,2> exposed={},sheets={};
 	std::array<std::array<int,4096>,2> exposureBase={};
 	std::array<std::array<RemasterVisibleFaceSolvedCell,4096>,2> cells;
+	std::vector<RemasterVisibleWallCompetition> competitions;
+	std::vector<int8_t> ordering;
 };
 // Uncached callers already allocate the larger candidate workspace. Its lifetime
 // ends before solved-cell projection; reuse that storage, not another room array.
@@ -85,6 +130,9 @@ struct RemasterVisibleFaceTemplateCache {
 	size_t preparationHits=0,preparationMisses=0,graphBuilds=0,oobBuilds=0,solutionAllocations=0;
 	bool staticRoomValid=false;
 	uint64_t staticProfile=0;
+	std::shared_ptr<const RemasterDungeonHeightMap::PlacedFloorSupport> staticPlacedFloor;
+	std::array<std::shared_ptr<const RemasterDungeonHeightMap::WallFloorOwners>,2> staticWallFloorOwners;
+	std::array<bool,2> staticQualifiedReachability{};
 	std::array<uint8_t,8192> staticCollision={};
 #ifdef REMASTER_WALL_BAND_DIAGNOSTICS
 	// Last complete solve, diagnostic only (never reused as input/ownership).
@@ -93,7 +141,10 @@ struct RemasterVisibleFaceTemplateCache {
 		S9xRemasterVisibleFace::Contact edge;
 		uint8_t rawSamples=0;
 		// 0 admitted, 1 no shared facing, 2 frame floorward (datum-only),
-		// 3 different corner family, 4 no common face mask, 5 clipped ceiling.
+		// 3 different corner family, 4 no common face mask, 5 clipped ceiling,
+		// 6 no cross-BG structural continuity, 7 incompatible face direction,
+		// 8 observed competing wall in front, 9 competing order unknown,
+		// 10 terminal fold (never an owner-graph edge).
 		uint8_t reason=0;
 		bool admitted=false;
 	};
@@ -117,6 +168,80 @@ struct RemasterVisibleFaceTemplateCache {
 	std::vector<std::array<uint64_t,15>> diagnosticSheetJoins;
 #endif
 };
+
+// A strict same-main-pass comparison of both placements' actual ink, or
+// attested exclusive main/sub membership confirmed by both stock owners. A
+// foreground object, a scene-only donor, a tie, or missing/clipped evidence is
+// not proof of relative order. A known main/scene wall winner must agree with
+// the retained depths; the scene can use different composition in lamp mode.
+template<class Tile>
+inline int8_t S9xRemasterVisibleWallOrder(const RemasterFrame &frame,
+	const RemasterDungeonFloorContext &c, const RemasterDungeonFloorContext::Placement *const *tiles,
+	const std::array<std::array<uint16_t,4096>,2> &words, const RemasterVisibleWallCompetition &test, Tile accept,
+	int8_t splitMain=-1)
+{
+	if(!frame.width || frame.mainPixels.empty())return -1;
+	const int cell=test.cell,dir=test.dir;
+	int8_t winner=-1;
+	for(int k=0;k<8;k++)if(test.lanes&(1<<k)) {
+		const int x=dir<2?k:dir==2?7:0,y=dir>=2?k:dir==0?7:0;
+		const int sx=(cell%64*8+x-c.backgroundScrollX)&511,sy=(cell/64*8+y-c.backgroundScrollY)&511;
+		if(sx>=int(frame.width) || sy>=int(frame.height))return -1;
+		const size_t at=sy*frame.width+sx;
+		if(at>=frame.mainPixels.size() || at>=frame.scenePixels.size())return -1;
+		auto matches=[&](const RemasterFramePixel &p,int bg) {
+			if(!p.instanceId || p.instanceId>frame.tileInstances.size() || p.tilePixel>=64)return false;
+			const auto &i=frame.tileInstances[p.instanceId-1];const auto &t=tiles[bg][cell];const auto word=words[bg][cell];
+			return i.source==RemasterSourceType::Background && i.sourceIndex==bg &&
+				p.owner>>24==uint32_t(RemasterSourceType::Background) && ((p.owner>>16)&255)==unsigned(bg) &&
+				i.tileId.hash==t.tileHash && i.tileNumber==(word&1023) && i.palette==((word>>10)&7) &&
+				i.hFlip==t.hflip && i.vFlip==t.vflip &&
+				p.tilePixel==(t.vflip?7-y:y)*8+(t.hflip?7-x:x);
+		};
+		auto depth=[&](int pass){return at<frame.observedBgDepth[pass].size()?frame.observedBgDepth[pass][at]:0;};
+		const bool split=splitMain==0 || splitMain==1;
+		const int rear=split?1-splitMain:-1;
+		if(split && (depth(rear) || depth(2+splitMain)))return -1;
+		for(int bg=0;bg<2;bg++) {
+			const int pass=bg==rear?bg+2:bg;
+			if(at>=frame.observedBgPixels[pass].size() || !depth(pass))return -1;
+			const auto &px=frame.observedBgPixels[pass][at];
+			if(!matches(px,bg) || !accept(px,frame.tileInstances[px.instanceId-1]))return -1;
+		}
+		int8_t front=splitMain;
+		if(split) {
+			const auto &main=frame.mainPixels[at];
+			if(!matches(main,front) || at>=frame.subPixels.size() || !matches(frame.subPixels[at],rear))return -1;
+			const auto &sub=frame.subPixels[at];
+			const auto &scene=frame.scenePixels[at];
+			if(scene.owner>>16==(0x0200u|unsigned(rear)))return -1;
+			const auto same=[&](const auto &a,const auto &b){return a.owner==b.owner &&
+				frame.tileInstances[a.instanceId-1].tileId==frame.tileInstances[b.instanceId-1].tileId;};
+			if(!same(main,frame.observedBgPixels[front][at]) || !same(sub,frame.observedBgPixels[2+rear][at]) ||
+				!accept(sub,frame.tileInstances[sub.instanceId-1]))return -1;
+		} else {
+			const auto a=depth(0),b=depth(1);
+			if(a==b)return -1;
+			front=a>b?0:1;
+		}
+		if((winner>=0 && winner!=front) ||
+			matches(frame.mainPixels[at],1-front) || matches(frame.scenePixels[at],1-front) ||
+			(!matches(frame.mainPixels[at],front) && !matches(frame.scenePixels[at],front)))return -1;
+		for(const auto *px:{&frame.mainPixels[at],&frame.scenePixels[at]})
+			if(matches(*px,front) && !accept(*px,frame.tileInstances[px->instanceId-1]))return -1;
+		winner=front;
+	}
+	return winner;
+}
+inline int8_t S9xRemasterVisibleWallOrder(const RemasterFrame &frame,
+	const RemasterDungeonFloorContext &c, const RemasterDungeonFloorContext::Placement *const *tiles,
+	const std::array<std::array<uint16_t,4096>,2> &words,const RemasterVisibleWallCompetition &test,int8_t splitMain=-1)
+{
+	return S9xRemasterVisibleWallOrder(frame,c,tiles,words,test,
+		[](const RemasterFramePixel &,const RemasterFrameTileInstance &){return true;},splitMain);
+}
+
+#include "dungeon_static_wall_order.h"
 // Value-owned invocation-local subset. Annotation grows tileInstances, so even
 // placement-height sources must not retain pointers into that vector.
 struct RemasterVisibleFaceSource {
@@ -168,17 +293,22 @@ struct RemasterVisibleFaceCloneHash {
 		return size_t(h^(h>>32));
 	}
 };
-// A complete-room visual solve. Physical solves are immutable inputs; raster
-// exposure selects publication only, never graph reachability or floor seeds.
+// A complete-room visual solve. Physical solves are immutable inputs. Only
+// frame-local, proved relative ordering may choose between competing seams;
+// synthetic static-room plates do not attest visibility or seed this choice.
 inline void S9xRemasterApplyVisibleDungeonFaces(RemasterFrame &frame,
 	const RemasterDungeonFloorContext &c,
 	const RemasterDungeonFloorContext::Placement *bg1,
 	const RemasterDungeonFloorContext::Placement *bg2,
 	const RemasterDungeonHeightMap &map1,const RemasterDungeonHeightMap &map2,
-	RemasterVisibleFaceTemplateCache *cache=nullptr, uint64_t profileGeneration=0)
+	RemasterVisibleFaceTemplateCache *cache=nullptr, uint64_t profileGeneration=0,
+	RemasterStaticWallOrderModel *staticOrdering=nullptr, bool rasterOrderEligible=true, int8_t splitMain=-1)
 {
 	using namespace S9xRemasterVisibleFace;
 	using Surface=RemasterDungeonFloorContext::Surface;
+	using namespace RemasterRoomHeightTrace;
+	auto *roomTrace=RemasterRoomHeightTrace::current();
+	const bool tileWalls=S9xRemasterExperimentalTileWalls();
 	if(std::getenv("S9X_REMASTER_DISABLE_STATIC_CPU_CACHE"))cache=nullptr;
 	const bool currentStairs=c.module==7 && (c.submodule==8 || c.submodule==16) && c.constructionPhase<=1;
 	if(!c.verifiedAlttpRom || !c.indoors || (c.submodule && !currentStairs) || c.collisionMode ||
@@ -189,17 +319,35 @@ inline void S9xRemasterApplyVisibleDungeonFaces(RemasterFrame &frame,
 	const RemasterDungeonFloorContext::Placement *tiles[]={bg1,bg2};
 	const bool staticRoom=cache && S9xRemasterStaticRoomEnabled() && !c.submodule && c.module==7;
 	const auto buildStart=RemasterLightingTrace::now();
-	const bool staticHit=staticRoom && cache->staticRoomValid && cache->solved && cache->solved->valid &&
+	const std::array<bool,2> qualifiedReachability={map1.reachability && map1.reachability->qualified,
+		map2.reachability && map2.reachability->qualified};
+	const bool staticHit=!staticOrdering && !roomTrace && staticRoom && cache->staticRoomValid && cache->solved && cache->solved->valid &&
 		cache->solved->room==c.roomIndex && cache->solved->romIdentity==c.romIdentity && cache->staticProfile==profileGeneration &&
+		cache->staticPlacedFloor==map1.placedFloorSupport &&
+		cache->staticQualifiedReachability==qualifiedReachability &&
+		cache->staticWallFloorOwners[0]==map1.wallFloorOwners && cache->staticWallFloorOwners[1]==map2.wallFloorOwners &&
 		!std::memcmp(cache->words[0].data(),c.constructedMaps+8192,8192) &&
 		!std::memcmp(cache->words[1].data(),c.constructedMaps,8192) &&
 		!std::memcmp(cache->staticCollision.data(),c.collisionAttributes,8192);
 	if(!staticRoom)if(cache)cache->staticRoomValid=false;
 	RemasterLightingTrace::Scope recognitionTimer(RemasterLightingTrace::current(),RemasterLightingTrace::Recognition);
 	const RemasterDungeonHeightMap *maps[]={&map1,&map2};
+	const auto ordinaryFloorProducer=[&](int bg,int cell) {
+		const auto &t=tiles[bg][cell];const auto &m=*maps[bg];
+		return t.diagnosticAuthoredFloor && !t.authoredFloorContextDependent && !t.stairSourceAmbiguous &&
+			(t.surface==Surface::Floor || t.surface==Surface::Unknown) && !t.diagonalHeightPreview &&
+			!m.producerOwnedStair[cell] && t.tileHash && m.producerHashes[cell]==t.tileHash &&
+			m.producerFlips[cell]==(t.hflip | (t.vflip<<1));
+	};
 	RemasterLightingTrace::Scope mapTimer(RemasterLightingTrace::current(),RemasterLightingTrace::VisibleMap);
 	auto wordsStorage=cache?nullptr:std::make_unique<std::array<std::array<uint16_t,4096>,2>>();
 	auto &words=cache?cache->words:*wordsStorage;
+	// Use one qualification for both new solves and revalidation. On an
+	// unsupported raster, the effective order is unknown even if the same
+	// hashes/canonical pixels and depths happen to be present.
+	const auto currentOrder=[&](const RemasterVisibleWallCompetition &test) -> int8_t {
+		return !staticRoom && rasterOrderEligible?S9xRemasterVisibleWallOrder(frame,c,tiles,words,test,splitMain):-1;
+	};
 	bool wordsChanged=false;
 	if(!staticHit)for(int bg=0;bg<2;bg++)for(int i=0;i<4096;i++) {
 		int at=(bg?0:8192)+2*i;const uint16_t word=c.constructedMaps[at]|c.constructedMaps[at+1]<<8;
@@ -222,14 +370,18 @@ inline void S9xRemasterApplyVisibleDungeonFaces(RemasterFrame &frame,
 		[](int,const TemplateSection &,const std::array<int,6>&){return TemplateSection::Equivalence{};});
 	const auto &sections=cache?cache->sections:uncachedSections;
 	templateTimer.stop();
+	// Blank artwork must not become a floor datum merely because that map's
+	// movement solve owns the underlying gameplay plane. Preserve the legacy
+	// graph for other rooms/usages; here the explicit apron owns the contact.
+	const auto &placedAprons=map1.placedFloorSupport;
 	RemasterLightingTrace::Scope reuseTimer(RemasterLightingTrace::current(),RemasterLightingTrace::VisibleReuse);
 	// Exact local dependency comparison; no profile digest and no camera key.
 	// Producer hash/word changes already force template rescan above; hash-only
 	// source edits with equal local relief do not change these candidate slopes.
-	bool reuse=cache && cache->modelValid && (!staticRoom || staticHit);
+	bool reuse=!roomTrace && cache && cache->modelValid && (!staticRoom || staticHit);
 	if(cache && !cache->solved){cache->solved=std::make_unique<RemasterVisibleFaceSolutionCache>();++cache->solutionAllocations;}
 	auto *saved=cache?cache->solved.get():nullptr;
-	bool solutionReuse=staticRoom?staticHit:saved && saved->valid && !templatesChanged && saved->room==c.roomIndex && saved->romIdentity==c.romIdentity;
+	bool solutionReuse=!roomTrace && (staticRoom?staticHit:saved && saved->valid && !templatesChanged && saved->room==c.roomIndex && saved->romIdentity==c.romIdentity);
 	// This extends, rather than adds, the required local-source scan. Actor
 	// plane is deliberately absent: BOTH physical planes are compared by value.
 	if(!staticHit)for(int bg=0;bg<2;bg++)for(int i=0;i<4096;i++) {
@@ -238,10 +390,14 @@ inline void S9xRemasterApplyVisibleDungeonFaces(RemasterFrame &frame,
 		if(reuse && !(cache->local[bg][i]==now))reuse=false;
 		if(saved) {
 			RemasterVisibleFaceSupportInput support;
+			support.qualifiedReachability=qualifiedReachability[bg];
+			support.ordinaryFloorProducer=ordinaryFloorProducer(bg,i);
+			if(maps[bg]->placedFloorSupport)support.placedFloor=(*maps[bg]->placedFloorSupport)[i];
 			for(int p=0;p<2;p++) {
 				const auto &d=maps[bg]->roomDiagnostics->cells[p*4096+i];
-				support.owner[p]=maps[bg]->occupiedFloorOwners[p][i];support.base[p]=maps[bg]->planeOffsets[p][i];
+				support.owner[p]=maps[bg]->wallFloorOwner(p,i);support.base[p]=maps[bg]->planeOffsets[p][i];
 				support.floorId[p]=d.floorId;support.floorBase[p]=d.floorBase;
+				support.structuralBase[p]=maps[bg]->structuralPlaneOffsets[p][i];
 				support.flags[p]=d.wall | d.heightConflict<<1 | d.planeObserved<<2;
 				support.collision[p]=c.collisionAttributes[p*4096+i];
 			}
@@ -272,10 +428,11 @@ inline void S9xRemasterApplyVisibleDungeonFaces(RemasterFrame &frame,
 			cells[z++]=(s.y+(s.flip&2?h-1-y:y))*64+s.x+(s.flip&1?w-1-x:x);
 		}
 		std::sort(cells.begin(),cells.end());
-		int down=0;bool valid=true;
+		int down=tileWalls?sectionDown(s.axis,s.reverse,s.flip):0;bool valid=true;
 		for(int cell:cells) {
 			const auto &t=tiles[bg][cell];
 			if(t.surface!=Surface::Wall || !t.hasHeight || t.stairSourceAmbiguous) {valid=false;break;}
+			if(tileWalls)continue;
 			auto &slope=slopes[bg][cell][s.axis];
 			if(slope==2) {
 				int direction=0;bool good=true;
@@ -376,19 +533,41 @@ inline void S9xRemasterApplyVisibleDungeonFaces(RemasterFrame &frame,
 			(*sheetExposure)[bg][i]=tiles[bg][i].surface==Surface::OutOfBounds && !tiles[bg][i].stairSourceAmbiguous?UINT64_MAX:0;
 		}
 	} else solutionReuse=solutionReuse && saved->exposed==exposed && saved->exposureBase==exposureBase && saved->sheets==*sheetExposure;
+	if(!staticRoom && solutionReuse)for(size_t n=0;n<saved->competitions.size();n++)
+		if(currentOrder(saved->competitions[n])!=saved->ordering[n]){solutionReuse=false;break;}
 	exposureTimer.stop();
 	RemasterLightingTrace::Scope graphTimer(RemasterLightingTrace::current(),RemasterLightingTrace::VisibleGraph);
 	auto &solvedCells=saved?saved->cells:candidateStorage->cells;
 	if(solutionReuse) {++cache->preparationHits;} else {
+	if(roomTrace) {
+		roomTrace->beginWalls();
+		roomTrace->wallsRan=true;
+		roomTrace->completeRoomProjection=staticRoom;
+		if(tileWalls)roomTrace->stage("Experimental wall solver: cardinal tile offsets");
+	}
 	if(cache){++cache->preparationMisses;++cache->graphBuilds;++cache->oobBuilds;}
+	if(saved){saved->competitions.clear();saved->ordering.clear();}
 	auto neighbor=[](int cell,int dx,int dy){int x=cell%64+dx,y=cell/64+dy;return x<0||x>=64||y<0||y>=64?-1:y*64+x;};
 	std::vector<Region> regions;std::vector<Contact> contacts;std::vector<FloorContact> floorContacts;
 	std::vector<WallBand> bands;std::vector<DatumContact> datums;
+	std::vector<uint8_t> tileFolds;
+	std::vector<bool> tileOrdinary;
+	std::vector<RemasterStaticWallOrderModel::Choice> staticChoices;
+	std::vector<std::pair<int,int>> staticOwnerUnions;
 #ifdef REMASTER_WALL_BAND_DIAGNOSTICS
 	if(cache){cache->diagnosticClaims.clear();cache->diagnosticSectionUnions.clear();}
 #endif
 	auto claim=[&](Contact edge,uint8_t raw,uint8_t reason) {
-		bool admitted=edge.samples && (reason==0 || reason==5);
+		bool admitted=edge.samples && (reason==0 || reason==5 || reason==9);
+		const bool tile=edge.tileDelta!=INT_MIN;
+		if(roomTrace) {
+			static const char *reasons[]={"Admitted", "No shared facing", "Frame contact is datum only",
+				"Different corner family", "No shared face samples", "Clipped ceiling",
+				"Cross-BG continuity unproved", "Incompatible face directions", "Observed competing wall in front",
+				"Competing wall order unknown", "Fold attachment is terminal only"};
+			roomTrace->add(WallSeam,roomTrace->wall(edge.a),roomTrace->wall(edge.b),tile?edge.tileDelta:edge.step,
+				int(edge.samples)|(int(raw)<<8)|(int(admitted)<<16)|(int(tile)<<17),reason<11?reasons[reason]:"Other seam decision");
+		}
 #ifdef REMASTER_WALL_BAND_DIAGNOSTICS
 		if(cache)cache->diagnosticClaims.push_back({edge,raw,reason,admitted});
 #endif
@@ -397,16 +576,39 @@ inline void S9xRemasterApplyVisibleDungeonFaces(RemasterFrame &frame,
 	auto nodeStorage=std::make_unique<std::array<std::array<int,4096>,2>>();auto &nodes=*nodeStorage;for(auto &a:nodes)a.fill(-1);
 	for(int bg=0;bg<2;bg++)for(int i=0;i<4096;i++) {
 		const auto &t=tiles[bg][i];const auto &a=candidates[bg][i];
-		if(a.ambiguous)continue;
-		auto band=wallBand(t,i,a.axis,a.down,a.section>=0);
-		if(!band.downhill)continue;
+		if(a.ambiguous) {
+			if(roomTrace)roomTrace->add(WallExclusion,bg*4096+i,-1,INT_MIN,0,"Competing ROM face sections");
+			continue;
+		}
+		const bool ordinary=tileWalls && !(t.wallTemplateOffset>=0xb66 && t.wallTemplateOffset<=0xd46 && phasedWall(t));
+		auto band=wallBand(t,i,a.axis,a.down,a.section>=0,ordinary);
+		const bool multi=(band.downhill&(band.downhill-1))!=0;
+		const uint8_t fold=ordinary && multi && band.corner && a.section<0?
+			tileFoldIncoming(tiles[bg],words[bg].data(),c.dungeonTemplateData,i,band.downhill):0;
+		// A coarse trend is not enough to connect two perpendicular runs.
+		// Without the ordered-arm proof retain legacy facing and contacts.
+		if(ordinary && multi && !fold)band=wallBand(t,i,a.axis,a.down,a.section>=0);
+		if(!band.downhill) {
+			if(roomTrace && t.surface==Surface::Wall)roomTrace->add(WallExclusion,bg*4096+i,-1,INT_MIN,0,
+				!t.hasHeight?"No active local height":t.stairSourceAmbiguous?"Alternate local geometry is unproved":"No recognized downhill face band");
+			continue;
+		}
 		nodes[bg][i]=int(regions.size());regions.push_back({t.height,t.hflip,t.vflip,true});bands.push_back(band);
+		if(tileWalls) {
+			tileFolds.push_back(fold);
+			tileOrdinary.push_back(ordinary && !band.frame && (!multi || fold));
+		}
+		if(roomTrace) {
+			roomTrace->wallPositions.push_back(bg*4096+i);
+			roomTrace->add(WallCandidate,bg*4096+i,-1,t.wallTemplateOffset,band.downhill);
+		}
 	}
-	struct Anchor {int node,plane,owner,cell;};std::vector<Anchor> anchors;
+	if(roomTrace)roomTrace->stage("Visible walls: test seams and find occupied floor contacts");
+	std::vector<RemasterVisibleWallAnchor> anchors;
 	// Physical owner IDs are BG-local namespaces. Only identical complete
 	// occupied footprints on the SAME plane, with identical physical bases,
-	// attest that two namespaces describe the same support. Intrinsic art is
-	// checked independently at each zero-local contact, not across hidden art.
+	// attest that two namespaces describe the same support. Contact admission
+	// is checked independently of these owner aliases.
 	std::map<std::array<int,3>,bool> ownerAliases;
 	auto sameOccupiedFloor=[&](int p,int a,int b) {
 		const std::array<int,3> key={p,a,b};auto found=ownerAliases.find(key);
@@ -421,50 +623,145 @@ inline void S9xRemasterApplyVisibleDungeonFaces(RemasterFrame &frame,
 	};
 	for(int bg=0;bg<2;bg++)for(int i=0;i<4096;i++)if(nodes[bg][i]>=0) {
 		const int node=nodes[bg][i];const auto &a=bands[node];
+		const auto ordinaryPair=[&](int b){return tileWalls && tileOrdinary[node] && tileOrdinary[b];};
+		const auto edgeTo=[&](int b,int dx,int dy,int step,uint8_t mask) {
+			return Contact{node,b,dx,dy,step,false,mask,ordinaryPair(b)?8*step:INT_MIN};
+		};
+		auto compatibleFace=[&](int other,int j,int dx,int dy,int step,uint8_t mask) {
+			const auto &ar=regions[node],&br=regions[nodes[other][j]];
+			for(int k=0;k<8;k++)if(mask&(1<<k)) {
+				const int ax=dx?(dx>0?7:0):k,ay=dy?(dy>0?7:0):k;
+				const int bx=dx?7-ax:ax,by=dy?7-ay:ay;
+				if(sample(ar,ax,ay)-sample(ar,ax-dx,ay-dy)!=step ||
+					sample(br,bx+dx,by+dy)-sample(br,bx,by)!=step)return false;
+			}
+			return true;
+		};
 		static const int ddx[]={0,0,-1,1},ddy[]={-1,1,0,0};
 		for(int dir=0;dir<4;dir++)if(a.downhill&(1<<dir)) {
 		const int dx=ddx[dir],dy=ddy[dir],j=neighbor(i,dx,dy);
 		if(j<0)continue;
+		std::array<uint8_t,2> competitors={};
+		const auto addFloor=[&](int p,int owner,int base,int floorBg,const char *reason) {
+			anchors.push_back({node,p,owner,j,qualifiedReachability[floorBg]});
+			if(roomTrace)roomTrace->add(WallAnchor,bg*4096+i,floorBg*4096+j,base,p,reason,owner);
+			if(tileWalls && tileOrdinary[node]) {
+				floorContacts.push_back({node,0,0,base,true});return;
+			}
+			for(int k=0;k<8;k++) {
+				int x=dx?(dx>0?7:0):k,y=dy?(dy>0?7:0):k;
+				const auto &r=regions[node];int local=(r.vflip?7-y:y)*8+(r.hflip?7-x:x);
+				if(a.mask&(UINT64_C(1)<<local))floorContacts.push_back({node,x,y,base});
+			}
+		};
+		bool witnessedFoot=false;
+		if(bg==0 && !a.frame && placedAprons && ordinaryFloorProducer(0,j)) {
+			const auto &v=(*placedAprons)[j];
+			const int witness=v.adjacentWitness>=0?v.adjacentWitness:j;
+			if((v.downhill==dir || v.adjacentWitness>=0) && v.plane==1 && v.placedOwner==map1.occupiedFloorOwners[1][witness] &&
+				v.physicalOwner==map2.occupiedFloorOwners[1][witness] && v.base==map2.planeOffsets[1][witness] && v.base!=255 &&
+				map1.wallFloorOwner(1,witness)==v.placedOwner && map2.wallFloorOwner(1,witness)==v.physicalOwner &&
+				(staticRoom || !exposed[0][j] || exposureBase[0][j]==v.base) && nodes[1][j]<0) {
+				// When the reached BG1 usage borrowed its datum directly from
+				// BG2, retain that physical source in the wall graph as well.
+				const int owner=v.downhill<4 || sameOccupiedFloor(v.plane,v.placedOwner,v.physicalOwner)?
+					v.placedOwner:16384+v.physicalOwner;
+				addFloor(v.plane,owner,v.base,0,v.adjacentWitness>=0?
+					"Connected floor support from reached floor":"Placed wall apron: independent occupied support");
+				witnessedFoot=true;
+			}
+		}
 		for(int other=0;other<2;other++) {
 			if(nodes[other][j]>=0) {
-				const auto &b=bands[nodes[other][j]];
-				auto mask=wallEdgeSamples(a,regions[node],b,regions[nodes[other][j]],dx,dy);
+				const int next=nodes[other][j];const auto &b=bands[next];
+				auto mask=wallEdgeSamples(a,regions[node],b,regions[next],dx,dy);
+				if(tileWalls && (tileFolds[node] || tileFolds[next])) {
+					claim({node,next,dx,dy,-1,false,mask},mask,10);continue;
+				}
 				if((a.downhill&b.downhill&(1<<dir)) && (!a.frame && !b.frame)) {
-					claim({node,nodes[other][j],dx,dy,-1,false,mask},mask,mask?0:4);
+					if(other!=bg) {
+						// A layer hand-off must follow a common solid usage, not
+						// jump from a wall into a nonblocking lower-floor usage.
+						// Competing structural datums cannot attest a hand-off.
+						const auto solid=[](int attr){return attr==1 || attr==2 || attr==0x28 || attr==0x2a;};
+						const auto ambiguousDatum=[&](int layer,int cell) {
+							const auto &p=maps[layer]->structuralPlaneOffsets;
+							return p[0][cell]!=255 && p[1][cell]!=255 && p[0][cell]!=p[1][cell];
+						};
+						bool shared=false;
+						for(int p=0;p<2;p++)shared|=solid(c.collisionAttributes[p*4096+i]) && solid(c.collisionAttributes[p*4096+j]);
+						if(!shared || ambiguousDatum(bg,i) || ambiguousDatum(other,j)) {
+							claim(edgeTo(next,dx,dy,-1,mask),mask,6);continue;
+						}
+					}
+					const auto &ac=candidates[bg][i],&bc=candidates[other][j];
+					const bool section=other==bg && ac.section>=0 && bc.section>=0 && ac.footprint==bc.footprint;
+					if(!ordinaryPair(next) && !section && !compatibleFace(other,j,dx,dy,-1,mask)) {
+						claim({node,nodes[other][j],dx,dy,-1,false,mask},mask,7);continue;
+					}
+					if(mask)competitors[other]=mask;
+					else claim(edgeTo(next,dx,dy,-1,mask),mask,4);
 				} else claim({node,nodes[other][j],dx,dy,-1,false,mask},mask,(a.frame || b.frame)?2:1);
 				continue;
 			}
 			// A floor usage under a continuing wall in the peer map is not an
 			// exposed wall foot. Keep that occupied underpass independent.
-			if(nodes[1-other][j]>=0)continue;
+			if(witnessedFoot || nodes[1-other][j]>=0)continue;
 			const auto &t=tiles[other][j];if(!t.hasHeight || t.surface==Surface::OutOfBounds || t.surface==Surface::Wall || t.surface==Surface::Stair ||
 				t.surface==Surface::Door || t.surface==Surface::ClosedDoor || t.surface==Surface::Obstacle ||
 				t.obstacleAssembly || t.authoredObstacle || t.removableSupportPlanes || t.doorAssembly)continue;
+			// A proved ordinary Floor supplies its placement base, not a sample
+			// of its local relief. Special frame and legacy/untyped contacts keep
+			// their existing zero-edge proof; they do not inherit this rule.
+			const bool floorDatum=!a.frame && ordinaryFloorProducer(other,j);
+			if(!floorDatum) {
+				bool zeroEdge=true;
+				for(int k=0;k<8;k++) {
+					const int x=dx?(dx>0?0:7):k,y=dy?(dy>0?0:7):k;
+					zeroEdge &= t.height[(t.vflip?7-y:y)*8+(t.hflip?7-x:x)]==0;
+				}
+				if(!zeroEdge)continue;
+			}
 			// Independently occupied complete-room support is sufficient even
 			// offscreen. If observed, a different contextual base is contradictory
 			// evidence, not permission to replace that occurrence's geometry.
 			for(int p=0;p<2;p++) {
 				const auto &d=maps[other]->roomDiagnostics->cells[p*4096+j];
-				const int owner=maps[other]->occupiedFloorOwners[p][j],base=maps[other]->planeOffsets[p][j];
+				const int owner=maps[other]->wallFloorOwner(p,j),base=maps[other]->planeOffsets[p][j];
 				if(owner<0 || base==255 || (!staticRoom && exposed[other][j] && exposureBase[other][j]!=base) || c.collisionAttributes[p*4096+j]!=0 || d.wall || d.heightConflict || (!staticRoom && !d.planeObserved) ||
 					d.floorId!=owner || d.floorBase!=base)continue;
-				int floor=INT_MIN;bool flat=true;
-				for(int k=0;k<8;k++) {
-					int x=dx?(dx>0?0:7):k,y=dy?(dy>0?0:7):k;
-					int value=base+t.height[(t.vflip?7-y:y)*8+(t.hflip?7-x:x)];
-					if(floor!=INT_MIN && floor!=value)flat=false;floor=value;
-				}
-				if(!flat || floor!=base)continue;
 				int canonicalOwner=other?16384+owner:owner;
 				if(other==1 && sameOccupiedFloor(p,map1.occupiedFloorOwners[p][j],owner))canonicalOwner=map1.occupiedFloorOwners[p][j];
-				anchors.push_back({nodes[bg][i],p,canonicalOwner,j});
-				for(int k=0;k<8;k++) {
-					int x=dx?(dx>0?7:0):k,y=dy?(dy>0?7:0):k;
-					const auto &r=regions[node];int local=(r.vflip?7-y:y)*8+(r.hflip?7-x:x);
-					if(a.mask&(UINT64_C(1)<<local))floorContacts.push_back({node,x,y,floor});
-				}
+				addFloor(p,canonicalOwner,base,other,maps[other]->reachability && maps[other]->reachability->qualified &&
+					!maps[other]->reachability->body[p][j]?"Reachable cardinal floor support":
+					floorDatum?"Occupied authored floor base":"Occupied floor contact");
 			}
 		}
+		const bool competing=competitors[0] && competitors[1];
+		int8_t winner=-1;
+		// Do not use raster order to erase an invalid signed equation. Keep
+		// those edges for the solver's existing component conflict handling.
+		const auto signedSeam=[&](int other) {
+			if(ordinaryPair(nodes[other][j]))return true;
+			int delta=INT_MIN;
+			for(int k=0;k<8;k++)if(competitors[other]&(1<<k)) {
+				const int ax=dx?(dx>0?7:0):k,ay=dy?(dy>0?7:0):k;
+				const int bx=dx?7-ax:ax,by=dy?7-ay:ay;
+				const int value=sample(regions[node],ax,ay)-1-sample(regions[nodes[other][j]],bx,by);
+				if(delta!=INT_MIN && delta!=value)return false;
+				delta=value;
+			}
+			return true;
+		};
+		const bool orderable=competing && signedSeam(0) && signedSeam(1);
+		if(orderable) {
+			const RemasterVisibleWallCompetition test{j,dir,uint8_t(competitors[0]|competitors[1])};
+			winner=currentOrder(test);
+			if(saved){saved->competitions.push_back(test);saved->ordering.push_back(winner);}
+			if(staticRoom && staticOrdering)staticChoices.push_back({test,int(contacts.size()),node});
+		}
+		for(int other=0;other<2;other++)if(const uint8_t mask=competitors[other])
+			claim(edgeTo(nodes[other][j],dx,dy,-1,mask),mask,!orderable || winner==other?0:winner<0?9:8);
 		// Same-band tangent contacts use signed edge differences, not equal
 		// offsets. This carries a floor datum sideways with no support below
 		// each intermediate member, including different local relief origins.
@@ -473,6 +770,17 @@ inline void S9xRemasterApplyVisibleDungeonFaces(RemasterFrame &frame,
 			if(k<0 || nodes[bg][k]<0)continue;
 			const auto &b=bands[nodes[bg][k]];
 			auto raw=wallEdgeSamples(a,regions[node],b,regions[nodes[bg][k]],tx,ty);
+			if(tileWalls && (tileFolds[node] || tileFolds[nodes[bg][k]])) {
+				claim({node,nodes[bg][k],tx,ty,0,false,raw},raw,10);continue;
+			}
+			if(ordinaryPair(nodes[bg][k])) {
+				// Prefer the shared axis in the direction of motion. The
+				// downhill pass already emitted its single signed seam.
+				const int moveAxis=tx?12:3;
+				if(!(a.downhill&b.downhill&moveAxis) && (a.downhill&b.downhill&(1<<dir)))
+					claim(edgeTo(nodes[bg][k],tx,ty,0,raw),raw,raw?0:4);
+				continue;
+			}
 			if((a.downhill&b.downhill&(1<<dir)) && !(a.corner && b.corner && a.downhill!=b.downhill &&
 				tiles[bg][i].wallTemplateOffset!=tiles[bg][k].wallTemplateOffset)) {
 				auto mask=wallEdgeSamples(a,regions[node],b,regions[nodes[bg][k]],tx,ty);
@@ -482,11 +790,17 @@ inline void S9xRemasterApplyVisibleDungeonFaces(RemasterFrame &frame,
 				if(a.corner && b.corner && a.downhill!=b.downhill) {
 					mask=cornerFaceSamples(regions[node],regions[nodes[bg][k]],tx,ty,mask);
 				}
-				if((a.corner && b.frame) || (a.frame && b.corner)) {
+				if(a.corner || b.corner) {
 					auto af=a,bf=b;
 					if(a.corner)af.mask&=highCornerFaceMask(tiles[bg],i,dir);
 					if(b.corner)bf.mask&=highCornerFaceMask(tiles[bg],k,dir);
 					mask&=wallEdgeSamples(af,regions[node],bf,regions[nodes[bg][k]],tx,ty);
+				}
+				// A fold can advertise two facings. The edge is not the
+				// tangent of this face if its samples turn out of that face.
+				if(!a.frame && !b.frame && ((a.downhill&(a.downhill-1)) || (b.downhill&(b.downhill-1))) &&
+					!compatibleFace(bg,k,tx,ty,0,mask)) {
+					claim({node,nodes[bg][k],tx,ty,0,false,mask},raw,7);continue;
 				}
 				claim({node,nodes[bg][k],tx,ty,0,false,mask},raw,!mask?4:mask!=raw?5:0);
 			} else claim({node,nodes[bg][k],tx,ty,0,false,raw},raw,(a.downhill&b.downhill&(1<<dir))?3:1);
@@ -515,6 +829,8 @@ inline void S9xRemasterApplyVisibleDungeonFaces(RemasterFrame &frame,
 			int x=s.axis?d:t,y=s.axis?t:d,cell=(s.y+(s.flip&2?h-1-y:y))*64+s.x+(s.flip&1?w-1-x:x);
 			int n=nodes[bg][cell];if(n<0)continue;
 			if(first<0)first=n;else {
+				if(roomTrace)roomTrace->add(WallOwnershipJoin,roomTrace->wall(first),roomTrace->wall(n),0,0,"Shared ROM wall section");
+				if(staticOrdering && !staticChoices.empty())staticOwnerUnions.emplace_back(first,n);
 #ifdef REMASTER_WALL_BAND_DIAGNOSTICS
 				if(cache)cache->diagnosticSectionUnions.push_back({first,n,int(s.source)});
 #endif
@@ -526,15 +842,19 @@ inline void S9xRemasterApplyVisibleDungeonFaces(RemasterFrame &frame,
 	for(const auto &a:anchors){int r=root(a.node);
 		if(plane[r]>=0 && plane[r]!=a.plane)crestPlaneConflict[r]=true;
 		if(owner[r]>=0 && (owner[r]!=a.owner || plane[r]!=a.plane))conflict[r]=true;else {owner[r]=a.owner;plane[r]=a.plane;}}
+	if(staticOrdering && !staticChoices.empty())
+		staticOrdering->prepare(tiles,words,c.dungeonTemplateData,nodes,bands,regions,contacts,floorContacts,datums,
+			anchors,staticOwnerUnions,staticChoices,root,tileFolds);
 	// Preserve the visual wall publication/ownership contract above. An OOB
 	// terminal has a different role: each floor contact was independently proved
-	// occupied, plane-observed and zero-local before entering the signed graph.
+	// occupied and plane-validated before entering the signed graph.
 	// Distinct floor IDs alone cannot invalidate that graph's consistent datum.
 	// Never use physical/render fallback or minimize inconsistent wall equations.
 #ifdef REMASTER_WALL_BAND_DIAGNOSTICS
 	if(cache)equationTrace=&cache->diagnosticEquations;
 #endif
 	const auto solution=solve(regions,contacts,floorContacts,datums);
+	const auto agreeing=S9xRemasterAgreeingWallAnchors(solution,anchors,root,[&](size_t n){return bands[n].frame;});
 #ifdef REMASTER_WALL_BAND_DIAGNOSTICS
 	equationTrace=nullptr;
 #endif
@@ -609,6 +929,8 @@ inline void S9xRemasterApplyVisibleDungeonFaces(RemasterFrame &frame,
 		// An exact pair of visible opaque edges proves continuation, even across
 		// BGs. No hash/coordinate-only flood and no hidden overlapping bridge.
 		const bool admitted=((*sheetExposure)[a][i]&edge(d))==edge(d) && ((*sheetExposure)[b][j]&edge(d^1))==edge(d^1);
+		if(roomTrace)roomTrace->add(SheetSeam,a*4096+i,b*4096+j,d,admitted,
+			admitted?"Boundary sheet seam admitted":"Boundary sheet seam lacks exposure");
 #ifdef REMASTER_WALL_BAND_DIAGNOSTICS
 		if(cache)cache->diagnosticSheetJoins.push_back({uint64_t(a),uint64_t(i),uint64_t(b),uint64_t(j),uint64_t(d),uint64_t(admitted),(*sheetExposure)[a][i]&edge(d),(*sheetExposure)[b][j]&edge(d^1),edge(d),edge(d^1),uint64_t(tiles[a][i].hflip|tiles[a][i].vflip<<1),uint64_t(tiles[b][j].hflip|tiles[b][j].vflip<<1),uint64_t(tiles[a][i].stairSourceAmbiguous|tiles[b][j].stairSourceAmbiguous<<1),uint64_t(tiles[a][i].hasHeight),uint64_t(tiles[b][j].hasHeight)});
 #endif
@@ -628,7 +950,7 @@ inline void S9xRemasterApplyVisibleDungeonFaces(RemasterFrame &frame,
 	if(cache)for(int bg=0;bg<2;bg++)for(int i=0;i<4096;i++) {
 		auto &r=cache->result[bg][i];r={};int n=nodes[bg][i];if(n<0)continue;
 		int rt=root(n);r.claimRoot=rt;r.owner=owner[rt];r.plane=plane[rt];
-		r.status=conflict[rt] || solution.status[n]==Status::Conflict?3:
+		r.status=(conflict[rt] && !agreeing[rt]) || solution.status[n]==Status::Conflict?3:
 			solution.status[n]==Status::Solved && owner[rt]>=0?1:2;
 		if(r.status==1)r.base=solution.base[n];
 	}
@@ -640,15 +962,117 @@ inline void S9xRemasterApplyVisibleDungeonFaces(RemasterFrame &frame,
 			const auto &p=plateaus[bg*4096+i];out.status=p.status;out.base=p.base;out.component=p.component;
 		} else if(n>=0) {
 			out.mask=bands[n].mask;out.frame=bands[n].frame;out.component=root(n);out.base=solution.base[n];
-			out.status=conflict[root(n)] || solution.status[n]==Status::Conflict?RemasterVisualClaimStatus::Conflict:
+			out.status=(conflict[root(n)] && !agreeing[root(n)]) || solution.status[n]==Status::Conflict?RemasterVisualClaimStatus::Conflict:
 				solution.status[n]==Status::Solved && owner[root(n)]>=0?RemasterVisualClaimStatus::Solved:RemasterVisualClaimStatus::Unanchored;
 		}
 	}
+
+	// Terminal fold attachment is one-way. Inserting the clipped edges into
+	// the shared graph would join the perpendicular runs (and potentially
+	// conflicting floor owners), republishing unrelated walls. Both independent
+	// runs must already prove the same owner, plane and signed fold base; the
+	// fold cannot subsequently lend its attached base to either run.
+	const auto hasSeam=[&](int n) {
+		const auto connected=[&](const auto &e){return e.a==n || e.b==n;};
+		return std::any_of(contacts.begin(),contacts.end(),connected) || std::any_of(datums.begin(),datums.end(),connected);
+	};
+	for(int bg=0;bg<2;bg++)for(int i=0;i<4096;i++) {
+		const int n=nodes[bg][i];
+		if(n<0 || !bands[n].corner || solution.status[n]!=Status::Unanchored || conflict[root(n)])continue;
+		if(tileWalls && tileFolds[n]) {
+			static constexpr int dx[]={0,0,-1,1},dy[]={-1,1,0,0};
+			int datum=INT_MIN,p=-1,o=-1,witnesses=0;
+			bool consistent=true,ambiguous=false,mixedOwners=false;
+			for(int d=0;d<4;d++) {
+				// Enumerate incoming movement from the neighboring run to the
+				// fold. A proved uphill arm is required; tangent arms, when
+				// present, must agree. Never read a previous terminal result.
+				const bool required=tileFolds[n]&(1<<d);
+				const int j=neighbor(i,-dx[d],-dy[d]),m=j<0?-1:nodes[bg][j];
+				if(m<0 || tileFolds[m] || !tileOrdinary[m]) {consistent &= !required;continue;}
+				const int shared=bands[m].downhill&bands[n].downhill,moveAxis=dx[d]?12:3;
+				const int delta=(shared&(1<<d))?-8:(shared&(1<<(d^1)))?8:0;
+				const bool tangent=shared && !(shared&moveAxis);
+				if((required?!delta:!tangent) || !wallEdgeSamples(bands[m],regions[m],bands[n],regions[n],dx[d],dy[d])) {
+					consistent &= !required;continue;
+				}
+				const int r=root(m);
+				if(conflict[r] || solution.status[m]==Status::Conflict) {ambiguous=true;continue;}
+				if(solution.status[m]!=Status::Solved || owner[r]<0) {consistent=false;continue;}
+				const int vote=solution.base[m]+delta;
+				if(roomTrace)roomTrace->add(TerminalFold,bg*4096+i,bg*4096+j,vote,plane[r],
+					delta?"Incoming tile fold vote":"Tangent tile fold vote",owner[r]);
+				ambiguous |= witnesses && (p!=plane[r] || datum!=vote);
+				if(!witnesses){datum=vote;p=plane[r];o=owner[r];}else mixedOwners |= o!=owner[r];
+				++witnesses;
+			}
+			const bool valid=consistent && !ambiguous && witnesses>=2 && datum>=-32767 && datum<=32767 && datum!=255;
+			if(roomTrace)roomTrace->add(TerminalFold,bg*4096+i,-1,datum,valid,
+				valid?"Independent tile fold arms agree":"Tile fold lacks agreeing signed arms on one plane");
+			if(valid || ambiguous) {
+				auto &out=solvedCells[bg][i];out.base=valid?datum:INT_MIN;
+				out.status=valid?RemasterVisualClaimStatus::Solved:RemasterVisualClaimStatus::Conflict;
+#ifdef REMASTER_WALL_BAND_DIAGNOSTICS
+				if(cache){auto &r=cache->result[bg][i];r.base=out.base;r.plane=valid?p:-1;r.owner=valid && !mixedOwners?o:-1;r.status=valid?1:3;}
+#endif
+			}
+			continue;
+		}
+		const auto masks=lowOuterFoldIncoming(tiles[bg],words[bg].data(),c.dungeonTemplateData,i);
+		if(std::none_of(masks.begin(),masks.end(),[](uint8_t mask){return mask;}) || hasSeam(n))continue;
+		static constexpr int dx[]={0,0,-1,1},dy[]={-1,1,0,0};
+		int datum=INT_MIN,p=-1,o=-1,witnesses=0;
+		bool consistent=true;
+		for(int d=0;d<4 && consistent;d++)if(masks[d]) {
+			const int j=neighbor(i,-dx[d],-dy[d]),m=j<0?-1:nodes[bg][j];
+			if(m<0 || !(bands[m].downhill&(1<<d)) || solution.status[m]!=Status::Solved) {
+				if(roomTrace)roomTrace->add(TerminalFold,bg*4096+i,roomTrace->wall(m),INT_MIN,0,"Fold neighbor has no solved incoming face");
+				consistent=false;break;
+			}
+			const int r=root(m);
+			if(conflict[r] || owner[r]<0 || (witnesses && (p!=plane[r] || o!=owner[r]))) {consistent=false;break;}
+			p=plane[r];o=owner[r];++witnesses;
+			const auto &a=regions[m],&b=regions[n];
+			const auto raw=wallEdgeSamples(bands[m],a,bands[n],b,dx[d],dy[d]);
+			if((raw&masks[d])!=masks[d]) {consistent=false;break;}
+			for(int k=0;k<8;k++)if(masks[d]&(1<<k)) {
+				const int ax=dx[d]?(dx[d]>0?7:0):k,ay=dy[d]?(dy[d]>0?7:0):k;
+				const int bx=dx[d]?7-ax:ax,by=dy[d]?7-ay:ay;
+				const int vote=solution.base[m]+sample(a,ax,ay)-1-sample(b,bx,by);
+				if(datum!=INT_MIN && datum!=vote)consistent=false;
+				datum=vote;
+			}
+		}
+		const bool valid=consistent && witnesses==2 && datum>=-32767 && datum<=32767 && datum!=255;
+		if(roomTrace)roomTrace->add(TerminalFold,bg*4096+i,-1,datum,valid,
+			valid?"Two independent seams agree on a fold base":"Fold lacks two agreeing seams on one owner and plane");
+		if(!valid)continue;
+		auto &out=solvedCells[bg][i];out.base=datum;out.status=RemasterVisualClaimStatus::Solved;
+#ifdef REMASTER_WALL_BAND_DIAGNOSTICS
+		if(cache) {
+			auto &r=cache->result[bg][i];r.base=datum;r.plane=p;r.owner=o;r.status=1;
+		}
+#endif
+	}
 	if(saved){saved->exposed=exposed;saved->exposureBase=exposureBase;saved->sheets=*sheetExposure;saved->room=c.roomIndex;saved->romIdentity=c.romIdentity;saved->valid=true;}
+	if(roomTrace) {
+		roomTrace->stage("Visible walls and boundary sheets: settle placement claims");
+		for(int bg=0;bg<2;bg++)for(int cell=0;cell<4096;cell++) {
+			const auto &solved=solvedCells[bg][cell];
+			if(nodes[bg][cell]<0 && tiles[bg][cell].surface!=Surface::OutOfBounds)continue;
+			const int base=solved.status==RemasterVisualClaimStatus::Solved?solved.base:INT_MIN;
+			roomTrace->visual[bg*4096+cell]={int(solved.status),base,solved.component};
+			roomTrace->add(VisualResult,bg*4096+cell,-1,base,int(solved.status),S9xRemasterVisualClaimName(solved.status));
+		}
+		roomTrace->stage("Visible walls and boundary sheets: publish selected pixels");
+	}
 	} // graph preparation/solve/traversal miss; hits project current occurrences below
 	graphTimer.stop();
 	if(staticRoom && !staticHit) {
 		cache->staticRoomValid=true;cache->staticProfile=profileGeneration;
+		cache->staticPlacedFloor=map1.placedFloorSupport;
+		cache->staticQualifiedReachability=qualifiedReachability;
+		cache->staticWallFloorOwners={map1.wallFloorOwners,map2.wallFloorOwners};
 		std::copy_n(c.collisionAttributes,8192,cache->staticCollision.begin());
 		std::fprintf(stderr,"STATIC_ROOM rebuild room=%u solve_ms=%.3f\n",unsigned(c.roomIndex),
 			(RemasterLightingTrace::now()-buildStart)*1000.0);
@@ -707,6 +1131,7 @@ inline void S9xRemasterApplyVisibleDungeonFaces(RemasterFrame &frame,
 		const bool publish=selectedScene && status==RemasterVisualClaimStatus::Solved && !physicalConflict && inst.heightOffset==physical &&
 			!inst.hasPlacementHeight && !frame.contextGeometry.count(px.instanceId);
 		const int base=publish?solved.base:inst.heightOffset;
+	if(roomTrace && scene)roomTrace->publication(bg*4096+cell,publish,base,int(status));
 		const RemasterVisibleFaceCloneKey key{px.instanceId,cell,base,publish};auto it=copies.find(key);
 		if(it==copies.end()){
 			RemasterLightingTrace::Scope cloneTimer(RemasterLightingTrace::current(),RemasterLightingTrace::VisibleClone);
