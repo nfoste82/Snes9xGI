@@ -87,7 +87,9 @@ int main(){try {
  // Actual EndFrame consumer with current deterministic WRAM/VRAM and solved
  // authored-zero floors. No review map or direct append helper in this gate.
  auto attrs=std::make_unique<std::array<uint8_t,8192>>();attrs->fill(0);
+ auto templates=std::make_unique<std::array<uint8_t,12876>>();templates->fill(255);
  c.collisionAttributes=attrs->data();c.linkX=2560+12*8;c.linkY=2560+37*8;c.bg1GraphicsBase=0;c.groundedEvidence=true;
+ c.dungeonTemplateData=templates->data();c.romIdentity=123;c.attributeConstructionState=5;c.ingress.available=true;
  a.tileRole=RemasterTileRole::Floor;p.assetGroups["dungeon_floor"].tileIds={id};
  uint8_t blank[64]={};RemasterTileContentId blankId{S9xRemasterHashTile(4,blank),1,4};
  p.assets[blankId].tileId=blankId;p.assets[blankId].hasHeight=true;p.assets[blankId].tileRole=RemasterTileRole::Floor;
@@ -113,8 +115,10 @@ int main(){try {
   need(end()==0,"missing current collision must not admit cached BG1 source");return 0;
  }
  for(int phase=0;phase<8;phase++){c.submodule=1;c.constructionPhase=phase;need(end()==10,"production EndFrame all intra-room phases retain both sides with bases");}
- c.submodule=5;
- for(int phase:{0,1,7,15,255}){c.constructionPhase=phase;need(end()==10,"production EndFrame entire shutter animation retains both sides");}
+ // USA ControlShutters keeps $b0 at zero; its animation step lives elsewhere.
+ c.submodule=5;c.constructionPhase=0;
+ for(int i=0;i<5;i++)need(end()==10,"qualified shutter retains both sides");
+ for(int phase:{1,7,15,255}){c.constructionPhase=phase;need(end()==0,"unproved shutter phase cannot emit from cached room bases");}
  c.submodule=0;c.constructionPhase=0;need(end()==4,"only actual settled return restricts production sources");
  c.submodule=0;e.available=false;need(end()==10,"production EndFrame legacy evidence retains output");
  // Prime and withdraw exact current input ownership for both planes and all
@@ -122,12 +126,17 @@ int main(){try {
  auto savedMaps=*maps;
  for(int bg:{0,1})for(int handler:{0,1,5}) {
   maps->fill(0);(*maps)[(bg?0:8192)+2*(37*64+12)]=1;
+  c.submodule=0;c.constructionPhase=0;e=settled;need(end()==1,"establish current completed room before handler");
   c.submodule=handler;c.constructionPhase=0;e=settled;
   need(end()==1,"prime actual source with current solved base on each BG");
   c.collisionAttributes=nullptr;need(end()==0,"absent current collision rejects both cached BG bases");
-  c.collisionAttributes=attrs->data();need(end()==1,"current collision restoration resolves sources again");
+  c.collisionAttributes=attrs->data();
+  if(handler==5){need(end()==0,"restored pointers do not replace shutter lifetime");c.submodule=0;need(end()==1,"settled collision restoration resolves sources");c.submodule=handler;}
+  else need(end()==1,"current collision restoration resolves sources again");
   c.collisionMode=1;need(end()==0,"unpublishable collision mode rejects both cached BG bases");
-  c.collisionMode=0;need(end()==1,"restoring publishability restores only current sources");
+  c.collisionMode=0;
+  if(handler==5){need(end()==0,"unsupported mode revoked shutter lifetime");c.submodule=0;need(end()==1,"settled mode restoration resolves sources");c.submodule=handler;}
+  else need(end()==1,"restoring publishability restores only current sources");
   S9xRemasterState().runtimeDungeonHeightValid=false;c.collisionAttributes=nullptr;
   need(end()==0,"invalid solve cannot supply cached same-hash BG1 datum");c.collisionAttributes=attrs->data();
  }

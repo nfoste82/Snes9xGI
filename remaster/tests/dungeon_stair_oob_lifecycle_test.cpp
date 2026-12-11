@@ -54,12 +54,18 @@ int main(int argc,char **argv) {try {
   const auto owners1=s.runtimeDungeonBg1HeightMap.occupiedFloorOwners,owners2=s.runtimeDungeonHeightMap.occupiedFloorOwners;
   const std::vector<uint8_t> collision(c.collisionAttributes,c.collisionAttributes+8192);
  const auto at=solved.front();
+ // The caller supplies the independently audited complete-room datum for
+ // its own capture. Do not use the on-screen crest or the solved OOB claim.
+ const char *expect=std::getenv("REMASTER_OOB_EXPECT_BASE");check(expect,"set REMASTER_OOB_EXPECT_BASE from the complete structural map");
+ const int expectedBase=std::stoi(expect);
  auto sample=[&](bool expected){
   RemasterFrameHeightResolver resolver(*result);const auto px=S9xRemasterSelectVisibleOccurrence(*result,at,true,resolver.alttp);check(px.instanceId!=0,"selected identity");
   const auto &i=result->tileInstances[px.instanceId-1];
   std::cout<<"sample handler="<<int(c.submodule)<<" phase="<<int(c.constructionPhase)<<" plane="<<int(c.linkPlane)<<" at="<<at<<" hash="<<std::hex<<i.tileId.hash<<std::dec<<" status="<<int(i.visualClaim.status)<<" published="<<i.visualClaim.published<<" base="<<i.heightOffset<<" cpu_height="<<fields.height[at*2]<<" cpu_known="<<fields.height[at*2+1]<<" normal="<<int(fields.authoredNormals[at])<<'\n';
   if(!std::getenv("ALTTP_OOB_BASELINE_OBSERVE"))check(i.visualClaim.published==expected,"stair lost published OOB claim");
-  if(expected && i.visualClaim.published)check(i.visualClaim.status==RemasterVisualClaimStatus::Solved && i.heightOffset==45 && fields.authoredNormals[at] && fields.height[at*2+1]==1 && fields.height[at*2]==S9xRemasterSignedHeightField(45,0),"solved numerical/normal sample");
+  const RemasterFrameChannelResolver channels(*result);
+  const auto &local=channels.effective[px.instanceId-1];
+  if(expected && i.visualClaim.published)check(i.visualClaim.status==RemasterVisualClaimStatus::Solved && i.heightOffset==expectedBase && fields.height[at*2+1]==1 && fields.height[at*2]==S9xRemasterSignedHeightField(expectedBase,local.height[px.tilePixel]),"solved numerical sample preserves local relief");
  };
  std::cout<<"settled selected_solved="<<solved.size()<<" selected_unknown="<<unknown.size()<<'\n';sample(true);
  for(int handler:{8,16}) {
@@ -74,7 +80,7 @@ int main(int argc,char **argv) {try {
    if(step<2)sample(true);
     check(inventory==dungeonMapInventory(s.runtimeDungeonBg1HeightMap)+dungeonMapInventory(s.runtimeDungeonHeightMap),"same-plane physical inventory changed");
     check(owners1==s.runtimeDungeonBg1HeightMap.occupiedFloorOwners && owners2==s.runtimeDungeonHeightMap.occupiedFloorOwners && std::equal(collision.begin(),collision.end(),c.collisionAttributes),"occupied owners/collision walkability changed");
-    if(!std::getenv("ALTTP_OOB_BASELINE_OBSERVE"))for(auto pos:solved){const auto px=result->scenePixels[pos];check(px.instanceId && result->tileInstances[px.instanceId-1].visualClaim.published,"solved OOB sequence coverage lost");}
+    if(!std::getenv("ALTTP_OOB_BASELINE_OBSERVE"))for(auto pos:solved){const auto px=S9xRemasterSelectVisibleOccurrence(*result,pos,true,true);check(px.instanceId && result->tileInstances[px.instanceId-1].visualClaim.published,"solved OOB sequence coverage lost");}
     std::vector<uint8_t> cachedBytes,forcedBytes;check(S9xSerializeRemasterFrame(*result,cachedBytes),"cached packet");
     run(true);check(S9xSerializeRemasterFrame(*result,forcedBytes) && cachedBytes==forcedBytes,"actual EndFrame cached/forced visual packet parity");
   }

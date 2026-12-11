@@ -1769,6 +1769,9 @@ static inline void EmulationLoop (void)
 							pausedRoom = S9xRemasterState().completedContextRoom;
 							const auto &e = S9xRemasterState().completedDungeonEvidence;
 							const auto &p = S9xRemasterState().completedEvidenceProfile;
+							if (frame->spriteObstacleSupport && frame->spriteObstacleSupport->residentDatums &&
+								(!p || !RemasterSpriteSupportPacket::write(written,bytes,*frame,*p)))
+								std::fprintf(stderr,"Resident actor evidence write failed: %s\n",written.c_str());
 							if (e && p) S9xRemasterWriteDungeonCaptureEvidence(written,e->context,*p,
 								e->map.get(),e->key,e->epoch,e->publishable);
 						}
@@ -5457,9 +5460,14 @@ static NSScrollView *S9xProfileControlsInstallScrollView(NSPanel *panel, NSView 
 		const char *profilePath = std::getenv("S9X_REMASTER_DEBUG_PROBE_PROFILE");
 		const char *output = std::getenv("S9X_REMASTER_DEBUG_PROBE_OUTPUT");
 		RemasterFrame frame; RemasterProfile profile; std::vector<RemasterProfileDiagnostic> errors;
-		if (!profilePath || !output || !S9xReadRemasterFrame(capture,frame) ||
+		RemasterSpriteSupportPacket::Status actorEvidence;
+		if (!profilePath || !output || !S9xRemasterReadActorReplayFrame(capture,frame,actorEvidence) ||
 			!S9xRemasterLoadProfile(profilePath,profile,errors)) std::exit(2);
-		S9xRemasterRestoreSpriteObstacleSupport(capture,frame,profile);
+		if (actorEvidence==RemasterSpriteSupportPacket::Status::Invalid) std::exit(2);
+		std::fprintf(stderr,"Actor support evidence: %s\n",RemasterSpriteSupportPacket::statusName(actorEvidence));
+		if (actorEvidence==RemasterSpriteSupportPacket::Status::LegacyUncertified &&
+			std::getenv("S9X_REMASTER_DEBUG_PROBE_LEGACY_ACTOR_DIAGNOSTIC"))
+			S9xRemasterReconstructLegacySpriteObstacleSupport(capture,frame,profile);
 		if (getenv("S9X_REMASTER_DEBUG_PROBE_COMPLETE")) for (auto &group:profile.obstacleGroups) {
 			RemasterObstacleGroup completed;
 			if (S9xRemasterObstacleEditorCompleteSpriteFootprint(frame,group,completed)) group=std::move(completed);
@@ -5900,7 +5908,15 @@ static NSScrollView *S9xProfileControlsInstallScrollView(NSPanel *panel, NSView 
 			// A replay may be from a different location than current game RAM.
 			if (S9xSerializeRemasterFrame(remasterSceneFrame, bytes) &&
 				S9xRemasterWriteUniqueCapture(bytes, [directory URLByAppendingPathComponent:@"frame_replay.s9xrmf"].path.fileSystemRepresentation, written))
+			{
+				// Do not re-certify a mutable in-memory editor packet with a
+				// profile that may have changed since the original capture.
+				const auto &support=remasterSceneFrame.spriteObstacleSupport;
+				if (support && support->restoredProfilePin &&
+					!RemasterSpriteSupportPacket::write(written,bytes,remasterSceneFrame,remasterEditingProfile))
+					std::fprintf(stderr,"Resident actor evidence not exported: %s\n",written.c_str());
 				return [NSString stringWithUTF8String:written.c_str()];
+			}
 			return nil;
 		}
 		remasterCaptureSession.request({file.path.fileSystemRepresentation, NSZeroPoint, false});
@@ -6129,8 +6145,9 @@ static NSScrollView *S9xProfileControlsInstallScrollView(NSPanel *panel, NSView 
 		return @"Wait for emulation to stop before opening a remaster frame.";
 
 	RemasterFrame frame;
+	RemasterSpriteSupportPacket::Status actorEvidence=RemasterSpriteSupportPacket::Status::LegacyUncertified;
 	if (retainedPacket) frame = *retainedPacket;
-	else if (!S9xReadRemasterFrame(fileURL.path.UTF8String, frame))
+	else if (!S9xRemasterReadActorReplayFrame(fileURL.path.fileSystemRepresentation, frame, actorEvidence))
 		return @"The file is not a valid supported remaster frame capture.";
 	if (frame.width > MAX_SNES_WIDTH || frame.height > MAX_SNES_HEIGHT)
 		return @"The captured frame dimensions are not supported by this renderer.";
@@ -6166,8 +6183,8 @@ static NSScrollView *S9xProfileControlsInstallScrollView(NSPanel *panel, NSView 
 		return @"";
 	if (!incompatibleProfile && !self.openingAreaReviewFrame)
 	{
-		if (!retainedPacket)
-			S9xRemasterRestoreSpriteObstacleSupport(fileURL.path.fileSystemRepresentation, frame, remasterEditingProfile);
+		if (actorEvidence==RemasterSpriteSupportPacket::Status::Invalid)
+			std::fprintf(stderr,"Invalid resident actor evidence (support not restored): %s\n",fileURL.path.fileSystemRepresentation);
 		SyncRemasterEditingMetadataToFrame(frame);
 	}
 	const std::pair<int, int> heightRange = S9xRemasterFrameHeightRange(frame);
@@ -9353,7 +9370,8 @@ static NSScrollView *S9xProfileControlsInstallScrollView(NSPanel *panel, NSView 
 		NSString *support=assembly && assembly->status==RemasterOccurrenceGeometryStatus::Resolved?
 			[NSString stringWithFormat:@"floor base %d / plane %d",assembly->base,assembly->plane]:
 			assembly && assembly->status==RemasterOccurrenceGeometryStatus::Conflict?@"conflicting support":
-			!probe.spriteObstacleSupport?@"no captured floor evidence":@"unproven contacts / producer";
+			!probe.spriteObstacleSupport?@"no certified captured floor evidence":
+			!S9xRemasterSpriteSupportCompatible(probe,remasterEditingProfile)?@"captured support does not match editing profile":@"unproven contacts / producer";
 		remasterObstacleStatus.stringValue=[NSString stringWithFormat:@"%lu saved occurrences%@; %@. %@ Normals remain local; Height requires proven support.",group.members.size(),
 			canComplete?[NSString stringWithFormat:@"; +%lu repeats available",completed.members.size()-group.members.size()]:@"",support,
 			missingHeight?@"Some local height layers missing.":@""];

@@ -174,12 +174,9 @@ int main(int argc,char **argv){try {
    std::vector<uint8_t> wire,replayed;
    check(S9xSerializeRemasterFrame(*frame,wire) && S9xSerializeRemasterFrame(*roundtrip,replayed) && wire==replayed,"full scene/channel roundtrip preservation");
    std::ofstream placements(out+"-placements.jsonl");
-   if(s.visibleFaceTemplateCache) {
-    std::ofstream seams(out+"-oob-terminals.jsonl");
-    for(const auto &row:s.visibleFaceTemplateCache->diagnosticTerminals) {
-     seams<<'[';for(size_t k=0;k<row.size();k++){if(k)seams<<',';seams<<row[k];}seams<<"]\n";
-    }
-   }
+   const auto &oob=s.dungeonBoundary;
+   std::ofstream datum(out+"-oob-datum.jsonl");
+   datum<<'['<<int(oob.status)<<','<<oob.base<<','<<oob.wall<<','<<oob.plane<<','<<oob.wallBase<<','<<oob.walls<<','<<oob.sheets<<"]\n";
    for(int bg=0;bg<2;bg++) {
     const auto &tiles=bg?*s.dungeonRetainedBg2:*s.dungeonRetainedBg1;
     for(int cell=0;cell<4096;cell++) {

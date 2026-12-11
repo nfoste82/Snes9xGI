@@ -394,8 +394,13 @@ struct RemasterFrame
 	std::set<uint32_t> selectedObstacleInstances; // editor only, never captured
 	bool obstacleLocationSelection = false;
 	// Value-owned support from this frame, never from current emulator RAM. Not
-	// serialized: replay restores it only from matching complete input sidecars.
+	// in the historical frame stream: replay restores it from the bound actor sidecar.
 	std::shared_ptr<const RemasterSpriteObstacleSupport> spriteObstacleSupport;
+	// Paused/replay undo state for this exact support snapshot and instance table.
+	// Only activation bits are parked; canonical arrays remain in the records.
+	// No consumer or serializer reads parked bits as active geometry.
+	std::weak_ptr<const RemasterSpriteObstacleSupport> parkedSpriteOverrideSupport;
+	std::map<size_t, uint8_t> parkedSpriteOverrides;
 	int offscreenRepresentativeEmitters = -1; // Old captures follow visible; live frames retain effective 0..8.
 };
 
@@ -895,6 +900,16 @@ struct RemasterDungeonRoomSeed
 	bool valid() const {return plane<2;}
 };
 
+enum class RemasterDungeonDatumStatus : uint8_t { Unknown, Solved, Conflict, NonGeometric };
+struct RemasterDungeonDatum {
+	int32_t base=255,owner=-1;
+	RemasterDungeonDatumStatus status=RemasterDungeonDatumStatus::Unknown;
+	bool operator==(const RemasterDungeonDatum &d) const {return base==d.base && owner==d.owner && status==d.status;}
+};
+struct RemasterDungeonActorDatums {
+	std::array<std::array<RemasterDungeonDatum,4096>,2> floor,threshold;
+};
+
 struct RemasterDungeonFloorContext
 {
 	RemasterDungeonReplacementEvidence replacementEvidence; // owned completed-boundary input
@@ -904,6 +919,8 @@ struct RemasterDungeonFloorContext
 	RemasterDungeonMovementCache *movementCache=nullptr;
 	const uint8_t *retainedOutgoingMaps = nullptr; // frozen complete final words, render-only provenance
 	uint16_t retainedOutgoingRoom = 0xffff;
+	const RemasterDungeonHeightMap *roomActorSupport = nullptr; // invocation-local; never retained/recorded
+	const RemasterDungeonActorDatums *roomActorDatums = nullptr; // invocation-local structural floor view
 	// Read-only USA attribute builder completed independently of game timing.
 	bool hasCompletedTransitionAttributes = false;
 	enum class Surface : uint8_t { Unknown, Floor, Wall, Obstacle, Stair, Door, ClosedDoor, OutOfBounds };
@@ -951,6 +968,7 @@ struct RemasterDungeonFloorContext
 		uint16_t wallTemplateOffset = 0;
 		uint16_t wallStackAssembly = 0; // unique complete ordered 4x4 vertical-wall writer footprint
 		uint64_t tileHash = 0;
+		uint64_t opaqueMask = 0; // decoded canonical PPU coverage (not an authored mask)
 		bool supportingTrim = false;
 		uint16_t thinRailAssembly = 0; // complete ordered 22/5f footprint, origin+1
 		// Exact surviving low-corner branches own two separate tangent seams.
@@ -1008,6 +1026,9 @@ struct RemasterDungeonFloorContext
 		uint8_t tableEntry = 0;
 		bool highIsNorth = false;
 		bool changesPlane = false;
+		bool operator==(const Stair &s) const {
+			return std::tie(x,y,table,tableEntry,highIsNorth,changesPlane)==std::tie(s.x,s.y,s.table,s.tableEntry,s.highIsNorth,s.changesPlane);
+		}
 	};
 	bool verifiedAlttpRom = false;
 	bool indoors = false;
@@ -1036,6 +1057,9 @@ struct RemasterDungeonFloorContext
 	uint16_t destinationOriginX = 0, destinationOriginY = 0; // loader $062c/$062e
 	bool hasDestinationOrigin = false;
 	uint8_t roomTransitionFlags = 0;
+	// Same-room USA pressure plate/shutter raster has a verified common BG
+	// transform. Separate from the WRAM simulation, which can lead PPU DMA.
+	bool shutterRasterAligned = false;
 	bool groundedEvidence = false; // verified adapter: ordinary grounded Link
 	uint64_t romIdentity = 0; // verified ROM identity, not a room/map hash
 	uint16_t backgroundScrollX = 0;
@@ -1076,8 +1100,12 @@ struct RemasterDungeonFloorContext
 	uint16_t bg1GraphicsBase = 0xffff; // unspecified adapters share BG2 base
 	std::array<uint16_t, 2> ppuMapBase = {};
 	std::array<uint8_t, 2> ppuMapSize = {};
+	bool roomRasterAligned = false; // supported stock BG1/BG2 raster, common room coordinates
+	bool roomRasterAttested = false; // distinguishes an unsupported native raster from an offline exact-map adapter
+	bool currentRoomAppearance = false; // runtime-only: constructedMaps points at the attested presentation words
 	std::array<Stair, 32> stairs = {};
 	uint8_t stairCount = 0;
+	bool structuralStairsAttested=false; // producer-owned definitions, not inferred from collision bytes
 	RemasterDungeonIngress ingress;
 	std::shared_ptr<const RemasterDungeonReachability> reachability;
 	// Signed relations proved by the other BG's authored seam graph, before
@@ -1116,6 +1144,10 @@ struct RemasterDungeonFloorContext
 		int cell = -1, base = 0;
 		uint16_t predecessorRoom = 0xffff;
 		uint64_t predecessorState = 0, transitionEvidence = 0, destinationState = 0;
+		bool operator==(const EntrySupport &e) const {
+			return std::tie(cell,base,predecessorRoom,predecessorState,transitionEvidence,destinationState)==
+				std::tie(e.cell,e.base,e.predecessorRoom,e.predecessorState,e.transitionEvidence,e.destinationState);
+		}
 	};
 	EntrySupport entrySupport;
 };
@@ -1246,6 +1278,48 @@ inline bool S9xRemasterDungeonInRoomStair(uint8_t module,uint8_t submodule,uint8
 	return module==7 && (submodule==8 || submodule==16) && phase<=1;
 }
 
+inline bool S9xRemasterDungeonShutterHandler(uint8_t module,uint8_t submodule,
+	uint8_t phase,uint8_t savedModule,uint8_t transitionFlags)
+{
+	// USA $07:17 PressurePlate counts down 32..1 and returns to $07:05.
+	// $07:05 uses separate shutter progress, not the room loader's $b0.
+	return module==7 && !transitionFlags && ((submodule==5 && !phase) ||
+		(submodule==23 && savedModule==5 && phase>=1 && phase<=32));
+}
+
+inline bool S9xRemasterDungeonShutterHandler(const RemasterDungeonFloorContext &c)
+{
+	return S9xRemasterDungeonShutterHandler(c.module,c.submodule,c.constructionPhase,c.savedModule,c.roomTransitionFlags);
+}
+
+// Handler eligibility is not raster proof. The caller still has to attest
+// the actual rendered format, scrolls and uploads, and EndFrame must prove
+// completed-room residence before treating a stair as settled for BGs.
+inline bool S9xRemasterDungeonRoomRasterPhase(uint8_t module,uint8_t submodule,
+	uint8_t phase,uint8_t savedModule,uint8_t transitionFlags)
+{
+	return module==7 && (!submodule ||
+		(!transitionFlags && S9xRemasterDungeonInRoomStair(module,submodule,phase)) ||
+		S9xRemasterDungeonShutterHandler(module,submodule,phase,savedModule,transitionFlags));
+}
+
+inline bool S9xRemasterDungeonPresentationWordMatches(const RemasterDungeonFloorContext &c,
+	const RemasterFrameTileInstance &i, size_t cell)
+{
+	if(!c.constructedMaps || i.source!=RemasterSourceType::Background ||
+		i.sourceIndex>1 || cell>=4096)return false;
+	const auto *at=c.constructedMaps+(i.sourceIndex?0:8192)+2*cell;
+	const unsigned word=at[0]|at[1]<<8;
+	return i.tileNumber==(word&1023) && i.palette==((word>>10)&7) && i.ppuPriority==((word>>13)&1) &&
+		i.hFlip==bool(word&0x4000) && i.vFlip==bool(word&0x8000);
+}
+
+inline bool S9xRemasterDungeonShutterRasterMatches(const RemasterDungeonFloorContext &c,
+	const RemasterFrameTileInstance &i, size_t cell)
+{
+	return c.shutterRasterAligned && S9xRemasterDungeonPresentationWordMatches(c,i,cell);
+}
+
 inline uint8_t S9xRemasterDungeonRoomLoadedPhase(uint8_t submodule)
 {
 	return submodule==2?2:3; // LoadNextRoom vs StraightInterroomStairs/02
@@ -1308,6 +1382,9 @@ struct RemasterDungeonHeightMap
 	std::shared_ptr<const std::array<bool,4096>> equivalentSeedOrigins;
 	std::array<uint64_t,4096> producerHashes = {}; // zero: legacy adapter has no producer identity
 	std::array<uint8_t,4096> producerFlips = {};
+	// Runtime presentation only. Two structural gameplay planes are independent
+	// of the selected occurrence; this status must not be inferred from base 0.
+	std::shared_ptr<const std::array<RemasterOccurrenceGeometryStatus,4096>> currentOccurrenceStatus;
 	std::array<bool,4096> producerZeroFloor = {};
 	std::array<bool,4096> producerObstacle = {}; // proved usage; local relief is immutable
 	std::array<bool,4096> producerOwnedWall = {}; // complete ROM wall usage can override asset-level Door role
@@ -1485,9 +1562,15 @@ inline void S9xRemasterProjectRoomDiagnostics(RemasterFrame &frame,
 				((context.backgroundScrollX+at%frame.width)&511)/8;
 			if(map->producerHashes[cell]!=instance.tileId.hash ||
 				map->producerFlips[cell]!=(instance.hFlip|(instance.vFlip<<1)))continue;
+			if(context.currentRoomAppearance && room==context.roomIndex &&
+				!S9xRemasterDungeonPresentationWordMatches(context,instance,cell))continue;
 			int32_t highest=INT_MIN;
 			for(int p=0;p<2;p++) {
 				output[at].planes[p]=map->roomDiagnostics->cells[p*4096+cell];
+				// The path/component and datum come from initial structural proof.
+				// Observation is a current movement query, not that initial scope.
+				if(context.currentRoomAppearance && room==context.roomIndex)
+					output[at].planes[p].planeObserved=context.reachability && context.reachability->body[p][cell];
 				const auto &d=output[at].planes[p];
 				const int32_t base=d.wall?map->structuralPlaneOffsets[p][cell]:d.floorBase;
 				if(base==255)continue;
@@ -4840,6 +4923,137 @@ inline std::array<int16_t,64> S9xRemasterMixedFloorHeight (const std::array<int1
 // Actor support is continuous across an intra-room stair even though ALTTP
 // switches its collision plane at one end of traversal. Use solved landing
 // datums, not tread relief, OBJ priority, or a configured floor rise.
+inline int32_t S9xRemasterDungeonActorDatum(const RemasterDungeonFloorContext &c,
+	const RemasterDungeonHeightMap &m,int plane,int cell,bool currentContact=false)
+{
+	if(!c.roomActorDatums || m.roomIndex!=c.roomIndex)return m.planeOffsets[plane][cell];
+	const auto &d=c.roomActorDatums->floor[plane][cell];
+	if(d.status!=RemasterDungeonDatumStatus::Solved)return 255;
+	if(currentContact && c.collisionAttributes) {
+		const uint8_t live=c.collisionAttributes[plane*4096+cell];
+		if(live!=0 && live!=0x22)return 255;
+	}
+	return d.base;
+}
+
+// Fast physical projection for the completed-room representation. Evaluate
+// room placement once per (instance, cell), not by re-running legacy wall
+// observation, frame-region construction, or whole-map fallback detection.
+inline bool S9xRemasterProjectResidentDungeonBg(RemasterFrame &f,const RemasterDungeonFloorContext &c,
+	const RemasterDungeonHeightMap &m0,const RemasterDungeonHeightMap &m1,
+	const RemasterDungeonFloorContext::Placement *t0,const RemasterDungeonFloorContext::Placement *t1)
+{
+#ifdef ALTTP_TEST_CACHE_STAGES
+	if(std::getenv("S9X_REMASTER_REFERENCE_RESIDENT_PROJECTION"))return false;
+#endif
+	if(std::getenv("S9X_REMASTER_DISABLE_STATIC_CPU_CACHE"))return false;
+	if(!c.currentRoomAppearance || !c.constructedMaps || !f.width || !t0 || !t1 ||
+		(c.roomRasterAttested && !c.roomRasterAligned))return false;
+	const RemasterDungeonHeightMap *maps[]={&m0,&m1};
+	const RemasterDungeonFloorContext::Placement *tiles[]={t0,t1};
+	// The regions use pixel-dependent base compensation and ambiguity rules.
+	// Keep their existing full physical projection instead of approximating.
+	std::array<std::unique_ptr<std::array<bool,4096>>,2> regions;
+	for(int bg:{0,1})if(!maps[bg]->doorframeAttachments.empty()) {
+		regions[bg]=std::make_unique<std::array<bool,4096>>();
+		for(const auto &a:maps[bg]->doorframeAttachments)if(a.cell>=0 && a.cell<4096)(*regions[bg])[a.cell]=true;
+	}
+	if(regions[0] || regions[1])for(const auto *r:{&f.mainPixels,&f.subPixels,&f.scenePixels,&f.observedBgPixels[0],&f.observedBgPixels[1]})
+		for(size_t n=0;n<r->size();++n) {
+			const auto &p=(*r)[n];if(!p.instanceId || p.instanceId>f.tileInstances.size())continue;
+			const auto &t=f.tileInstances[p.instanceId-1];
+			if(t.source!=RemasterSourceType::Background || t.sourceIndex>1 || !regions[t.sourceIndex])continue;
+			const unsigned x=(c.backgroundScrollX+n%f.width)&511,y=(c.backgroundScrollY+n/f.width)&511;
+			if((*regions[t.sourceIndex])[y/8*64+x/8])return false;
+		}
+	std::array<std::unique_ptr<std::array<const std::array<int16_t,64> *,4096>>,2> previews;
+	for(int bg:{0,1})if(!maps[bg]->localHeightPreviews.empty()) {
+		previews[bg]=std::make_unique<std::array<const std::array<int16_t,64> *,4096>>();
+		for(const auto &v:maps[bg]->localHeightPreviews)if(v.cell>=0 && v.cell<4096 && !(*previews[bg])[v.cell])(*previews[bg])[v.cell]=&v.height;
+	}
+	const size_t original=f.tileInstances.size();
+	std::vector<const RemasterFrameAssetMetadata *> assets(original);
+	std::map<RemasterTileContentId,const RemasterFrameAssetMetadata *> metadata;
+	for(const auto &m:f.assetMetadata)metadata[m.tileId]=&m;
+	for(size_t n=0;n<original;++n) {
+		const auto &i=f.tileInstances[n];if(i.source!=RemasterSourceType::Background || i.sourceIndex>1)continue;
+		const auto a=metadata.find(i.tileId);if(a!=metadata.end())assets[n]=a->second;
+	}
+	struct Last {unsigned cell=4096;uint32_t result=0;};
+	std::vector<Last> last(original);
+	std::unordered_map<uint64_t,uint32_t> copies;
+	auto clone=[&](uint32_t id,unsigned cell) {
+		const auto &i=f.tileInstances[id-1];const int bg=i.sourceIndex;const auto &m=*maps[bg];
+		const auto &t=tiles[bg][cell];const auto *a=assets[id-1];
+		const auto role=a?a->tileRole:RemasterTileRole::Unknown;
+		if(role==RemasterTileRole::OutOfBounds || i.placementTileRole==RemasterTileRole::OutOfBounds)return id;
+		auto status=m.currentOccurrenceStatus?(*m.currentOccurrenceStatus)[cell]:RemasterOccurrenceGeometryStatus::Inherit;
+		if(!S9xRemasterDungeonPresentationWordMatches(c,i,cell) || !(i.tileId==RemasterTileContentId{m.producerHashes[cell],1,4}) ||
+			i.hFlip!=t.hflip || i.vFlip!=t.vflip)status=RemasterOccurrenceGeometryStatus::Unresolved;
+		auto out=i;
+		if(status==RemasterOccurrenceGeometryStatus::Conflict || status==RemasterOccurrenceGeometryStatus::Unresolved) {
+			out.geometryStatus=status;out.placementTileRole=RemasterTileRole::Unknown;out.supportedFloorBase=255;
+			out.hasPlacementHeight=out.hasPlacementNormals=out.hasPlacementOcclusion=out.placementNormalIgnoreTileTransform=false;
+		} else {
+			const bool obstacle=m.producerObstacle[cell] || role==RemasterTileRole::Obstacle || i.assetGroup=="obstacles";
+			const bool stair=role==RemasterTileRole::StairTop || role==RemasterTileRole::StairBottom ||
+				i.assetGroup=="stair_treads" || i.assetGroup=="stair_rails";
+			const auto raw=m.offsets[cell];
+			const bool attaches=raw!=255 && ((role!=RemasterTileRole::Door && role!=RemasterTileRole::Doorway && !stair) ||
+				m.producerOwnedStair[cell] || m.producerOwnedWall[cell] || m.producerAuthoredObstacle[cell]);
+			if(attaches)out.heightOffset+=raw;
+			const auto floor=obstacle?255:S9xRemasterMixedFloorBase(m,cell);
+			if(floor!=255 && a) {
+				out.hasPlacementHeight=true;out.placementHeight=S9xRemasterMixedFloorHeight(a->height,attaches?raw:0,floor);
+			} else if(!obstacle && !stair && m.fallbackDirections[cell] && raw!=255) {
+				out.hasPlacementHeight=true;out.placementHeight.fill(7);
+				for(int d=0;d<4;++d)if(m.fallbackDirections[cell]&(1<<d))for(int p=0;p<64;++p) {
+					const int x=i.hFlip?7-p%8:p%8,y=i.vFlip?7-p/8:p/8;
+					out.placementHeight[p]=std::min<int16_t>(out.placementHeight[p],d==0?7-y:d==1?y:d==2?7-x:x);
+				}
+			} else if(raw!=255 && previews[bg] && (*previews[bg])[cell] && (!obstacle || m.producerGeneratedObstacle[cell])) {
+				out.hasPlacementHeight=true;out.placementHeight=*(*previews[bg])[cell];
+			}
+			if(attaches && !obstacle && role==RemasterTileRole::Floor && m.roomDiagnostics && !m.producerOwnedStair[cell]) {
+				bool supported=false,conflict=false;
+				for(int p=0;p<2;++p) {
+					const auto &d=m.roomDiagnostics->cells[p*4096+cell];conflict|=d.heightConflict;
+					supported|=d.floorId>=0 && !d.wall && d.planeObserved && d.floorBase==raw && m.planeOffsets[p][cell]==raw;
+				}
+				if(m.placedFloorSupport) {
+					const auto &v=(*m.placedFloorSupport)[cell];
+					supported|=v.plane<2 && v.base==raw && v.placedOwner==m.occupiedFloorOwners[v.plane][v.adjacentWitness>=0?size_t(v.adjacentWitness):cell];
+				}
+				if(supported && !conflict)out.supportedFloorBase=out.heightOffset;
+			}
+		}
+		if(out.heightOffset==i.heightOffset && out.geometryStatus==i.geometryStatus && out.supportedFloorBase==i.supportedFloorBase &&
+			out.placementTileRole==i.placementTileRole && out.hasPlacementNormals==i.hasPlacementNormals &&
+			out.hasPlacementOcclusion==i.hasPlacementOcclusion && out.placementNormalIgnoreTileTransform==i.placementNormalIgnoreTileTransform &&
+			out.hasPlacementHeight==i.hasPlacementHeight && (!out.hasPlacementHeight || out.placementHeight==i.placementHeight))return id;
+		const uint32_t next=uint32_t(f.tileInstances.size()+1);
+		if(const auto a=f.contextLocations.find(id);a!=f.contextLocations.end())f.contextLocations.emplace(next,a->second);
+		if(const auto a=f.contextGeometry.find(id);a!=f.contextGeometry.end())f.contextGeometry.emplace(next,a->second);
+		f.tileInstances.push_back(out);return next;
+	};
+	for(auto *r:{&f.mainPixels,&f.subPixels,&f.scenePixels,&f.observedBgPixels[0],&f.observedBgPixels[1]}) {
+		for(size_t row=0,y=c.backgroundScrollY&511;row<r->size();row+=f.width,y=(y+1)&511) {
+			const unsigned base=(y/8)*64;
+			for(size_t n=row,x=c.backgroundScrollX&511,end=row+std::min<size_t>(f.width,r->size()-row);n<end;++n,x=(x+1)&511) {
+				auto &p=(*r)[n];if(!p.instanceId || p.instanceId>original)continue;
+				auto &l=last[p.instanceId-1];const unsigned cell=base+x/8;
+				if(l.cell!=cell) {
+					const auto &i=f.tileInstances[p.instanceId-1];if(i.source!=RemasterSourceType::Background || i.sourceIndex>1)continue;
+					const uint64_t key=(uint64_t(p.instanceId)<<12)|cell;const auto k=copies.find(key);
+					l={cell,k==copies.end()?copies.emplace(key,clone(p.instanceId,cell)).first->second:k->second};
+				}
+				p.instanceId=l.result;
+			}
+		}
+	}
+	return true;
+}
+
 inline int32_t S9xRemasterLinkFloorHeight(const RemasterDungeonFloorContext &context,
 	const RemasterDungeonHeightMap &map)
 {
@@ -4847,15 +5061,19 @@ inline int32_t S9xRemasterLinkFloorHeight(const RemasterDungeonFloorContext &con
 	const int x = (context.linkX + 8) & 511, y = (context.linkY + 20) & 511;
 	const int cell = (y / 8) * 64 + x / 8;
 	const int plane = context.linkPlane & 1;
-	const int32_t ordinary = map.hasPlaneOffsets ? map.planeOffsets[plane][cell] : map.offsets[cell];
+	const int32_t ordinary = map.hasPlaneOffsets ? S9xRemasterDungeonActorDatum(context,map,plane,cell,true) : map.offsets[cell];
 	const bool dungeon = context.module == 7 ||
 		(context.module == 14 && context.submodule == 2 && context.savedModule == 7);
 	if (!context.verifiedAlttpRom || !context.indoors || !dungeon || !map.hasPlaneOffsets ||
-		(context.submodule != 0 && context.submodule != 8 && context.submodule != 16 &&
+		(context.submodule != 0 && context.submodule != 8 && context.submodule != 16 && !S9xRemasterDungeonShutterHandler(context) &&
 		 context.module != 14)) return ordinary;
 	if (map.hasActorThresholdSupport && context.collisionAttributes) {
 		const auto attribute=context.collisionAttributes[plane*4096+cell];
-		if(attribute>=0x80 && attribute<=0x8f)return map.actorThresholdBases[plane][cell];
+		if(attribute>=0x80 && attribute<=0x8f) {
+			if(!context.roomActorDatums)return map.actorThresholdBases[plane][cell];
+			const auto &d=context.roomActorDatums->threshold[plane][cell];
+			return d.status==RemasterDungeonDatumStatus::Solved?d.base:255;
+		}
 	}
 	int32_t ramp = 255;
 	bool matched = false, landingHandoff = false;
@@ -4877,11 +5095,11 @@ inline int32_t S9xRemasterLinkFloorHeight(const RemasterDungeonFloorContext &con
 		if (outside && (ordinary != 255 || !s.changesPlane || plane == landingPlane ||
 			context.module != 7 || context.submodule != (s.highIsNorth ? 8 : 16) ||
 			progress < -8 || progress >= 40 || !context.collisionAttributes)) continue;
-		const int32_t a = map.planeOffsets[np][north], b = map.planeOffsets[sp][south];
+		const int32_t a=S9xRemasterDungeonActorDatum(context,map,np,north,true),b=S9xRemasterDungeonActorDatum(context,map,sp,south,true);
 		// Both columns must attest the same landing; unresolved or conflicting
 		// support must not be rescued by interpolation or neighboring floors.
-		if (a == 255 || b == 255 || map.planeOffsets[np][north + 1] != a ||
-			map.planeOffsets[sp][south + 1] != b) return ordinary;
+		if (a == 255 || b == 255 || S9xRemasterDungeonActorDatum(context,map,np,north+1,true) != a ||
+			S9xRemasterDungeonActorDatum(context,map,sp,south+1,true) != b) return ordinary;
 		if (outside) {
 			const auto *attr = context.collisionAttributes + landingPlane * 4096 + landing;
 			if (matched || attr[0] != 0 || attr[1] != 0 || (s.highIsNorth ? a <= b : b <= a)) return ordinary;
@@ -4914,7 +5132,8 @@ struct RemasterDungeonFrameRegionIndex {
 };
 struct RemasterDungeonProjectionCache
 {
-	struct Decision { int32_t offset=0, floor=255; uint8_t directions=0; bool border=false; int32_t supportedFloor=255; };
+	struct Decision { int32_t offset=0, floor=255; uint8_t directions=0; bool border=false; int32_t supportedFloor=255;
+		RemasterOccurrenceGeometryStatus status=RemasterOccurrenceGeometryStatus::Inherit; };
 	struct Cell {
 		bool valid=false;
 		uint64_t generation=0;
@@ -4970,6 +5189,9 @@ inline void S9xRemasterApplyDungeonHeightMap (RemasterFrame &frame,
 			const int word=context.retainedOutgoingMaps[at]|context.retainedOutgoingMaps[at+1]<<8;
 			return instance.tileNumber==(word&1023) && instance.palette==((word>>10)&7) && instance.hFlip==bool(word&0x4000) && instance.vFlip==bool(word&0x8000);
 		}
+		if(context.currentRoomAppearance)return (!context.roomRasterAttested || context.roomRasterAligned) &&
+			S9xRemasterDungeonPresentationWordMatches(context,instance,cell);
+		if(S9xRemasterDungeonShutterHandler(context))return S9xRemasterDungeonShutterRasterMatches(context,instance,cell);
 		if(!S9xRemasterDungeonRoomScroll(context.submodule) || !context.constructedMaps)return true;
 		const int start=backgroundIndex?0:8192;
 		const uint16_t word=context.constructedMaps[start+cell*2]|context.constructedMaps[start+cell*2+1]<<8;
@@ -4980,6 +5202,7 @@ inline void S9xRemasterApplyDungeonHeightMap (RemasterFrame &frame,
 	std::vector<uint8_t> firstBorderDirections(originalCount, 255);
 	std::vector<int32_t> firstFloor(originalCount, 255);
 	std::vector<int32_t> firstSupportedFloor(originalCount,255);
+	std::vector<RemasterOccurrenceGeometryStatus> firstStatus(originalCount);
 	std::set<std::string> wallFaceMaterials;
 	for (const RemasterFrameMaterial &material : frame.materials)
 		if (material.surfaceClass == RemasterSurfaceClass::WallFace)
@@ -5418,6 +5641,22 @@ inline void S9xRemasterApplyDungeonHeightMap (RemasterFrame &frame,
 		}
 		return observed?i.heightOffset+offset:255;
 	};
+	auto statusAt=[&](const RemasterFramePixel &px,uint32_t x,uint32_t y) {
+		using Status=RemasterOccurrenceGeometryStatus;
+		const auto &i=frame.tileInstances[px.instanceId-1];
+		if(!context.currentRoomAppearance || i.source!=RemasterSourceType::Background || i.sourceIndex!=backgroundIndex)
+			return Status::Inherit;
+		const size_t cell=(((context.backgroundScrollY+y)&511)/8)*64+((context.backgroundScrollX+x)&511)/8;
+		if(!currentPlacementMatches(i,cell) || map.producerHashes[cell]!=i.tileId.hash ||
+			map.producerFlips[cell]!=(i.hFlip|(i.vFlip<<1)))return Status::Unresolved;
+		return map.currentOccurrenceStatus?(*map.currentOccurrenceStatus)[cell]:Status::Inherit;
+	};
+	auto applyStatus=[](RemasterFrameTileInstance &i,RemasterOccurrenceGeometryStatus status) {
+		if(status==RemasterOccurrenceGeometryStatus::Inherit)return;
+		i.geometryStatus=status;i.placementTileRole=RemasterTileRole::Unknown;
+		i.hasPlacementHeight=i.hasPlacementNormals=i.hasPlacementOcclusion=i.placementNormalIgnoreTileTransform=false;
+		i.supportedFloorBase=255;
+	};
 	// Selection is immutable between the observation and splitting passes.
 	// Retain exact per-pixel decisions for this invocation only (including door
 	// masks/source-room ownership), not a camera/animation-sensitive scene cache.
@@ -5439,8 +5678,9 @@ inline void S9xRemasterApplyDungeonHeightMap (RemasterFrame &frame,
 	// directly in raster order rather than materializing a frame-sized copy and
 	// walking the pixels again. Original instances remain unchanged until the end.
 	const bool directProjection=retained!=nullptr;
+	using CopyKey=std::tuple<uint32_t,int32_t,uint8_t,int32_t,int32_t,RemasterOccurrenceGeometryStatus>;
 	auto visit = [&] (std::vector<RemasterFramePixel> &pixels, bool assign,
-		std::map<std::tuple<uint32_t, int32_t, uint8_t, int32_t, int32_t>, uint32_t> &copies) {
+		std::map<CopyKey,uint32_t> &copies) {
 		if (pixels.size() != static_cast<size_t>(frame.width) * frame.height)
 			return;
 		RemasterLightingTrace::traffic(RemasterLightingTrace::ApplyPublish,pixels.size()*sizeof(RemasterFramePixel),pixels.size()*sizeof(uint32_t));
@@ -5507,6 +5747,7 @@ inline void S9xRemasterApplyDungeonHeightMap (RemasterFrame &frame,
 							for(int p=0;p<(pixelDependent?64:1);++p) {
 								auto sample=pixel;sample.tilePixel=uint8_t(p);auto &d=c.decisions[p];
 								d.offset=offsetAt(sample,x,y);d.floor=floorAt(sample,x,y);
+								d.status=statusAt(sample,x,y);
 								d.supportedFloor=supportedFloorAt(sample,x,y,d.offset);
 								const auto *b=borderAt(sample,x,y);d.border=b!=nullptr;d.directions=b?b->directions:0;
 							}
@@ -5523,6 +5764,7 @@ inline void S9xRemasterApplyDungeonHeightMap (RemasterFrame &frame,
 #endif
 				if(auto *t=RemasterLightingTrace::current())t->projectionDecisions++;
 				decision.offset=offsetAt(pixel,x,y);decision.floor=floorAt(pixel,x,y);
+				decision.status=statusAt(pixel,x,y);
 				decision.supportedFloor=supportedFloorAt(pixel,x,y,decision.offset);
 				const auto *border=borderAt(pixel,x,y);decision.border=border!=nullptr;decision.directions=border?border->directions:0;
 #ifndef ALTTP_TEST_REFERENCE_SPATIAL_SELECTION
@@ -5560,12 +5802,13 @@ inline void S9xRemasterApplyDungeonHeightMap (RemasterFrame &frame,
 					firstBorderDirections[originalId - 1] = borderDirections;
 					firstFloor[originalId - 1] = floor;
 					firstSupportedFloor[originalId-1]=decision.supportedFloor;
+					firstStatus[originalId-1]=decision.status;
 				}
 				if(!directProjection)continue;
 			}
-			if (offset == first && borderDirections == firstBorderDirections[originalId - 1] && floor == firstFloor[originalId - 1] && decision.supportedFloor==firstSupportedFloor[originalId-1])
+			if (offset == first && borderDirections == firstBorderDirections[originalId - 1] && floor == firstFloor[originalId - 1] && decision.supportedFloor==firstSupportedFloor[originalId-1] && decision.status==firstStatus[originalId-1])
 				continue;
-			const auto key = std::make_tuple(originalId, offset, borderDirections, floor, decision.supportedFloor);
+			const auto key = std::make_tuple(originalId, offset, borderDirections, floor, decision.supportedFloor, decision.status);
 			auto found = copies.find(key);
 			if (found == copies.end())
 			{
@@ -5575,19 +5818,27 @@ inline void S9xRemasterApplyDungeonHeightMap (RemasterFrame &frame,
 				copy.supportedFloorBase=decision.supportedFloor;
 				if (border) assignBorderHeight(copy, borderDirections);
 				assignFloorHeight(copy,originalId-1,offset,floor);
+				applyStatus(copy,decision.status);
 				frame.tileInstances.push_back(copy);
+				if(context.currentRoomAppearance) {
+					const uint32_t id=static_cast<uint32_t>(frame.tileInstances.size());
+					if(const auto a=frame.contextLocations.find(originalId);a!=frame.contextLocations.end())frame.contextLocations.emplace(id,a->second);
+					if(const auto a=frame.contextGeometry.find(originalId);a!=frame.contextGeometry.end())frame.contextGeometry.emplace(id,a->second);
+				}
 				found = copies.emplace(key, static_cast<uint32_t>(frame.tileInstances.size())).first;
 			}
 			pixel.instanceId = found->second;
 			}
 	};
-	std::map<std::tuple<uint32_t, int32_t, uint8_t, int32_t, int32_t>, uint32_t> copies;
+	std::map<CopyKey,uint32_t> copies;
 	visit(frame.mainPixels, false, copies);
 	visit(frame.subPixels, false, copies);
+	if(context.currentRoomAppearance)visit(frame.scenePixels,false,copies);
 	for(auto &pixels:frame.observedBgPixels)visit(pixels,false,copies);
 	if(!directProjection) {
 		visit(frame.mainPixels, true, copies);
 		visit(frame.subPixels, true, copies);
+		if(context.currentRoomAppearance)visit(frame.scenePixels,true,copies);
 		for(auto &pixels:frame.observedBgPixels)visit(pixels,true,copies);
 	}
 	for (size_t i = 0; i < originalCount; i++)
@@ -5599,6 +5850,7 @@ inline void S9xRemasterApplyDungeonHeightMap (RemasterFrame &frame,
 			if (firstBorderDirections[i] != 255 && firstBorderDirections[i])
 				assignBorderHeight(frame.tileInstances[i], firstBorderDirections[i]);
 			assignFloorHeight(frame.tileInstances[i],i,firstOffset[i],firstFloor[i]);
+			applyStatus(frame.tileInstances[i],firstStatus[i]);
 		}
 	// Preview local arrays use canonical tilePixel indexing. Split by placed
 	// cell as well as identity: the same hash can have unrelated authored uses.
@@ -5626,7 +5878,7 @@ inline void S9xRemasterApplyDungeonHeightMap (RemasterFrame &frame,
 	std::map<std::pair<uint32_t,int>,uint32_t> previewCopies;
 	std::set<RemasterTileContentId> terminalSheets;
 	for(const auto &m:frame.assetMetadata)if(m.tileRole==RemasterTileRole::OutOfBounds)terminalSheets.insert(m.tileId);
-	for(auto *pixels:{&frame.mainPixels,&frame.subPixels})for(size_t at=0;at<pixels->size();at++) {
+	for(auto *pixels:{&frame.mainPixels,&frame.subPixels,context.currentRoomAppearance?&frame.scenePixels:nullptr})if(pixels)for(size_t at=0;at<pixels->size();at++) {
 		if (at>=static_cast<size_t>(frame.width)*frame.height) break;
 		auto &px=(*pixels)[at];if(!px.instanceId || px.instanceId>frame.tileInstances.size())continue;
 		const auto &instance=frame.tileInstances[px.instanceId-1];
@@ -5654,6 +5906,8 @@ inline void S9xRemasterApplyDungeonHeightMap (RemasterFrame &frame,
 			if(found==previewCopies.end()) {
 				auto copy=instance;copy.hasPlacementHeight=true;copy.placementHeight=preview->height;
 				frame.tileInstances.push_back(copy);found=previewCopies.emplace(key,frame.tileInstances.size()).first;
+				if(const auto a=frame.contextLocations.find(px.instanceId);a!=frame.contextLocations.end())frame.contextLocations.emplace(found->second,a->second);
+				if(const auto a=frame.contextGeometry.find(px.instanceId);a!=frame.contextGeometry.end())frame.contextGeometry.emplace(found->second,a->second);
 			}
 			px.instanceId=found->second;
 		}
@@ -5661,7 +5915,7 @@ inline void S9xRemasterApplyDungeonHeightMap (RemasterFrame &frame,
 	}
 
 	if (backgroundIndex == 1) // BG1 must not offset actors a second time.
-		S9xRemasterApplyDungeonActorHeights(frame, context, map, sourceRoomMap);
+		S9xRemasterApplyDungeonActorHeights(frame, context, context.roomActorSupport?*context.roomActorSupport:map, sourceRoomMap);
 }
 
 // Use the live physical scene in mainPixels (temporarily swapped in by EndFrame).
@@ -5787,9 +6041,12 @@ inline void S9xRemasterApplyDungeonActorHeights (RemasterFrame &frame,
 				if(!selected || selected->roomIndex!=room || !selected->roomDiagnostics)continue;
 				const int cell=(((context.backgroundScrollY+y)&511)/8)*64+((context.backgroundScrollX+x)&511)/8;
 				const auto &d=selected->roomDiagnostics->cells[(plane&1)*4096+cell];
-				if((d.floorId<0 && !d.semanticFloorSupport) || d.wall || !d.planeObserved)continue;
+				const bool resident=context.roomActorDatums && room==context.roomIndex;
+				if((d.floorId<0 && !d.semanticFloorSupport) || d.wall || (!resident && !d.planeObserved))continue;
+				if(resident && context.collisionAttributes && context.collisionAttributes[(plane&1)*4096+cell]!=0 &&
+					!(d.semanticFloorSupport && context.collisionAttributes[(plane&1)*4096+cell]==0x22))continue;
 				witnessed=true;
-				const int32_t value=selected->hasPlaneOffsets?selected->planeOffsets[plane&1][cell]:d.floorBase;
+				const int32_t value=selected->hasPlaneOffsets?S9xRemasterDungeonActorDatum(context,*selected,plane&1,cell,true):d.floorBase;
 				if(d.heightConflict || value==255 || (base!=255 && base!=value))return 255;
 				base=value;
 			}
@@ -5849,7 +6106,7 @@ inline void S9xRemasterApplyDungeonActorHeights (RemasterFrame &frame,
 				const int y=a.state==10?context.linkY+16:a.y+12;
 				const int plane=a.state==10?context.linkPlane:a.plane;
 				const int cell=((y&511)/8)*64+(x&511)/8;
-				const int base=map.hasPlaneOffsets?map.planeOffsets[plane&1][cell]:255;
+				const int base=map.hasPlaneOffsets?S9xRemasterDungeonActorDatum(context,map,plane&1,cell,true):255;
 				if(base!=255) {
 					// Carried Y already subtracts Link z+1 and animation lift in
 					// SpriteModule_Carried. Recover that displacement exactly once;

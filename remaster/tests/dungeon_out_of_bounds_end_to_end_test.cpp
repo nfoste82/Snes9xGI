@@ -132,19 +132,23 @@ int main(){try {
  const auto px=out->scenePixels.at(f->at(f->far));const auto &i=out->tileInstances.at(px.instanceId-1);
  require(i.visualClaim.status==RemasterVisualClaimStatus::Solved && i.visualClaim.published,"positive real classifier/physical solver/EndFrame must publish solved OOB");
  require(planes0==s.runtimeDungeonBg1HeightMap.planeOffsets && planes1==s.runtimeDungeonHeightMap.planeOffsets && owners0==s.runtimeDungeonBg1HeightMap.occupiedFloorOwners && owners1==s.runtimeDungeonHeightMap.occupiedFloorOwners,"role assignment preserves physical planes and occupied owners");
- // Independent authored oracle, walking low-to-high in each column. Each seam
- // advances exactly one sample; do not derive the expected value from claims.
+ // Independent wall oracle, walking low-to-high in each authored column from
+ // floor datum zero. Record the highest tile's placement BEFORE its relief.
  int expected=-1;
  for(int tangent=0;tangent<2;tangent++) {
-  int crest=-1;
+  int next=0;
   for(int n=5;n>=0;n--) {
    int cell=f->first+f->down*n*(axis?64:1)+tangent*(axis?1:64),layer=n<3?bg:1-bg;
    int word=f->words[layer][cell];auto a=f->original.assets.at(f->decode(word).tileId);
    auto sample=[&](bool high){int x=axis?tangent:((high==(f->down>0))?0:7),y=axis?((high==(f->down>0))?0:7):tangent;return a.height[(word&0x8000?7-y:y)*8+(word&0x4000?7-x:x)];};
    int low=sample(false),high=sample(true);require(high>=low,"independent monotonic authored band");
-   crest+=high-low+1;
+   const auto &m=layer?s.runtimeDungeonHeightMap:s.runtimeDungeonBg1HeightMap;
+   require(m.offsets[cell]==next-low && m.structuralPlaneOffsets[plane][cell]==next-low,"independent structural band datum");
+   if(n==0) {
+    require(expected<0 || expected==next-low+8,"independent two column maxima agree");expected=next-low+8;
+   }
+   next+=high-low+1;
   }
-  require(expected<0 || expected==crest,"independent two column crests agree");expected=crest;
  }
  const auto &footMap=bg?s.runtimeDungeonBg1HeightMap:s.runtimeDungeonHeightMap;
  require(footMap.planeOffsets[plane][f->foot]==0 && footMap.occupiedFloorOwners[plane][f->foot]>=0,"independent collision-backed relative floor datum0");
@@ -152,7 +156,9 @@ int main(){try {
  int count=0;for(size_t p=0;p<out->scenePixels.size();p++) {
   auto px=out->scenePixels[p];if(!px.instanceId)continue;const auto &inst=out->tileInstances[px.instanceId-1];
   if(inst.tileId==f->decode(f->sheetWord).tileId) {
-   require(inst.visualClaim.published && fields.samples[p].known && std::abs(fields.height[p*2]*255-expected)<1e-5,"all connected plateau pixels equal independent authored crest");
+   const auto &local=f->original.assets.at(inst.tileId);
+   const int height=expected+(local.hasHeight?local.height[px.tilePixel]:0);
+   require(inst.visualClaim.published && inst.heightOffset==expected && fields.samples[p].known && std::abs(fields.height[p*2]*255-height)<1e-5,"all OOB pixels use independent wall placement + 8 plus authored relief");
    require(fields.samples[p].sheet && !fields.samples[p].solidWall,"actual material is planar");count++;
   } else {
    auto old=baseline->scenePixels[p];require(old.instanceId,"non-OOB baseline occurrence");const auto &prior=baseline->tileInstances[old.instanceId-1];
@@ -170,13 +176,13 @@ int main(){try {
   if(const char *dir=std::getenv("REMASTER_OOB_E2E_DIR")) {
    std::ofstream maps(std::string(dir)+"/research-maps.bin",std::ios::binary);maps.write(reinterpret_cast<const char *>(f->maps.data()),f->maps.size());
    std::ofstream attrs(std::string(dir)+"/research-collision.bin",std::ios::binary);attrs.write(reinterpret_cast<const char *>(f->attrs.data()),f->attrs.size());
-   std::ofstream context(std::string(dir)+"/research-context.txt");context<<"SYNTHETIC settled scene, NOT original capture\nroom=7 module=7 submodule=0 plane=0 collision_mode=0 scroll=96,80 graphics_base=16384,16384\nindependent_floor_datum=0 independent_wall_base=40 high_edge=7 crest=47\n";
+   std::ofstream context(std::string(dir)+"/research-context.txt");context<<"SYNTHETIC settled scene, NOT original capture\nroom=7 module=7 submodule=0 plane=0 collision_mode=0 scroll=96,80 graphics_base=16384,16384\nindependent_floor_datum=0 independent_wall_base=40 high_edge=7 oob_base=48\n";
   }
  }
  if(axis==0 && bg==1 && !flip && !plane)if(const char *path=std::getenv("REMASTER_OOB_E2E_HORIZONTAL_CAPTURE"))require(S9xWriteRemasterFrame(*out,path),"horizontal actual EndFrame GPU packet");
- std::cout<<"positive observed crest="<<fields.height[f->at(f->far)*2]*255<<" expected="<<expected<<" pixels="<<count<<" semantic_normal="<<int(fields.semanticNormals[f->at(f->far)])<<'\n';
+ std::cout<<"positive observed height="<<fields.height[f->at(f->far)*2]*255<<" expected="<<expected<<" pixels="<<count<<" semantic_normal="<<int(fields.semanticNormals[f->at(f->far)])<<'\n';
  auto unknown=f->run(true,true);fields.update(*unknown,true);
- require(!unknown->tileInstances[unknown->scenePixels[f->at(f->far)].instanceId-1].visualClaim.published && !fields.samples[f->at(f->far)].known,"all-blocking collision ablation must deny crest and numeric height");
+ require(!unknown->tileInstances[unknown->scenePixels[f->at(f->far)].instanceId-1].visualClaim.published && !fields.samples[f->at(f->far)].known,"all-blocking collision ablation has no independently solved wall datum");
  std::cout<<"PASS positive pipeline; no-foot ablation unknown\n";
  }
  // Missing and authored-zero variants select existing unmodified VRAM/profile
@@ -188,12 +194,13 @@ int main(){try {
    const auto source=f->original.assets.at(f->decode(f->sheetWord).tileId);
    auto px=out->scenePixels[f->at(f->far)];auto &i=out->tileInstances.at(px.instanceId-1);
    require(i.visualClaim.published,"existing absent/zero/5 authored variant solves EndFrame");
-   RemasterLightingFieldCache fields;fields.update(*out,true);require(std::abs(fields.height[f->at(f->far)*2]*255-47)<1e-5,"variant independent crest47");
+   const int height=48+(source.hasHeight?source.height[px.tilePixel]:0);
+   RemasterLightingFieldCache fields;fields.update(*out,true);require(i.heightOffset==48 && std::abs(fields.height[f->at(f->far)*2]*255-height)<1e-5,"variant independent base48 plus unmodified local origin");
    auto m=S9xRemasterFrameMetadataForTile(*out,i.tileId);require(m && m->hasHeight==source.hasHeight && m->height==source.height && m->hasNormals==source.hasNormals && m->normalXyz==source.normalXyz,"variant metadata preserves original channels");
    if(variant==1)require(fields.semanticNormals[f->at(f->far)],"role-only actual EndFrame supplies separately flagged semantic normal");
-   std::vector<uint8_t> wire;RemasterFrame replay;require(S9xSerializeRemasterFrame(*out,wire) && S9xDeserializeRemasterFrame(wire,replay),"actual EndFrame variant capture roundtrip");fields.update(replay,true);require(std::abs(fields.height[f->at(f->far)*2]*255-47)<1e-5,"capture replay preserves actual solved crest");
-   auto partial=f->run(true,false,true,true);fields.update(*partial,true);require(!fields.samples[f->at(f->far)].known,"missing exposed contact cannot anchor through hidden fallback");
-   std::cout<<"PASS existing channel variant="<<variant<<" word="<<f->sheetWord<<" local_presence="<<source.hasHeight<<" local="<<source.height[0]<<" crest47 and partial-edge unknown\n";
+   std::vector<uint8_t> wire;RemasterFrame replay;require(S9xSerializeRemasterFrame(*out,wire) && S9xDeserializeRemasterFrame(wire,replay),"actual EndFrame variant capture roundtrip");fields.update(replay,true);require(std::abs(fields.height[f->at(f->far)*2]*255-height)<1e-5,"capture replay preserves actual room-datum height");
+   auto partial=f->run(true,false,true,true);fields.update(*partial,true);require(fields.samples[f->at(f->far)].known && std::abs(fields.height[f->at(f->far)*2]*255-height)<1e-5,"missing exposed contact does not change the structural wall maximum");
+   std::cout<<"PASS existing channel variant="<<variant<<" word="<<f->sheetWord<<" local_presence="<<source.hasHeight<<" local="<<source.height[0]<<" base48 including partial edge\n";
   }catch(const std::exception &e){if(variant==3 && std::string(e.what())=="authored opaque floor and constant sheet candidates")std::cout<<"GAP no existing opaque authored constant5 in input VRAM/profile; no arrays invented\n";else throw;}
  }
  return 0;

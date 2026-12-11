@@ -21,7 +21,7 @@ inline bool S9xRemasterRoomEmitterLifecycle(const RemasterDungeonFloorContext &c
 	// All eight USA subtile handlers retain this same constructed room. Never
 	// retain historical identities: enumerate current maps/VRAM/palette below.
 	if(c.submodule==1)return c.constructionPhase<8;
-	if(c.submodule==5)return true; // final subtile ControlShutters, no loader
+	if(S9xRemasterDungeonShutterHandler(c))return true;
 	// WRAM $B0 is subsubmodule_index, reused by each module handler. In
 	// Module07_08/10, 0 initializes and 1 climbs; neither constructs the room.
 	// Other stair phases are not present in the verified two-entry dispatch.
@@ -42,6 +42,7 @@ inline RemasterRoomEmitterDiagnostics S9xRemasterAppendOffscreenRoomLights(
 {
 	RemasterRoomEmitterDiagnostics d;
 	if (!c.verifiedAlttpRom || !c.indoors || !S9xRemasterRoomEmitterLifecycle(c) ||
+		(c.currentRoomAppearance && c.roomRasterAttested && !c.roomRasterAligned) ||
 		c.collisionMode || c.roomIndex >= 320 || !c.constructedMaps || !c.graphics ||
 		frame.width != 256 || !frame.height || frame.height > 256) return d;
 	// All missing pixels retain the same planar/depth source contract.
@@ -143,6 +144,26 @@ inline RemasterRoomEmitterDiagnostics S9xRemasterAppendOffscreenRoomLights(
 		if(!admittedCells[layer][cell])continue;
 		const auto word=candidate.word,address=candidate.address;
 		const auto &a=*candidate.asset;
+		RemasterFrameTileInstance occurrence;occurrence.tileId=candidate.id;
+		occurrence.hFlip=bool(word&0x4000);occurrence.vFlip=bool(word&0x8000);
+		auto geometry=static_cast<const RemasterGeometryLayers &>(a);
+		bool geometryIgnore=a.normalIgnoreTileTransform;
+		if(a.geometryByFacing && !a.geometryByFlip && occurrence.geometryFacing>=1 && occurrence.geometryFacing<=4) {
+			const auto &g=a.facingGeometry[occurrence.geometryFacing-1];
+			if(g.hasHeight){geometry.height=g.height;geometry.hasHeight=true;}
+			if(g.hasNormals){geometry.normalXyz=g.normalXyz;geometry.hasNormals=true;}
+		}
+		if(a.geometryByFlip) {
+			const auto &g=a.flipGeometry[S9xRemasterGeometryFlipIndex(occurrence.hFlip,occurrence.vFlip)];
+			if(g.hasHeight){geometry.height=g.height;geometry.hasHeight=true;}
+			if(g.hasNormals){geometry.normalXyz=g.normalXyz;geometry.hasNormals=true;geometryIgnore=true;}
+		}
+		const auto contexts=profile.tileContexts.find(candidate.id);
+		const RemasterContextLocation location{c.roomIndex,uint16_t(cell%64),uint16_t(cell/64),uint8_t(layer)};
+		const auto *selected=contexts==profile.tileContexts.end()?nullptr:
+			S9xRemasterTileContextAt(profile,candidate.id,contexts->second,&location);
+		const RemasterGeometryLayers &localGeometry=selected?static_cast<const RemasterGeometryLayers &>(*selected):geometry;
+		const bool ignoreTransform=selected?selected->normalIgnoreTileTransform:geometryIgnore;
 		auto emissionAt = [&](int pixel) {
 			std::array<uint8_t,4> e;std::copy_n(a.emissionRgba.data()+pixel*4,4,e.begin());
 			if(!(a.emissionColorMask & (UINT64_C(1)<<pixel))) {
@@ -173,6 +194,11 @@ inline RemasterRoomEmitterDiagnostics S9xRemasterAppendOffscreenRoomLights(
 		for (int y=0; y<8; y++) for (int x=0; x<8; x++)
 		{
 			const int pixel=(word&0x8000 ? 7-y : y)*8+(word&0x4000 ? 7-x : x);
+			if(c.currentRoomAppearance) {
+				unsigned ink=0;for(unsigned p=0;p<4;++p)
+					ink|=((c.graphics[uint16_t(address+p/2*16+(pixel/8)*2+p%2)]>>(7-pixel%8))&1)<<p;
+				if(!ink)continue;
+			}
 			const auto e=emissionAt(pixel);
 			if (!e[3] || !(e[0] || e[1] || e[2])) continue;
 			const int px=cell%64*8+x-scrollX, py=cell/64*8+y-scrollY;
@@ -190,16 +216,16 @@ inline RemasterRoomEmitterDiagnostics S9xRemasterAppendOffscreenRoomLights(
 			{
 				RemasterFrameHiddenEmitter hidden;
 				hidden.x=px+0.5f; hidden.y=py+0.5f;
-				int local=placementLocal ? (*placementLocal)[pixel] : a.hasHeight ? a.height[pixel] : 0;
+				int local=placementLocal && !selected ? (*placementLocal)[pixel] : localGeometry.hasHeight ? localGeometry.height[pixel] : 0;
 				// Same existing placement-local source consumed by visible tilePixel.
 				hidden.z=(datum+local)*frame.lightingCoordinateScale/255.0f;
 				hidden.depth=a.emissionDepth; hidden.omnidirectional=a.emissionOmnidirectional;
 				std::copy(e.begin(),e.end(),hidden.emission.begin());
-				if (a.hasNormals) {
+				if (localGeometry.hasNormals) {
 					float length=0;
 					for (int k=0;k<3;k++) {
-						hidden.normal[k]=a.normalXyz[pixel*3+k]/127.5f-1;
-						if ((k==0 && (word&0x4000)) || (k==1 && (word&0x8000))) hidden.normal[k]=-hidden.normal[k];
+						hidden.normal[k]=localGeometry.normalXyz[pixel*3+k]/127.5f-1;
+						if (!ignoreTransform && ((k==0 && occurrence.hFlip) || (k==1 && occurrence.vFlip))) hidden.normal[k]=-hidden.normal[k];
 						length+=hidden.normal[k]*hidden.normal[k];
 					}
 					length=std::sqrt(length);

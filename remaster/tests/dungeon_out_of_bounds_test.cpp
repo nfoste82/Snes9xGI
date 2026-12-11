@@ -36,7 +36,15 @@ struct PlateauFixture : Fixture {
   frame.scenePixels=frame.mainPixels;frame.subPixels.assign(frame.mainPixels.size(),{});
   frame.originalRgb555.resize(frame.mainPixels.size());
   frame.sceneRgb555.resize(frame.mainPixels.size());
+  // Physical wall representatives are independent of the Fixture's visual
+  // wall graph, whose highest authored band solves at visual base 70.
+  for(auto &m:heights)for(auto &p:m.structuralPlaneOffsets)p.fill(255);
+  setWallBase(70);
  }
+ void setWallBase(int base) {
+  auto &m=heights[bg];m.offsets[first]=m.structuralPlaneOffsets[plane][first]=base;
+ }
+ void removeWallBase() {setWallBase(255);}
  size_t at(int cell)const{return (cell/64*8-c.backgroundScrollY)*frame.width+cell%64*8-c.backgroundScrollX;}
  void local(int value,bool nonflat=false) {
   for(auto [cell,id]:added) {
@@ -66,7 +74,7 @@ static void blocker(int number) {
  }
  if(number==2) {
   for(int authored=0;authored<2;authored++)for(int lower=0;lower<2;lower++) {
-   auto f=std::make_unique<PlateauFixture>(1,0,0,0);f->attrs.fill(1);
+   auto f=std::make_unique<PlateauFixture>(1,0,0,0);f->removeWallBase();
    if(authored)f->local(0);
    auto donor=f->frame.tileInstances.front();donor.sourceIndex=1;donor.heightOffset=30;
    f->frame.tileInstances.push_back(donor);
@@ -91,17 +99,12 @@ static void blocker(int number) {
   f->run();RemasterLightingFieldCache cpu;cpu.update(f->frame,true);
   const auto at=f->at(f->far);auto mesh=RemasterSurfaceMesh::build(f->frame.width,f->frame.height,cpu.samples,1.0f/255);
   need(cpu.samples[at].sheet && !cpu.samples[at].solidWall && mesh[at].thickness==0,"B3 solved OOB must be planar occlusion sheet, not finite shell");
-  for(float c:mesh[at].corners)need(std::abs(c-77.0f/255*f->frame.lightingCoordinateScale)<1e-6,"B3 sheet corners remain crest-flat");
+  for(float c:mesh[at].corners)need(std::abs(c-78.0f/255*f->frame.lightingCoordinateScale)<1e-6,"B3 sheet corners remain flat");
  }
  if(number==4) {
-  auto storage=std::make_unique<std::array<std::array<C::Placement,4096>,2>>();
-  const C::Placement *tiles[]={(*storage)[0].data(),(*storage)[1].data()};
-  for(int cell:{650,651})(*storage)[0][cell].surface=oobSurface;
-  auto values=S9xRemasterVisibleFace::outOfBoundsPlateaus(tiles,[](int bg,int cell,int,int &h,int &o,int &p,int,int){
-   if((!bg && cell==649) || (bg && cell==651)){h=bg?31:23;o=10;p=0;return RemasterVisualClaimStatus::Solved;}
-   return RemasterVisualClaimStatus::NotEvaluated;
-    },[](int,int,int,int,int){return true;});
-   need(values[650].status==RemasterVisualClaimStatus::Solved && values[650].base==23,"B4 inspect peer-BG crest but choose minimum accepted absolute height");
+  auto f=std::make_unique<PlateauFixture>(1,0,0,0);
+  f->setWallBase(-9);f->run();
+  need(f->frame.tileInstances[f->frame.scenePixels[f->at(f->far)].instanceId-1].heightOffset==-1,"B4 signed room base, not a nonnegative crest");
  }
  std::cout<<"PASS blocker B"<<number<<"\n";
 }
@@ -151,6 +154,7 @@ static void productionContacts() {
    f->frame.mainPixels[at]=f->frame.scenePixels[at]={uint32_t(RemasterSourceType::Background)<<24|uint32_t(bg)<<16,id,uint8_t(y*8+x)};
   }
   auto &map=f->heights[bg];map.offsets[wall]=90;map.producerHashes[wall]=t.tileHash;
+  map.structuralPlaneOffsets[plane][wall]=90;
   auto &s=f->tiles[bg][floor];s.hasHeight=true;
   int base=mode==0?24:70;map.planeOffsets[plane][floor]=base;map.occupiedFloorOwners[plane][floor]=mode==2?200:100;
   f->attrs[plane*4096+floor]=0;
@@ -165,25 +169,64 @@ static void productionContacts() {
    }
   }
   f->run();auto px=f->frame.scenePixels[f->at(f->far)];auto &i=f->frame.tileInstances[px.instanceId-1];
-   need(i.visualClaim.status==(mode!=3?RemasterVisualClaimStatus::Solved:RemasterVisualClaimStatus::Conflict),"production minimum accepts valid unequal crests/different floor owners, not different planes; hidden peer wall is not contact");
+   need(i.visualClaim.status==RemasterVisualClaimStatus::Solved,"structural max is independent of old visual wall contact and floor-owner conflicts");
   RemasterLightingFieldCache cpu;cpu.update(f->frame,true);
-   need(bool(cpu.height[f->at(f->far)*2+1])==(mode!=3),"production plane conflict never publishes fake OOB height");
-   if(mode!=3)need(std::abs(cpu.height[f->at(f->far)*2]-(mode==0?31.f:77.f)/255)<1e-6,"minimum of independently solved wall crests, not minimum wall equations");
+   need(cpu.height[f->at(f->far)*2+1] && std::abs(cpu.height[f->at(f->far)*2]-98.f/255)<1e-6,"both structural BGs vote even when the tallest wall is hidden");
  }
  { // Source-switch invalidation must not retain a solved semantic plateau.
   auto f=std::make_unique<PlateauFixture>(1,0,0,0);f->run();RemasterLightingFieldCache cpu;cpu.update(f->frame,true);
   need(cpu.height[f->at(f->far)*2+1],"cache solved baseline");
-  auto unknown=std::make_unique<PlateauFixture>(1,0,0,0);unknown->attrs.fill(1);unknown->run();cpu.update(unknown->frame,true);
+  auto unknown=std::make_unique<PlateauFixture>(1,0,0,0);unknown->removeWallBase();unknown->run();cpu.update(unknown->frame,true);
   need(!cpu.height[unknown->at(unknown->far)*2+1],"cache switch to unanchored drops semantic height");
   cpu.update(f->frame,true);need(cpu.height[f->at(f->far)*2+1],"cache switchback restores independently solved height");
  }
- std::cout<<"PASS production contacts: unequal crest / owner / plane, certified equal owner, hidden wall 5 cases\n";
+ std::cout<<"PASS room maximum ignores visual crest/owner/plane; hidden structural wall may supply datum\n";
 }
 #ifndef REMASTER_OOB_NO_MAIN
+static void roomMaximum() {
+ auto f=std::make_unique<PlateauFixture>(1,0,0,0);
+ f->local(0,true);
+ const auto wall=[&](int cell,int base,int structural,bool ambiguous,bool correctFlip) {
+  auto &t=f->tiles[1][cell];t.surface=C::Surface::Wall;t.tileHash=1000+cell;t.hflip=true;
+  t.hasHeight=true;t.height.fill(211);t.stairSourceAmbiguous=ambiguous;
+  auto &m=f->heights[1];m.offsets[cell]=base;m.structuralPlaneOffsets[1][cell]=structural;
+  m.producerHashes[cell]=t.tileHash;m.producerFlips[cell]=correctFlip?1:0;
+ };
+ wall(20,247,247,false,true); // outside the viewport, no visual wall candidate
+ wall(21,300,301,false,true); // a plane value is not the final representative
+ wall(22,400,400,true,true);
+ wall(23,500,500,false,false);
+ const auto at=f->at(f->far);const auto px=f->frame.mainPixels[at];
+ // Select a real BG under HUD even if it is absent from the scene raster.
+ f->frame.scenePixels[at]={};f->frame.mainPixels[at]={uint32_t(RemasterSourceType::Background)<<24|2u<<16,0,0xff};
+ f->frame.subPixels[at]=px;
+ for(int bg=0;bg<2;bg++) {
+  f->frame.observedBgPixels[bg].resize(f->frame.mainPixels.size());
+  f->frame.observedBgDepth[bg].resize(f->frame.mainPixels.size());
+ }
+ f->frame.observedBgPixels[0][at]=px;
+ // Same artwork/coords on a lower-depth BG is still a different occurrence.
+ f->tiles[1][f->far]=f->tiles[0][f->far];
+ auto hidden=f->frame.tileInstances[px.instanceId-1];hidden.sourceIndex=1;
+ f->frame.tileInstances.push_back(hidden);
+ f->frame.observedBgPixels[1][at]={uint32_t(RemasterSourceType::Background)<<24|1u<<16,uint32_t(f->frame.tileInstances.size()),px.tilePixel};
+ f->frame.observedBgDepth[0][at]=2;f->frame.observedBgDepth[1][at]=1;
+ f->run();
+ RemasterLightingFieldCache cpu;cpu.update(f->frame,true);
+ for(const auto &p:{f->frame.subPixels[at],f->frame.observedBgPixels[0][at]}) {
+  const auto &i=f->frame.tileInstances[p.instanceId-1];
+  need(i.visualClaim.published && i.heightOffset==255,"legitimate numeric 255 must be visible through subscreen and under-HUD ownership");
+ }
+ need(!f->frame.tileInstances[f->frame.observedBgPixels[1][at].instanceId-1].visualClaim.published,"same-art hidden peer retains independent ownership");
+ need(cpu.samples[at].known && std::abs(cpu.height[at*2]-1)<1e-6,"numeric 255 participates in the selected CPU field");
+ const auto relief=at+3*f->frame.width+3;
+ need(cpu.samples[relief].known && std::abs(cpu.height[relief*2]-256.f/255)<1e-6,"authored nonflat relief is added after the shared base");
+}
 int main(int argc,char **argv) {
  if(argc==2){blocker(std::atoi(argv[1]));return 0;}
  for(int b=1;b<=4;b++)blocker(b);
  endFrameUnknown();
+ roomMaximum();
  productionContacts();
  static_assert(unsigned(RemasterTileRole::Doorway)==10 && unsigned(RemasterTileRole::OutOfBounds)==11,"append role IDs only");
  for(int axis=0;axis<2;axis++)for(int flip=0;flip<4;flip++)for(int bg=0;bg<2;bg++)for(int plane=0;plane<2;plane++) {
@@ -195,9 +238,9 @@ int main(int argc,char **argv) {
    const auto at=f->at(cell);const auto px=f->frame.scenePixels[at];
    const auto &i=f->frame.tileInstances[px.instanceId-1];
    need(i.visualClaim.status==RemasterVisualClaimStatus::Solved && i.visualClaim.published,
-    "FAIL explicit out-of-bounds plateau must inherit proved terminal wall crest");
-   need(i.heightOffset==77,"crest is authored last pixel 70+7, no +1 or +8");
-   need(std::abs(cpu.height[at*2]-77.0f/255)<1e-6 && cpu.height[at*2+1]==1,"actual selected CPU plateau height source");
+    "explicit OOB inherits the proved structural room maximum plus eight");
+   need(i.heightOffset==78,"placement 70 + 8, not the local crest 77");
+   need(std::abs(cpu.height[at*2]-78.0f/255)<1e-6 && cpu.height[at*2+1]==1,"actual selected CPU plateau height source");
    auto m=RemasterFrameChannelResolver(f->frame).effective[px.instanceId-1];
     need(m.hasHeight && m.height[0]==0 && m.hasNormals && m.normalXyz[2]==255,"role-only explicit semantic flat plane and up normal");
     need(cpu.semanticNormals[at],"geometric up normal is explicitly not authored inventory");
@@ -210,25 +253,26 @@ int main(int argc,char **argv) {
   auto &cross=swapped->frame.tileInstances[swapped->added[1].second-1];cross.sourceIndex=1-bg;
   for(auto *r:{&swapped->frame.mainPixels,&swapped->frame.scenePixels})for(auto &p:*r)if(p.instanceId==swapped->added[1].second)p.owner=uint32_t(RemasterSourceType::Background)<<24|uint32_t(1-bg)<<16;
   swapped->run();RemasterLightingFieldCache crossCpu;crossCpu.update(swapped->frame,true);
-  need(std::abs(crossCpu.height[swapped->at(swapped->far)*2]-77.f/255)<1e-6,"proved visible cross-BG sheet continuation");
+  need(std::abs(crossCpu.height[swapped->at(swapped->far)*2]-78.f/255)<1e-6,"proved visible cross-BG sheet continuation");
   if(axis==1 && flip==0 && bg==0 && plane==0)if(const char *path=std::getenv("REMASTER_OOB_CAPTURE"))
    need(S9xWriteRemasterFrame(f->frame,path),"write isolated semantic plateau GPU fixture");
  }
  for(int value:{0,5,-3}) {
   auto f=std::make_unique<PlateauFixture>(1,0,0,0);f->local(value);f->run();
   auto px=f->frame.scenePixels[f->at(f->far)];auto &i=f->frame.tileInstances[px.instanceId-1];
-  need(i.heightOffset==77-value,"authored constant local origin preserved with contact-exact placement base");
+  need(i.heightOffset==78 && RemasterFrameChannelResolver(f->frame).effective[px.instanceId-1].height[px.tilePixel]==value,"authored constant local origin preserved without shifting the common base");
  }
- { // Independent exact policy oracle through selected production CPU, not +8.
+ { // Physical placement 16 and old visual crest 23 are distinct quantities.
   auto f=std::make_unique<PlateauFixture>(1,0,0,0);
   for(int cell:{f->foot,f->foot+1}) {
    auto &m=f->heights[1];m.offsets[cell]=m.planeOffsets[0][cell]=-24;
    const_cast<RemasterRoomDiagnostics&>(*m.roomDiagnostics).cells[cell].floorBase=-24;
   }
   for(auto &i:f->frame.tileInstances)if(i.heightOffset==30)i.heightOffset=-24;
+  f->setWallBase(16);
   f->run();RemasterLightingFieldCache cpu;cpu.update(f->frame,true);
-  need(std::abs(cpu.height[f->at(f->far)*2]-23.f/255)<1e-6,"selected CPU exact16+7=23, no additional cap increment");
-  if(const char *path=std::getenv("REMASTER_OOB_CAPTURE_23"))need(S9xWriteRemasterFrame(f->frame,path),"write crest23 GPU fixture");
+  need(std::abs(cpu.height[f->at(f->far)*2]-24.f/255)<1e-6,"selected CPU structural 16+8=24, not crest23");
+  if(const char *path=std::getenv("REMASTER_OOB_CAPTURE_23"))need(S9xWriteRemasterFrame(f->frame,path),"write structural base24 GPU fixture (legacy env name)");
  }
  for(int mode=0;mode<7;mode++) {
   auto f=std::make_unique<PlateauFixture>(1,0,0,0);
@@ -261,34 +305,26 @@ int main(int argc,char **argv) {
   if(mode==4)f->maps[(8192)+f->far*2]^=1; // overwritten actual producer
   f->run();RemasterLightingFieldCache cpu;cpu.update(f->frame,true);
   const auto px=f->frame.scenePixels[f->at(f->far)];
-  need(!cpu.height[f->at(f->far)*2+1],"unsupported/partial/overwritten source cannot fabricate absolute OOB geometry");
+  need(bool(cpu.height[f->at(f->far)*2+1])==(mode==3),"partial visibility limits joining, not the verified occurrence datum; invalid sources stay unresolved");
   if(mode<3)need(f->frame.tileInstances[px.instanceId-1].visualClaim.status==RemasterVisualClaimStatus::Unsupported,"unsupported source explicitly annotated, not silently solved");
   if(mode<2)need(RemasterFrameChannelResolver(f->frame).effective[px.instanceId-1].height[0]==19,"unsupported alternate/context authored channel is retained");
  }
  for(int mode=0;mode<4;mode++) {
   auto f=std::make_unique<PlateauFixture>(1,0,0,0);
-  if(mode==0)f->attrs.fill(1);
+  if(mode==0)f->removeWallBase();
   if(mode==1)f->local(0,true);
   if(mode==2)f->tiles[0][f->plateau].surface=C::Surface::Unknown;
   if(mode==3)f->tiles[0][f->plateau].stairSourceAmbiguous=true;
   f->run();const auto &i=f->frame.tileInstances[f->frame.scenePixels[f->at(f->far)].instanceId-1];
-   // Consistent edge samples alone do not validate modeled contact. Nonflat
-   // research publication is separately covered with an explicit opt-in.
-   need(!i.visualClaim.published,"default unvalidated nonflat/unknown/ambiguous must remain unresolved");
+   need(i.visualClaim.published==(mode!=0),"nonflat relief and absent/ambiguous neighbors cannot veto an independent sheet datum");
  }
-  { // Policy change: unequal accepted crests/floor identities are nonfatal; planes are not.
+  { // Adjacent overlap across BGs is not geometry ownership by itself.
   auto storage=std::make_unique<std::array<std::array<C::Placement,4096>,2>>();
   const C::Placement *tiles[]={(*storage)[0].data(),(*storage)[1].data()};
-  for(int i:{650,651,652})(*storage)[0][i].surface=oobSurface;
-  for(int mode=0;mode<4;mode++) {
-    auto values=S9xRemasterVisibleFace::outOfBoundsPlateaus(tiles,[&](int bg,int cell,int,int &h,int &o,int &p,int,int){
-    if(bg || (cell!=649 && cell!=653))return RemasterVisualClaimStatus::NotEvaluated;
-    h=23+(mode==1 && cell==653?8:0);o=10+(mode==2 && cell==653);p=mode==3 && cell==653;
-     return RemasterVisualClaimStatus::Solved;
-    },[](int,int,int,int,int){return true;});
-    for(int cell:{650,651,652})need(values[cell].status==(mode==3?RemasterVisualClaimStatus::Conflict:RemasterVisualClaimStatus::Solved),"minimum policy changes crest/owner agreement only, never plane validity");
-   if(!mode)need(values[652].base==23,"base16 local7 crest23 no additional increment");
-  }
+  for(int i:{650,651,652,660})(*storage)[0][i].surface=oobSurface;
+  (*storage)[1][651].surface=oobSurface;
+  const auto domains=S9xRemasterVisibleFace::roomBoundaryDomains(tiles,[](int a,int,int b,int,int){return a==b;});
+  need(domains[650]==domains[652] && domains[650]!=domains[660] && domains[650]!=domains[4096+651],"equal height never merges disconnected or overlapping domains");
  }
  { // Real classifier and publication cache, role-only metadata, opaque/transparent.
   auto maps=std::make_unique<std::array<uint8_t,16384>>();
@@ -319,6 +355,6 @@ int main(int argc,char **argv) {
  std::vector<uint8_t> bytes;
  need(S9xSerializeRemasterFrame(frame,bytes) && S9xDeserializeRemasterFrame(bytes,captured),"capture role roundtrip");
  need(captured.assetMetadata[0].tileRole==oobRole,"capture retains new role ID");
-  std::cout<<"PASS out-of-bounds production crest plateau, transforms, planes, authored origins and metadata/capture\n";
+  std::cout<<"PASS out-of-bounds production room datum, transforms, planes, authored origins and metadata/capture\n";
 }
 #endif

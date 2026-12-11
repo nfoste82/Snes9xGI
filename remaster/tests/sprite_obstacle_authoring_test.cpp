@@ -54,7 +54,7 @@ int main(int argc,char **argv)
 		size_t n=0;for(const auto &id:ids){auto &a=profile.assets[id];a.tileId=id;a.hasHeight=bool(n++%2);a.height.fill(23);a.hasNormals=true;a.normalXyz.fill(128);}
 		std::cout<<"Explicit TEST-ONLY partial local layers; no geometry approval or profile writes\n";
 	}
-	const bool restored=S9xRemasterRestoreSpriteObstacleSupport(argv[1],frame,profile);
+	const bool restored=S9xRemasterReconstructLegacySpriteObstacleSupport(argv[1],frame,profile);
 	for(const auto &group:profile.obstacleGroups)if(group.spriteAssembly) {
 		RemasterObstacleGroup completed;
 		if(S9xRemasterObstacleEditorCompleteSpriteFootprint(frame,group,completed)) {
@@ -132,12 +132,12 @@ int main(int argc,char **argv)
 	std::vector<uint8_t> encoded;assert(S9xSerializeRemasterFrame(frame,encoded));
 	RemasterFrame decoded;assert(S9xDeserializeRemasterFrame(encoded,decoded));
 	assert(!decoded.spriteObstacleSupport);
-	assert(S9xRemasterRestoreSpriteObstacleSupport(argv[1],decoded,profile));
+	assert(S9xRemasterReconstructLegacySpriteObstacleSupport(argv[1],decoded,profile));
 	S9xRemasterApplyProfileToFrame(profile,decoded);
 	S9xRemasterApplySpriteObstacles(decoded,profile,nullptr,nullptr,&d);
 	assert(d.resolvedAssemblies==1 && d.assemblies[0].base==assembly.base);
 	// No sidecars, no invented support, even after a formerly solved capture.
-	assert(!S9xRemasterRestoreSpriteObstacleSupport(std::string(argv[1])+".absent",decoded,profile));
+	assert(!S9xRemasterReconstructLegacySpriteObstacleSupport(std::string(argv[1])+".absent",decoded,profile));
 	S9xRemasterApplySpriteObstacles(decoded,profile,nullptr,nullptr,&d);
 	assert(!d.resolvedAssemblies);
 	std::cout<<"claimed pixels="<<claimed<<" height="<<height<<" normals="<<normals<<" missing local="<<missing

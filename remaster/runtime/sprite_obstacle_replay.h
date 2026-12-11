@@ -3,9 +3,27 @@
 #define _REMASTER_SPRITE_OBSTACLE_REPLAY_H_
 #include "remaster.h"
 
-inline bool S9xRemasterRestoreSpriteObstacleSupport(const std::string &path, RemasterFrame &frame,
+// Read the very same bytes that are checked against the sidecar. Do not reopen
+// the packet after parsing or bind support to a re-serialized mutable frame.
+inline bool S9xRemasterReadActorReplayFrame(const std::string &path,RemasterFrame &frame,
+	RemasterSpriteSupportPacket::Status &status)
+{
+	std::ifstream file(path,std::ios::binary);
+	if(!file)return false;
+	const std::vector<uint8_t> bytes{std::istreambuf_iterator<char>(file),{}};
+	if(file.bad() || !S9xDeserializeRemasterFrame(bytes,frame))return false;
+	status=RemasterSpriteSupportPacket::restore(path,bytes,frame);
+	return true;
+}
+
+// Explicit diagnostic only. This is a fresh solve from historical capture
+// inputs; it can never certify resident support or override a resident snapshot.
+inline bool S9xRemasterReconstructLegacySpriteObstacleSupport(const std::string &path, RemasterFrame &frame,
 	const RemasterProfile &profile)
 {
+	errno=0;
+	if(FILE *f=std::fopen((path+RemasterSpriteSupportPacket::suffix).c_str(),"rb")){std::fclose(f);return false;}
+	if(errno!=ENOENT)return false;
 	frame.spriteObstacleSupport.reset();
 	if(std::none_of(profile.obstacleGroups.begin(),profile.obstacleGroups.end(),
 		[](const RemasterObstacleGroup &g){return g.spriteAssembly;}))return false;

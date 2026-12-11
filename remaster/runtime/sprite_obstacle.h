@@ -57,7 +57,53 @@ struct RemasterSpriteObstacleSupport
 	RemasterDungeonFloorContext context;
 	std::array<Cell,8192> cells;
 	std::vector<HiddenChild> hiddenChildren;
+	std::unique_ptr<RemasterDungeonActorDatums> residentDatums;
+	std::array<uint8_t,8192> liveAttributes{};
+	bool liveAttributesAvailable=false;
+	// Nonzero only on disk restore. The editor validates structural profile
+	// compatibility before every metadata refresh of such a packet.
+	uint64_t restoredProfilePin=0;
+	// Live resident packets with occurrence overrides also need to reject an
+	// incompatible profile on paused sync. Compute only when such data exists.
+	bool hasOverrideProducerProfilePin=false;
+	uint64_t overrideProducerProfilePin=0;
 };
+
+// This is an evidence consistency pin, not authentication. Sprite-assembly
+// edits may change membership/Z without changing the frozen BG floor solve.
+inline uint64_t S9xRemasterSpriteSupportDigest(const uint8_t *p,size_t n)
+{
+	uint64_t h=UINT64_C(14695981039346656037);
+	while(n--)h=(h^*p++)*UINT64_C(1099511628211);
+	return h;
+}
+
+inline uint64_t S9xRemasterSpriteSupportProfilePin(const RemasterProfile &profile)
+{
+	auto structural=profile;
+	// Presentation controls do not affect contact ownership or the frozen base.
+	const RemasterProfile defaults;
+	S9xRemasterApplySceneSettings(structural,S9xRemasterGetSceneSettings(defaults));
+	structural.schemaVersion=41; // Same canonical encoding regardless of input schema.
+	structural.upperFloorHeight=profile.upperFloorHeight;
+	structural.areaLights.clear();
+	structural.areaSceneSettings.clear();
+	auto &groups=structural.obstacleGroups;
+	groups.erase(std::remove_if(groups.begin(),groups.end(),[](const auto &g){return g.spriteAssembly;}),groups.end());
+	std::string text;
+	std::vector<RemasterProfileDiagnostic> diagnostics;
+	return S9xRemasterSerializeProfile(structural,text,diagnostics,false) ?
+		S9xRemasterSpriteSupportDigest(reinterpret_cast<const uint8_t *>(text.data()),text.size()) : 0;
+}
+
+inline bool S9xRemasterSpriteSupportCompatible(const RemasterFrame &frame,const RemasterProfile &profile)
+{
+	const auto &s=frame.spriteObstacleSupport;
+	if(!s)return false;
+	if(!s->restoredProfilePin && !s->hasOverrideProducerProfilePin)return true;
+	const uint64_t pin=s->restoredProfilePin?s->restoredProfilePin:s->overrideProducerProfilePin;
+	return pin && s->context.roomIndex==frame.area.id && pin==S9xRemasterSpriteSupportProfilePin(profile);
+}
 
 // Requires runtime movement-floor diagnostics, not artwork offsets (which may
 // describe walls). Compiled legacy maps without this evidence remain unresolved.
@@ -76,21 +122,81 @@ inline void S9xRemasterApplySpriteObstacles(RemasterFrame &frame,const RemasterP
 	RemasterSpriteObstacleDiagnostics *diagnostics=nullptr)
 {
 	RemasterSpriteObstacleDiagnostics out;
+	const auto oldClaim=[](const RemasterFrameTileInstance &a) {
+		return a.source==RemasterSourceType::Object && a.geometryStatus==RemasterOccurrenceGeometryStatus::Resolved &&
+			a.placementTileRole==RemasterTileRole::Obstacle;
+	};
+	auto &parked=frame.parkedSpriteOverrides;
+	if(!parked.empty() && (context || map || !frame.spriteObstacleSupport ||
+		frame.parkedSpriteOverrideSupport.lock()!=frame.spriteObstacleSupport)) {
+		parked.clear();frame.parkedSpriteOverrideSupport.reset();
+	}
+	std::shared_ptr<RemasterSpriteObstacleSupport> freshSupport;
+	auto pinLocalProducer=[&] {
+		if(freshSupport && freshSupport->residentDatums && !freshSupport->hasOverrideProducerProfilePin) {
+			freshSupport->hasOverrideProducerProfilePin=true;
+			freshSupport->overrideProducerProfilePin=S9xRemasterSpriteSupportProfilePin(profile);
+		}
+	};
+	constexpr uint8_t normals=1,occlusion=2,fixedNormal=4;
+	auto unresolved=[&](size_t i,RemasterOccurrenceGeometryStatus status) {
+		auto &a=frame.tileInstances[i];
+		// Profile deletion, ambiguity, or an incompatible edit revokes the
+		// claim, not the byte-bound local data. Keep the exact presence/policy
+		// for undo on this packet; don't park anything from uncertified reopen.
+		if(oldClaim(a) && (a.hasPlacementNormals || a.hasPlacementOcclusion) && S9xRemasterValidOccurrenceGeometry(a) &&
+			frame.spriteObstacleSupport && frame.spriteObstacleSupport->residentDatums) {
+			pinLocalProducer();
+			frame.parkedSpriteOverrideSupport=frame.spriteObstacleSupport;
+			parked[i]=(a.hasPlacementNormals?normals:0) | (a.hasPlacementOcclusion?occlusion:0) |
+				(a.placementNormalIgnoreTileTransform?fixedNormal:0);
+		}
+		a.geometryStatus=status;a.heightOffset=0;a.placementTileRole=RemasterTileRole::Unknown;
+		// Inactive overrides retain their array bytes but must not supply geometry.
+		a.hasPlacementNormals=false;a.hasPlacementOcclusion=false;a.placementNormalIgnoreTileTransform=false;
+	};
+	// The wire-visible combination is this producer's positive ownership mark;
+	// other actor offsets do not publish an OBJ occurrence role of Obstacle.
+	// Revoke unvisited old claims as well as failed current candidates, while
+	// preserving local override flags on a successfully revalidated instance.
+	auto revokeOld=[&](size_t i){
+		if(oldClaim(frame.tileInstances[i]))unresolved(i,RemasterOccurrenceGeometryStatus::Unresolved);
+	};
 	std::set<RemasterTileContentId> identities;
 	for(const auto &g:profile.obstacleGroups)if(g.spriteAssembly)
 		for(const auto &m:g.members)identities.insert(m.tileId);
-	if(identities.empty()){if(diagnostics)*diagnostics=out;return;}
-	if(context && map && context->verifiedAlttpRom && context->indoors && !context->submodule &&
+	if(identities.empty()){
+		if(!context && !map)for(size_t i=0;i<frame.tileInstances.size();i++)revokeOld(i);
+		if(diagnostics)*diagnostics=out;
+		return;
+	}
+	if(context && map && context->verifiedAlttpRom && context->indoors &&
+		(!context->submodule || (context->roomActorDatums && S9xRemasterDungeonShutterHandler(*context))) &&
 		map->roomIndex==context->roomIndex && map->hasPlaneOffsets && map->roomDiagnostics) {
-		auto support=std::make_shared<RemasterSpriteObstacleSupport>();support->context=*context;
-		// These are invocation-local pointers; retained support never dereferences them.
-		auto &c=support->context;c.constructedMaps=nullptr;c.collisionAttributes=nullptr;c.graphics=nullptr;
-		c.movementCache=nullptr;
-		c.retainedOutgoingMaps=nullptr;
-		c.dungeonTemplateData=nullptr;c.placements=nullptr;c.supportRelations=nullptr;c.wallSupportRelations=nullptr;
+		auto support=std::make_shared<RemasterSpriteObstacleSupport>();
+		// Whitelist only the value-owned facts used by actor replay; never copy
+		// a borrowed EndFrame input or a complete room-construction context.
+		auto &c=support->context;const auto &src=*context;
+		c.verifiedAlttpRom=c.indoors=true;c.romIdentity=src.romIdentity;
+		c.roomIndex=src.roomIndex;c.previousRoomIndex=src.previousRoomIndex;
+		c.module=src.module;c.submodule=src.submodule;c.constructionPhase=src.constructionPhase;
+		c.savedModule=src.savedModule;c.roomTransitionFlags=src.roomTransitionFlags;c.collisionMode=src.collisionMode;
+		c.backgroundScrollX=src.backgroundScrollX;c.backgroundScrollY=src.backgroundScrollY;
+		c.actorScrollX=src.actorScrollX;c.actorScrollY=src.actorScrollY;
+		c.hasTerrainActors=src.hasTerrainActors;c.terrainOam=src.terrainOam;
+		c.hasObstacleActors=src.hasObstacleActors;c.obstacleActors=src.obstacleActors;
+		if(context->roomActorDatums && context->collisionAttributes) {
+			support->residentDatums=std::make_unique<RemasterDungeonActorDatums>(*context->roomActorDatums);
+			std::copy_n(context->collisionAttributes,8192,support->liveAttributes.begin());
+			support->liveAttributesAvailable=true;
+		}
 		for(size_t i=0;i<8192;i++) {
 			const auto &v=map->roomDiagnostics->cells[i];
-			support->cells[i]={v.floorId,v.floorBase,map->planeOffsets[i/4096][i%4096],v.planeObserved,v.wall,v.heightConflict,v.semanticFloorSupport};
+			const int plane=i/4096,cell=i%4096;
+			const int base=S9xRemasterDungeonActorDatum(*context,*map,plane,cell,true);
+			const auto *d=context->roomActorDatums?&context->roomActorDatums->floor[plane][cell]:nullptr;
+			support->cells[i]={v.floorId,d?d->base:v.floorBase,base,d?base!=255:v.planeObserved,v.wall,
+				d?d->status==RemasterDungeonDatumStatus::Conflict:v.heightConflict,v.semanticFloorSupport};
 		}
 		// Decode only wholly screen-clipped OAM children from the same complete
 		// VRAM/latched-OAM snapshot. They are identity evidence, never receivers.
@@ -127,11 +233,12 @@ inline void S9xRemasterApplySpriteObstacles(RemasterFrame &frame,const RemasterP
 				support->hiddenChildren.push_back({x,y,slot,{S9xRemasterHashTile(4,pixels),1,4},bool(o.flags&64),bool(o.flags&128)});
 			}
 		}
-		frame.spriteObstacleSupport=std::move(support);
+		frame.spriteObstacleSupport=support;
+		freshSupport=std::move(support);
 	} else if(context || map) frame.spriteObstacleSupport.reset();
 	// A null context/map is the paused/replay refresh contract. No snapshot means
 	// no support, never a Link-plane or base-zero fallback.
-	const auto support=frame.spriteObstacleSupport;
+	const auto support=(freshSupport || S9xRemasterSpriteSupportCompatible(frame,profile))?frame.spriteObstacleSupport:nullptr;
 	context=support?&support->context:nullptr;
 	struct Tile { int x,y; RemasterTileContentId id; bool h,v; std::vector<size_t> instances; int hiddenSlot=-1; };
 	using Key=std::tuple<int,int,RemasterTileContentId,bool,bool>;
@@ -246,13 +353,6 @@ inline void S9xRemasterApplySpriteObstacles(RemasterFrame &frame,const RemasterP
 		}
 	}
 	std::vector<bool> claimed(frame.tileInstances.size(),false);
-	auto unresolved=[&](RemasterFrameTileInstance &a,RemasterOccurrenceGeometryStatus status) {
-		a.geometryStatus=status;a.heightOffset=0;a.placementTileRole=RemasterTileRole::Unknown;
-		// Capture contract forbids active occurrence normal/occlusion overrides
-		// on unresolved geometry. Preserve array bytes, but explicitly deactivate
-		// these layers; a subsequent profile/context application must restore flags.
-		a.hasPlacementNormals=false;a.hasPlacementOcclusion=false;a.placementNormalIgnoreTileTransform=false;
-	};
 	for(const auto &c:claims) {
 		RemasterSpriteObstacleDiagnostics::Assembly d;
 		d.group=profile.obstacleGroups[c.group].name;d.x=c.x;d.y=c.y;d.transform=c.flip;d.members=c.tiles.size();
@@ -352,6 +452,13 @@ inline void S9xRemasterApplySpriteObstacles(RemasterFrame &frame,const RemasterP
 					const int cell=(((context->backgroundScrollY+y)&511)/8)*64+((context->backgroundScrollX+x)&511)/8;
 					if(!cells.insert(cell).second)continue;
 					const auto &v=support->cells[plane*4096+cell];
+					if(support->residentDatums && support->liveAttributesAvailable) {
+						const auto live=support->liveAttributes[plane*4096+cell];
+						if(live!=0 && live!=0x22)continue;
+						const auto &datum=support->residentDatums->floor[plane][cell];
+						if(datum.status==RemasterDungeonDatumStatus::Conflict){s.conflict=true;continue;}
+						if(datum.status!=RemasterDungeonDatumStatus::Solved)continue;
+					}
 					if(!v.observed || v.wall || v.component<0)continue;
 					if(v.conflict){s.conflict=true;continue;}
 					const int base=v.planeBase;
@@ -378,12 +485,22 @@ inline void S9xRemasterApplySpriteObstacles(RemasterFrame &frame,const RemasterP
 		}
 		for(size_t k=0;k<c.tiles.size();k++)for(size_t i:tiles[c.tiles[k]].instances) {
 			auto &a=frame.tileInstances[i];claimed[i]=true;d.instances++;
-			a.geometryStatus=d.status;
 			if(d.status==RemasterOccurrenceGeometryStatus::Resolved) {
+				a.geometryStatus=d.status;
 				a.placementTileRole=RemasterTileRole::Obstacle;
 				const int64_t offset=int64_t(d.base)+int64_t(c.z[k])*8;
 				a.heightOffset=int32_t(offset); // whole-assembly range checked above
-			} else unresolved(a,d.status);
+				if(a.hasPlacementNormals || a.hasPlacementOcclusion)pinLocalProducer();
+				// Only this invocation's positive support proof can activate local
+				// overrides. No parked height offset, role, or owner is restored.
+				const auto saved=parked.find(i);
+				if(saved!=parked.end()) {
+					a.hasPlacementNormals=bool(saved->second & normals);
+					a.hasPlacementOcclusion=bool(saved->second & occlusion);
+					a.placementNormalIgnoreTileTransform=bool(saved->second & fixedNormal);
+					parked.erase(saved);
+				}
+			} else unresolved(i,d.status);
 			// Never replace placementHeight, asset height, normals or occlusion.
 		}
 		out.matchedAssemblies++;
@@ -392,9 +509,10 @@ inline void S9xRemasterApplySpriteObstacles(RemasterFrame &frame,const RemasterP
 		else out.unresolvedAssemblies++;
 		out.assemblies.push_back(std::move(d));
 	}
-	for(size_t i=0;i<seen.size();i++)if(seen[i]) {
-		if(claimed[i])out.claimedInstances++;
-		else {out.unclaimedInstances++;unresolved(frame.tileInstances[i],RemasterOccurrenceGeometryStatus::Unresolved);}
+	for(size_t i=0;i<seen.size();i++) {
+		if(!seen[i])revokeOld(i);
+		else if(claimed[i])out.claimedInstances++;
+		else {out.unclaimedInstances++;unresolved(i,RemasterOccurrenceGeometryStatus::Unresolved);}
 	}
 	if(const char *path=std::getenv("S9X_REMASTER_SPRITE_OBSTACLE_TRACE")) {
 		std::ofstream trace(path,std::ios::app);

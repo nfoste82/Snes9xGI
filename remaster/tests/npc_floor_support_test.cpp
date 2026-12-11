@@ -106,7 +106,7 @@ int main(int argc,char **argv)
 		RemasterFrame f;assert(S9xReadRemasterFrame(argv[1],f));
 		RemasterProfile p;std::vector<RemasterProfileDiagnostic> errors;
 		assert(S9xRemasterLoadProfile(std::string(argv[1])+".profile.toml",p,errors));
-		assert(S9xRemasterRestoreSpriteObstacleSupport(argv[1],f,p));
+		assert(S9xRemasterReconstructLegacySpriteObstacleSupport(argv[1],f,p));
 		auto support=f.spriteObstacleSupport;
 		auto map=std::make_unique<RemasterDungeonHeightMap>();
 		map->roomIndex=support->context.roomIndex;map->hasPlaneOffsets=true;

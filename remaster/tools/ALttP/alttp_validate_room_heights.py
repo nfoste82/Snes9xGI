@@ -7,6 +7,8 @@ import argparse
 import hashlib
 import html
 import json
+import math
+from collections import Counter
 from pathlib import Path
 import struct
 import tomllib
@@ -18,6 +20,152 @@ from alttp_height_samples import valid_heights
 SIZE = 64
 UNKNOWN = 255
 DIRS = ((0, -1, "north"), (0, 1, "south"), (-1, 0, "west"), (1, 0, "east"))
+
+
+def audit_current_observations(data: dict) -> dict:
+    """Check exporter consistency, not independent visual ownership or room coverage."""
+    def require(ok, reason):
+        if not ok:
+            raise ValueError(f'current observations: {reason}')
+
+    require(isinstance(data, dict) and data.get('format') == 'finalized-dungeon-observation-v1',
+            'resident solution missing finalized raster/field evidence')
+    w, h = data['width'], data['height']
+    require(0 < w <= 1024 and 0 < h <= 1024, 'invalid viewport')
+    count = w * h
+    alttp = data['alttp']
+    require(alttp in (0,1) and data['out_of_bounds_role']==11, 'invalid selector scope')
+    occurrences = data['instances']
+    for a in occurrences:
+        for name, length in [('local_height',64), ('terrain_height',64), ('local_normal',192),
+                             ('local_occlusion',64), ('inspector_effective',64)]:
+            values = a[name]
+            require(values is None or len(values) == length and all(math.isfinite(v) for v in values), name)
+        require(a['occurrence_status'] in range(4), 'unknown occurrence status')
+        for bit, key in ((0,'local_height'),(1,'local_normal'),(2,'local_occlusion'),(5,'doorframe_mask')):
+            require(bool(a['channel_presence'] & (1<<bit)) == (a.get(key) is not None), 'invalid channel presence')
+        require(0 <= a['channel_presence'] <= 127 and bool(a['channel_presence'] & 64)==bool(a['role']), 'invalid channel mask')
+        require((a['local_height'] is None) == (a['local_height_source']=='missing'), 'height presence/source mismatch')
+        require((a['local_normal'] is None) == (a['local_normal_source']=='missing'), 'normal presence/source mismatch')
+        if a['inspector_effective'] is not None:
+            require(a['occurrence_status'] not in (2,3) and a['inspector_effective'] ==
+                    [a['offset'] + z for z in (a['local_height'] or [0]*64)], 'inconsistent inspector overlay')
+
+    def occurrence(ref):
+        i, p, owner = ref
+        require(0 <= i <= len(occurrences) and (not i or 0 <= p < 64) and 0 <= owner < 2**32,
+                'invalid raster or donor reference')
+        return occurrences[i-1] if i else None
+
+    names = ('stock_main','stock_sub','scene','main_bg1','main_bg2','sub_bg1','sub_bg2')
+    observed = [data['rasters'][name] for name in names]
+    depth = data['observed_bg_depth']
+    require(len(depth)==4 and all(r is None or len(r)==count and all(0<=v<=255 for v in r) for r in depth), 'invalid BG depth')
+    rasters = {}
+    for name in ('stock_main','stock_sub','scene','main_bg1','main_bg2','sub_bg1','sub_bg2'):
+        rows = data['rasters'][name]
+        require(rows is None or len(rows)==count, f'{name} incomplete viewport')
+        if rows is None:
+            rasters[name] = dict(status='unobserved', pixels=count)
+            continue
+        present = sum(occurrence(r) is not None for r in rows)
+        rasters[name] = dict(status='observed', pixels=count, instance_samples=present, no_instance=count-present)
+
+    empty = [0,255,0xffffffff]
+    def selection(i, use_scene):
+        main,sub,scene,*bg = (rows[i] if rows is not None else empty for rows in observed)
+        if not use_scene:
+            scene=main
+        valid=lambda ref: bool(ref[0])
+        get=lambda ref: occurrences[ref[0]-1]
+        hud=alttp and main[2]>>16==0x0202
+        visible=main if valid(main) and not hud else sub if valid(sub) and (not hud or use_scene) else scene
+        if hud and not use_scene:
+            visible=main
+        if hud and use_scene and observed[3] is not None and observed[4] is not None and depth[0] is not None and depth[1] is not None:
+            a,b=bg[:2]
+            if valid(a) or valid(b):
+                visible=a if valid(a) and (not valid(b) or depth[0][i]>=depth[1][i]) else b
+        def clone(a,b):
+            if not valid(a) or not valid(b) or a[1:]!=b[1:]: return False
+            x,y=get(a),get(b)
+            return all(x[k]==y[k] for k in ('source','index','hash','tile_id')) and x['word_inputs'][4:]==y['word_inputs'][4:]
+        if use_scene and clone(visible,scene): visible=scene
+        def world_bg(ref):
+            return valid(ref) and (a:=get(ref))['source']==2 and a['index']<2 and ref[2]>>16==0x0200+a['index']
+        source = get(visible) if valid(visible) else None
+        peer=empty
+        if world_bg(visible):
+            peer=next((r for r in (main,sub,scene,*bg) if world_bg(r) and get(r)['index']!=source['index']),empty)
+        if use_scene and clone(peer,scene): peer=scene
+        floor=(alttp and world_bg(visible) and source['occurrence_status'] not in (2,3) and
+               source['floor_support']!=255 and source['floor_support']==source['offset'])
+        terminal=source is not None and source['role']==11
+        terminal_unknown=terminal and not (source['claim'][3] and (int(source['claim'][4],16)>>visible[1])&1)
+        donors=[]
+        for ch in range(7):
+            r=empty
+            if not (terminal_unknown and ch==0):
+                if (source and source['channel_presence'] & (1<<ch)) or (floor and ch==0): r=visible
+                elif not ((floor and ch in (1,2)) or (terminal and ch<=2)) and valid(peer) and get(peer)['channel_presence'] & (1<<ch): r=peer
+            donors.append(r)
+        return visible,donors
+
+    require(data['channels']==['height','normals','occlusion','emission','material','doorframe','role'], 'unexpected channel order')
+    fields = {}
+    for name in ('stock','scene'):
+        rows = data['fields'][name]
+        require((rows is None) == (rasters['stock_main' if name=='stock' else 'scene']['status']=='unobserved'),
+                f'{name} availability mismatch')
+        if rows is None:
+            fields[name] = dict(status='unobserved', pixels=count)
+            continue
+        require(len(rows)==count, f'{name} incomplete field')
+        tally = Counter()
+        for idx, row in enumerate(rows):
+            visible, donors, height, known, fallback, mask, mask_present, nx, ny, nz, normal, semantic, opposite = row
+            require(len(donors)==7 and all(v in (0,1) for v in (known,fallback,normal,semantic,opposite)),
+                    f'{name} invalid flags/channels at {idx}')
+            expected_visible, expected_donors = selection(idx, name=='scene')
+            same_ref=lambda a,b: a==b if a[0] or b[0] else True
+            require(same_ref(visible,expected_visible), f'{name} visible selection mismatch at {idx}')
+            require(all(same_ref(a,b) for a,b in zip(donors,expected_donors)), f'{name} donor selection mismatch at {idx}')
+            v = occurrence(visible)
+            sources = [occurrence(ref) for ref in donors]
+            a = sources[0] or v
+            px = (donors[0] if sources[0] else visible)[1]
+            require(0<=mask<=255 and mask_present in (0,255) and all(math.isfinite(x) for x in (nx,ny,nz)),
+                    f'{name} invalid normal/occlusion at {idx}')
+            if height is None:
+                require(not known, f'{name} missing sample marked known at {idx}')
+                tally['conflict' if a and a['occurrence_status']==3 else 'unknown'] += 1
+                continue
+            require(math.isfinite(height) and (a is None or a['occurrence_status'] not in (2,3)),
+                    f'{name} unresolved/nonfinite effective height at {idx}')
+            if a:
+                local = a['local_height']
+                expected = a['offset'] + (local[px] if local is not None else 0)
+                terrain = a['terrain_height']
+                if terrain is not None:
+                    _,_,_,_,hf,vf = a['word_inputs']
+                    expected += terrain[(7-px//8 if vf else px//8)*8 + (7-px%8 if hf else px%8)]
+                require(math.isclose(height,expected,rel_tol=1e-6,abs_tol=0.001), f'{name} effective height mismatch at {idx}')
+                tally['local_'+a['local_height_source'] if local is not None else 'no_local_relief'] += 1
+                if local is not None and local[px]==0:
+                    tally['explicit_zero_local'] += 1
+                if a['claim'][0]==3 and (int(a['claim'][4],16)>>px)&1:
+                    tally['physical_height_with_conflicted_visual_claim'] += 1
+            if sources[2] and mask_present:
+                arr = sources[2]['local_occlusion']
+                require(arr is not None and mask == arr[donors[2][1]], f'{name} wrong resolved occlusion at {idx}')
+            tally['provisional_ground' if fallback else 'available_payload'] += 1
+            tally['participating_known'] += bool(known)
+            tally['semantic_normals'] += bool(semantic)
+        fields[name] = dict(status='observed', pixels=count, counts=dict(tally))
+    return dict(scope='finalized viewport only, no gameplay-plane attribution',
+                outside_viewport='unobserved', normals='CPU field inputs before implicit mesh-normal reconstruction',
+                verification='field/raster consistency only; not independent visual coverage approval',
+                viewport=[w,h], rasters=rasters, fields=fields)
 
 
 def load_height_map(path: Path, room: int) -> list[int] | dict:
@@ -775,6 +923,69 @@ def directional_seams(records, snapshot, attributes, profile):
             'missing':sum(counts.get(s,0) for s in ('missing_local_source','missing_placement_base','unresolved_contact_ownership'))}
 
 
+def _label_resident_expected(value):
+    """These audits use the room graph/placement inventory, not raster fields."""
+    if isinstance(value, list):
+        for item in value: _label_resident_expected(item)
+    elif isinstance(value, dict):
+        for key in ('effective_min','effective_max'):
+            if key in value: value['expected_'+key] = value.pop(key)
+        for item in value.values(): _label_resident_expected(item)
+
+
+def _audit_resident_fallbacks(fallbacks, elevation, room):
+    data=elevation.get('current_observations') or {}
+    candidate_keys={(1,p['x'],p['y']) for p in fallbacks}
+    inventory={(r['layer'],r['plane'],r['x'],r['y']):r for r in elevation.get('directional_geometry',[])
+               if (r['layer'],r['x'],r['y']) in candidate_keys}
+    observed={}
+    for mode, fields in data.get('fields',{}).items():
+        for v, donors, z, known, provisional, *_ in fields or ():
+            i,px,_=v
+            if not i: continue
+            a=data['instances'][i-1]
+            loc=a.get('bound_location')
+            if loc and loc[0]==room and tuple(loc[1:]) in candidate_keys:
+                observed.setdefault((mode,*loc[1:]),[]).append((a,px,z,bool(known and not provisional and donors[0]==v)))
+    for p in fallbacks:
+        x,y=p['x'],p['y'];r=inventory.get((1,p['planes'][0],x,y))
+        p['current_effective_status']='no_current_ramp_evidence'
+        if not r: continue
+        p['runtime_attachment']={k:r[k] for k in ('current_status','current_offset','fallback_directions') if k in r}
+        if r.get('current_status') in (2,3):
+            p['current_effective_status']='runtime_conflict' if r['current_status']==3 else 'runtime_unresolved'
+            continue
+        bits=sum(1<<i for i,(_,_,name) in enumerate(DIRS) if name in p['displayed_directions'])
+        if r.get('current_offset')!=p['floor_base'] or r.get('fallback_directions')!=bits:
+            continue
+        p['current_effective_status']='unobserved_or_unvalidated_ramp'
+        ink=int(r['opaque_mask'],16)
+        if not ink: continue
+        modes={}
+        for mode in data.get('fields',{}):
+            samples=observed.get((mode,1,x,y),[])
+            if not samples: continue
+            seen=set(); consistent=True
+            for a,px,z,known in samples:
+                number,_,palette,priority,hf,vf=a['word_inputs']
+                word=number|(palette<<10)|(priority<<13)|(hf<<14)|(vf<<15)
+                expected=p['floor_base']+p['local_height'][px]
+                if not (known and z is not None and abs(z-expected)<0.001 and (ink>>px)&1 and
+                        a['source']==2 and a['index']==1 and a['occurrence_status'] not in (2,3) and
+                        a['offset']==p['floor_base'] and a['local_height_source']=='placement' and
+                        word==r['current_word'] and int(a['hash'],16)==int(r['current_hash'],16) and
+                        a['local_height']==p['local_height'] and not a['claim'][3]):
+                    consistent=False;break
+                seen.add(px)
+            if consistent and len(seen)==ink.bit_count():
+                modes[mode]={'minimum':min(p['floor_base']+p['local_height'][px] for px in seen),
+                             'maximum':max(p['floor_base']+p['local_height'][px] for px in seen),
+                             'canonical_ink_samples':len(seen)}
+        if modes:
+            p['current_effective_status']='attested_raster_ramp'
+            p['current_effective_by_raster']=modes
+
+
 def validate(graph: dict, rise: int, height_map: list[int] | None = None,
              *, snapshot: RoomSnapshot | None = None, attributes: tuple[bytes, bytes] | None = None,
              profile: dict | None = None) -> dict:
@@ -815,6 +1026,14 @@ def validate(graph: dict, rise: int, height_map: list[int] | None = None,
                 map_mismatches.append([index % SIZE, index // SIZE, expected_value, actual])
     supports = [p for p in placements if p["kind"] == "walkable_support"]
     fallbacks = [p for p in placements if p["kind"] == "collidable_fallback"]
+    resident=elevation.get('pipeline')=='resident production EndFrame'
+    if resident:
+        _audit_resident_fallbacks(fallbacks,elevation,graph.get('room_id'))
+        _label_resident_expected(placements)
+        _label_resident_expected(authored)
+        for p in placements:
+            p.setdefault('current_effective_status','not_plane_attributed')
+    valid_fallbacks=sum(p.get('current_effective_status')=='attested_raster_ramp' for p in fallbacks) if resident else len(fallbacks)
     conflicts = list(elevation.get("conflicting_components", [])) + fallback_conflicts
     if elevation.get("mixed_floor_conflicts", 0):
         conflicts.append({"kind": "mixed_floor_support", "count": elevation["mixed_floor_conflicts"]})
@@ -830,7 +1049,7 @@ def validate(graph: dict, rise: int, height_map: list[int] | None = None,
     seams = directional_seams(elevation.get('directional_geometry',[]),snapshot,attributes,profile)
     success = (not missing and not conflicts and not unresolved and not map_missing and
                not map_mismatches and not unknown_walls and not elevation.get("mixed_floor_unknown", 0) and
-               not seams['conflicts'] and not seams['missing'])
+               not seams['conflicts'] and not seams['missing'] and valid_fallbacks==len(fallbacks))
     if authored is not None:
         success &= authored['success']
     return {"format": "alttp-room-height-validation-v2", "room_id": graph.get("room_id"),
@@ -839,8 +1058,13 @@ def validate(graph: dict, rise: int, height_map: list[int] | None = None,
             "required_walkable_placements": sum(meta["per_plane_walkable_denominator"]),
             "valid_walkable_placements": len(supports), "missing_placements": missing,
             "required_fallback_placements": len(fallbacks) + len(fallback_conflicts),
-            "valid_fallback_placements": len(fallbacks), "fallback_conflicts": fallback_conflicts,
-             "effective_height_placements": len(placements), "placements": placements,
+            "valid_fallback_placements": valid_fallbacks, "fallback_conflicts": fallback_conflicts,
+            **({'expected_fallback_placements':len(fallbacks), 'unvalidated_fallback_placements':len(fallbacks)-valid_fallbacks,
+                'walkable_scope':'structural movement support, not raster coverage',
+                'expected_geometry_placements':len(placements), 'effective_height_placements':valid_fallbacks,
+                'effective_height_scope':'only completely attested fallback ink; other placements not plane-attributed'}
+               if resident else {'effective_height_placements':len(placements)}),
+             "placements": placements,
              "mixed_floor_unknown": elevation.get("mixed_floor_unknown", 0),
              "mixed_floor_conflicts": elevation.get("mixed_floor_conflicts", 0),
              "mixed_floor_placements": elevation.get("mixed_floor_placements", []),
@@ -865,6 +1089,7 @@ def audit_authored_floor_placements(solution, snapshot, attributes, profile):
     """
     assets = {a['tile_hash']: a for a in profile.get('assets', [])}
     placements = []
+    resident = solution.get('pipeline') == 'resident production EndFrame'
     counts = [[dict(required=0, solved=0, missing=0) for _ in range(2)] for _ in range(2)]
     for r in solution.get('directional_geometry', []):
         layer, plane, x, y = (r[k] for k in ('layer', 'plane', 'x', 'y'))
@@ -873,21 +1098,32 @@ def audit_authored_floor_placements(solution, snapshot, attributes, profile):
         if asset.get('tile_role') != 'floor' or attributes[plane][y * SIZE + x] != 0:
             continue
         local, base = asset.get('height'), r.get('base', UNKNOWN)
+        datum = r.get('initial_surface') if resident else None
+        if resident:
+            base = datum[1] if datum and datum[0] == 1 else UNKNOWN
         valid_local = isinstance(local, list) and len(local) == 64
         solved = base != UNKNOWN and valid_local
         counts[layer][plane]['required'] += 1
         counts[layer][plane]['solved' if solved else 'missing'] += 1
-        placements.append(dict(layer=layer, plane=plane, x=x, y=y, tile_hash=cell.tile_hash,
+        claim = dict(layer=layer, plane=plane, x=x, y=y, tile_hash=cell.tile_hash,
                                floor_base=base, local_source='authored_asset' if valid_local else 'missing',
                                local_min=min(local) if valid_local else None,
                                local_max=max(local) if valid_local else None,
-                               effective_min=base + min(local) if solved else None,
-                               effective_max=base + max(local) if solved else None,
                                fallback_directions=r.get('fallback_directions', 0),
                                hflip=bool(cell.word & 0x4000), vflip=bool(cell.word & 0x8000),
-                               status='solved_runtime_base' if solved else 'missing'))
+                               status=('solved_structural_base' if resident else 'solved_runtime_base') if solved else 'missing')
+        local_range = dict(minimum=base + min(local), maximum=base + max(local)) if solved else None
+        if resident:
+            claim['structural_plus_default_local'] = local_range
+            claim['current_effective_status'] = 'not_plane_attributed'
+            claim['structural_surface'] = datum
+        else:
+            claim['effective_min'] = local_range['minimum'] if solved else None
+            claim['effective_max'] = local_range['maximum'] if solved else None
+        placements.append(claim)
     return dict(scope='both complete BG layers and gameplay planes; authored floor role with ordinary collision',
-                evidence='runtime base claims plus independent pinned local sources; not movement or independent ownership approval; conflicts retained in main report',
+                evidence=('structural plane claims plus pinned default local relief; not current raster output' if resident else
+                          'runtime base claims plus independent pinned local sources; not movement or independent ownership approval; conflicts retained in main report'),
                 per_layer_plane=counts, placements=placements)
 
 
@@ -1338,9 +1574,21 @@ def main() -> int:
             profile = migrate_profile(tomllib.load(source))
         if args.runtime_solution:
             solution = json.loads(args.runtime_solution.read_text())
+            if solution.get('pipeline') == 'resident production EndFrame':
+                current = audit_current_observations(solution.get('current_observations'))
+                current['artifact'] = str(args.runtime_solution)
             inventory = solution.get('directional_geometry',[])
-            if len(inventory) != 16384 or len({(r['layer'],r['plane'],r['x'],r['y']) for r in inventory}) != 16384:
+            keys = {(r['layer'],r['plane'],r['x'],r['y']) for r in inventory}
+            expected_keys = {(b,p,x,y) for b in range(2) for p in range(2) for y in range(SIZE) for x in range(SIZE)}
+            if len(inventory) != 16384 or keys != expected_keys:
                 raise ValueError('runtime directional geometry requires both complete BG layers and both planes')
+            if solution.get('pipeline') == 'resident production EndFrame':
+                for record in inventory:
+                    for key in ('initial_floor','initial_surface'):
+                        datum = record.get(key)
+                        if (not isinstance(datum,list) or len(datum)!=3 or any(type(v) is not int for v in datum)
+                            or datum[0] not in range(4) or (datum[0]==1)!=(datum[1]!=UNKNOWN)):
+                            raise ValueError(f'invalid resident structural datum: {key}')
             if solution.get("format") != "alttp-runtime-room-heights-v1" or solution.get("room_id") != room:
                 raise ValueError("runtime solution room/format mismatch")
             if solution.get("link_xy") != state.get("link_xy") or solution.get("plane") != state.get("plane"):
@@ -1371,6 +1619,8 @@ def main() -> int:
         # collision-body contacts instead of trusting runtime assembly claims.
         if args.runtime_solution:
             report['authored_floor_coverage'] = audit_authored_floor_placements(solution, snapshot, attributes, profile)
+            if solution.get('pipeline') == 'resident production EndFrame':
+                report['current_rendered_observations'] = current
             report['diagonal_sources'] = [dict(layer=l,x=x,y=y,**proof)
                                           for l, layer_proofs in enumerate(proofs)
                                           for (x,y),proof in sorted(layer_proofs.items())]
@@ -1408,6 +1658,11 @@ def main() -> int:
                 report['success'] = False
             if any(report['persistent_support']['missing']):
                 report['success'] = False
+            if solution.get('pipeline') == 'resident production EndFrame':
+                for key in ('doorframes','stair_attachments','mixed_floor_placements'):
+                    _label_resident_expected(report[key])
+                for key in ('doorframes','stair_attachments','directional_wall_continuity'):
+                    report[key]['scope']='complete-room structure and placement claims, not observed current pixel heights'
         if args.rom:
             report['template_evidence']={'rom_sha256':hashlib.sha256(rom).hexdigest(),
                 'source_table_snes_address':'80:9b52','perimeter_template_offsets':[0x2c8,0x2d8,0x2e8,0x2f8],

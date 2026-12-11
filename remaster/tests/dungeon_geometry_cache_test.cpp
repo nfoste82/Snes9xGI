@@ -60,7 +60,7 @@ int main(){try {
   c.submodule=2;c.constructionPhase=0;
   check(!S9xRemasterDungeonHeightInputsPublishable(c,7),"partial supertile accepted");
   c.submodule=5;run();
-  check(S9xRemasterDungeonHeightInputsPublishable(c,7),"post-subtile shutter reset");
+  check(!S9xRemasterDungeonHeightInputsPublishable(c,7),"post-subtile handler needs an independent EndFrame lifetime proof");
   c.submodule=0;c.constructionPhase=0;run();
   // Default-identical identities are NOT interchangeable when occurrence-local
   // context activation or facing/flip capability differs. Exercise both

@@ -7,19 +7,10 @@
 #undef main
 int main(int argc,char **argv) {
  const int rc=pinnedReplayMain(argc,argv);if(rc)return rc;
- const auto &s=S9xRemasterState();const auto &cache=*s.visibleFaceTemplateCache;
- std::ofstream events(std::string(argv[2])+".oob-events.jsonl");
- for(const auto &e:cache.diagnosticPlateaus)
-  events<<"["<<e.kind<<','<<e.component<<','<<e.a<<','<<e.b<<','<<e.d<<','<<e.status<<','<<e.height<<','<<e.owner<<','<<e.plane<<"]\n";
-#ifdef REMASTER_OOB_CREST_RANGE_DIAGNOSTICS
- std::ofstream ranges(std::string(argv[2])+".oob-ranges.jsonl");
- for(const auto &e:cache.diagnosticPlateaus)if(e.kind==3)
-  ranges<<'['<<e.component<<','<<e.a<<','<<e.crestMin<<','<<e.crestMax<<','<<e.crestCount<<"]\n";
-#endif
- std::ofstream terminals(std::string(argv[2])+".oob-terminals.jsonl");
- for(const auto &e:cache.diagnosticTerminals) {
-  terminals<<'[';for(size_t k=0;k<e.size();k++){if(k)terminals<<',';terminals<<e[k];}terminals<<"]\n";
- }
+ const auto &s=S9xRemasterState();const auto &cache=s.staticRoomScene?s.staticRoomScene->faces:*s.visibleFaceTemplateCache;
+ const auto &datum=cache.diagnosticBoundary;
+ std::ofstream boundary(std::string(argv[2])+".oob-datum.jsonl");
+ boundary<<"["<<int(datum.status)<<','<<datum.base<<','<<datum.wall<<','<<datum.plane<<','<<datum.wallBase<<','<<datum.walls<<','<<datum.sheets<<"]\n";
  std::ofstream joins(std::string(argv[2])+".oob-joins.jsonl");
  for(const auto &e:cache.diagnosticSheetJoins) {
   joins<<'[';for(size_t k=0;k<e.size();k++){if(k)joins<<',';joins<<e[k];}joins<<"]\n";
@@ -42,38 +33,22 @@ int main(int argc,char **argv) {
    <<",\"height\":[";
   for(int k=0;k<64;k++){if(k)cells<<',';cells<<t.height[k];}cells<<"]}\n";
   }
-  if(std::getenv("REMASTER_OOB_ASSERT_MINIMUM")) {
-    // Independent oracle: reduce every actual transformed absolute band sample,
-    // not the callback's reduced output or the sheet's published base.
-    std::map<int,int> minimum,maximum,counts;
-    for(const auto &e:cache.diagnosticPlateaus)if(e.kind==1 && e.status==int(RemasterVisualClaimStatus::Solved)) {
-     auto terminal=std::find_if(cache.diagnosticTerminals.begin(),cache.diagnosticTerminals.end(),[&](const auto &t){return t[0]*4096+t[1]==e.b && t[2]*4096+t[3]==e.a && t[4]==(e.d^1);});
-     check(terminal!=cache.diagnosticTerminals.end() && (*terminal)[21]==8,"full actual validated edge ledger");
-     if(!counts[e.component]++)minimum[e.component]=INT_MAX,maximum[e.component]=INT_MIN;
-     for(int k=24;k<32;k++){minimum[e.component]=std::min(minimum[e.component],int((*terminal)[k]));maximum[e.component]=std::max(maximum[e.component],int((*terminal)[k]));}
-   }
-   RemasterFrame packet;check(S9xReadRemasterFrame(std::string(argv[2])+".s9xrmf",packet),"minimum packet");
+  if(const char *expected=std::getenv("REMASTER_OOB_EXPECT_BASE")) {
+   const int base=std::stoi(expected);
+   check(datum.status==RemasterVisualClaimStatus::Solved && datum.base==base && datum.wallBase+8==base,"complete room structural max +8");
+   RemasterFrame packet;check(S9xReadRemasterFrame(std::string(argv[2])+".s9xrmf",packet),"replayed packet");
    RemasterFrameChannelResolver channels(packet);RemasterLightingFieldCache cpu;cpu.update(packet,true);
-   size_t solved=0,unknown=0,selected=0;bool discrepancy=false;
-   for(const auto &e:cache.diagnosticPlateaus)if(e.kind==3) {
-    if(counts[e.component]) {
-     const auto &t=(e.a/4096?*s.dungeonRetainedBg2:*s.dungeonRetainedBg1)[e.a%4096];
-      check(e.status==int(RemasterVisualClaimStatus::Solved),"independently accepted compatible edge samples must solve");
-     check(e.height+(t.hasHeight?t.height[0]:0)==minimum[e.component],"minimum absolute before local origin");++solved;
-     discrepancy|=minimum[e.component]!=maximum[e.component];
-    } else {check(e.status==int(RemasterVisualClaimStatus::Unanchored),"unanchored role cells stay unknown");++unknown;}
+   size_t selected=0;
+   for(size_t at=0;at<packet.mainPixels.size();at++) {
+    const auto px=S9xRemasterSelectVisibleOccurrence(packet,at,true,true);if(!px.instanceId)continue;
+    const auto &m=channels.effective[px.instanceId-1];if(m.tileRole!=RemasterTileRole::OutOfBounds)continue;
+    const auto &i=packet.tileInstances[px.instanceId-1];
+    check(i.visualClaim.published && i.heightOffset==base,"selected serialized OOB base");
+    check(cpu.samples[at].known && std::abs(cpu.height[at*2]-S9xRemasterSignedHeightField(base,m.height[px.tilePixel]))<1e-6,"actual CPU height including local relief");
+    ++selected;
    }
-   for(size_t at=0;at<packet.scenePixels.size();at++) {
-    const auto px=packet.scenePixels[at];if(!px.instanceId)continue;const auto &inst=packet.tileInstances[px.instanceId-1];
-    if(inst.visualClaim.status!=RemasterVisualClaimStatus::Solved || channels.effective[px.instanceId-1].tileRole!=RemasterTileRole::OutOfBounds)continue;
-    const auto &m=channels.effective[px.instanceId-1];int component=inst.visualClaim.component;
-    check(counts[component] && inst.visualClaim.published,"selected solved minimum has independent terminals");
-    check(inst.heightOffset+m.height[px.tilePixel]==minimum[component],"actual serialized local/base minimum");
-    check(cpu.samples[at].known && std::abs(cpu.height[at*2]-minimum[component]/255.f)<1e-6,"actual CPU selected minimum");++selected;
-   }
-   check(discrepancy && solved && unknown && selected,"real unequal/anchored/unanchored denominators");
-   std::cout<<"PASS actual terminal-derived minimum: solved="<<solved<<" unanchored="<<unknown<<" selected="<<selected<<'\n';
-   for(auto [component,h]:minimum)std::cout<<"component="<<component<<" min="<<h<<" max="<<maximum[component]<<" callbacks="<<counts[component]<<'\n';
+   check(selected>0,"selected OOB denominator");
+   std::cout<<"PASS actual room datum: placements="<<datum.sheets<<" selected="<<selected<<" base="<<base<<'\n';
   }
   return 0;
 }

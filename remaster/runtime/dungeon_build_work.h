@@ -9,6 +9,7 @@ struct RemasterDungeonBuildWork {
 	double ms[16]={}; uint64_t calls[16]={},allocations[16]={},bytes[16]={};
 	int active=0;
 	uint64_t decodedTiles=0,normalSamples=0,movementNodes=0,movementHits=0,graphNodes=0,graphEdges=0;
+	uint64_t diagonalStripOrigins=0,diagonalTerminalNeighborProbes=0,diagonalCapOrigins=0;
 };
 inline RemasterDungeonBuildWork &S9xRemasterDungeonBuildWork(){static RemasterDungeonBuildWork w;return w;}
 struct RemasterDungeonBuildPhase {

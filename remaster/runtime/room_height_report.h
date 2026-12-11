@@ -2,6 +2,7 @@
 #define S9X_REMASTER_ROOM_HEIGHT_REPORT_H
 
 #include "lighting_field_cache.h"
+#include "dungeon_room_structure.h"
 
 // Called once on the producer with current, complete WRAM/VRAM evidence.
 // The output owns everything the browser needs; it does not borrow game RAM.
@@ -12,7 +13,8 @@ inline std::string S9xRemasterRoomHeightReport(const RemasterRoomHeightTrace::Tr
 	const RemasterStaticRoomScene *scene,uint32_t frame,bool reviewMapActive,
 	const std::map<RemasterTileContentId,RemasterTileRole> &annotationRoles,
 	const RemasterFrame *capturedViewport,const std::array<int,4> *scrollX,const std::array<int,4> *scrollY,
-	const std::array<int,4> *roomComposition)
+	const std::array<int,4> *roomComposition,const S9xRemasterVisibleFace::RoomBoundaryDatum &boundary,
+	const RemasterDungeonRoomStructure *structure=nullptr)
 {
 	using Surface=RemasterDungeonFloorContext::Surface;
 	const RemasterDungeonFloorContext::Placement *tiles[]={bg1,bg2};
@@ -23,14 +25,22 @@ inline std::string S9xRemasterRoomHeightReport(const RemasterRoomHeightTrace::Tr
 		<<",\"camera\":["<<(c.backgroundScrollX&511)<<','<<(c.backgroundScrollY&511)<<']'
 		<<",\"fallbackRise\":"<<int(profile.upperFloorHeight)
 		<<",\"wallScope\":"<<(trace.wallsRan?(trace.completeRoomProjection?2:1):0)
-		<<",\"reviewMapActive\":"<<reviewMapActive<<",\"truncated\":"<<trace.truncated<<",\"palette\":";
+		<<",\"reviewMapActive\":"<<reviewMapActive<<",\"truncated\":"<<trace.truncated;
+	if(structure)out<<",\"datumScope\":\"initial completed-room immutable BG and gameplay planes\"";
+	out<<",\"outOfBoundsDatum\":{\"status\":\""<<S9xRemasterVisualClaimName(boundary.status)
+		<<"\",\"placements\":"<<boundary.sheets<<",\"eligibleWalls\":"<<boundary.walls<<",\"offset\":";
+	if(boundary.status==RemasterVisualClaimStatus::Solved)out<<boundary.base;else out<<"null";
+	out<<",\"wall\":";
+	if(boundary.wall<0)out<<"null";
+	else out<<"{\"bg\":"<<boundary.wall/4096<<",\"cell\":"<<boundary.wall%4096<<",\"plane\":"<<boundary.plane<<",\"offset\":"<<boundary.wallBase<<'}';
+	out<<"},\"palette\":";
 	if(!c.emitterPalette)out<<"null";
 	else {
 		out<<'[';
 		for(int i=0;i<128;i++) { if(i)out<<',';out<<c.emitterPalette[i]; }
 		out<<']';
 	}
-	if(const auto &reach=map2.reachability) {
+	if(const auto &reach=structure?c.reachability:map2.reachability) {
 		out<<",\"reachability\":{\"scope\":\"Runtime cardinal model: Link and "<<reach->doors
 			<<" doorway starts, "<<reach->usedStairArcs<<'/'<<reach->stairArcs<<" directed stair transitions used. "
 			<<(reach->qualified?"Other special movement is not modeled.":"Some room transitions are unmodeled; existing support votes may be retained.")
@@ -41,7 +51,7 @@ inline std::string S9xRemasterRoomHeightReport(const RemasterRoomHeightTrace::Tr
 			for(int i=0;i<4096;i++)if(reach->body[p][i]) { if(!first)out<<',';first=false;out<<i; }
 			out<<']';
 		}
-		out<<"],\"connectedFloors\":[";
+		out<<"],\""<<(structure?"initialSupportOutsideLiveBody":"connectedFloors")<<"\":[";
 		bool first=true;
 		for(int bg=0;bg<2;bg++)if(const auto &owners=maps[bg]->wallFloorOwners) {
 			for(int i=0;i<4096;i++)for(int p=0;p<2;p++)if(!reach->body[p][i] && (*owners)[p][i]>=0 &&
@@ -132,7 +142,7 @@ inline std::string S9xRemasterRoomHeightReport(const RemasterRoomHeightTrace::Tr
 				const auto &px=f.scenePixels[(bg*512+cell/64*8+y)*512+cell%64*8+x];
 				if(!px.instanceId || px.tilePixel>=64 || !ink[px.tilePixel])continue;
 				const auto &i=f.tileInstances[px.instanceId-1];const auto &local=scene->local[px.instanceId-1];
-				if(local.hasHeight)heights[y*8+x]=i.heightOffset+local.height[px.tilePixel];
+				if(local.hasHeight && (local.role!=RemasterTileRole::OutOfBounds || i.visualClaim.published))heights[y*8+x]=i.heightOffset+local.height[px.tilePixel];
 				else if(i.supportedFloorBase!=255)heights[y*8+x]=i.supportedFloorBase;
 				if(local.hasNormals) {
 					const auto *n=local.normals.data()+px.tilePixel*3;
@@ -154,6 +164,21 @@ inline std::string S9xRemasterRoomHeightReport(const RemasterRoomHeightTrace::Tr
 		out<<']';
 	}
 	out<<']';
+	if(structure) {
+		// Additive BG/cell inventory; the legacy tiles are live publication.
+		// Each tuple is status, signed base or null, initial support owner.
+		out<<",\"initialStructuralDatums\":[";bool first=true;
+		for(const auto &bg:structure->cells)for(const auto &cell:bg) {
+			if(!first)out<<',';first=false;out<<'[';bool inner=true;
+			for(const auto *channel:{&cell.floor,&cell.surface})for(const auto &datum:*channel) {
+				if(!inner)out<<',';inner=false;out<<'['<<unsigned(datum.status)<<',';
+				if(datum.status==RemasterDungeonRoomStructure::Status::Solved)out<<datum.base;else out<<"null";
+				out<<','<<datum.owner<<']';
+			}
+			out<<']';
+		}
+		out<<']';
+	}
 	if(roomComposition) {
 		out<<",\"roomComposition\":["<<(*roomComposition)[0]<<','<<(*roomComposition)[1]
 			<<','<<(*roomComposition)[2]<<','<<(*roomComposition)[3]<<']';

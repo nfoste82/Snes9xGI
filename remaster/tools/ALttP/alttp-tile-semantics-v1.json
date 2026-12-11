@@ -6514,6 +6514,13 @@
       "context_dependent": false,
       "note": ""
     },
+    "v1:4bpp:49d2e0d1e55c922d": {
+      "role": "floor",
+      "normals": [],
+      "context_dependent": false,
+      "note": "",
+      "water": false
+    },
     "v1:4bpp:4a13b1d7c2e3b78d": {
       "role": "wall",
       "normals": [
@@ -9643,6 +9650,13 @@
       "note": ""
     },
     "v1:4bpp:710817cfc7e71ee1": {
+      "role": "floor",
+      "normals": [],
+      "context_dependent": false,
+      "note": "",
+      "water": false
+    },
+    "v1:4bpp:710b40a46aed5902": {
       "role": "floor",
       "normals": [],
       "context_dependent": false,
@@ -20862,6 +20876,13 @@
       "note": ""
     },
     "v1:4bpp:f6955d14743f0e03": {
+      "role": "floor",
+      "normals": [],
+      "context_dependent": false,
+      "note": "",
+      "water": false
+    },
+    "v1:4bpp:f6a9108650b38f5b": {
       "role": "floor",
       "normals": [],
       "context_dependent": false,

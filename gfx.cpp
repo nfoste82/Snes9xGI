@@ -699,7 +699,7 @@ void S9xStartScreenRefresh (void)
 			Memory.RAM[0x458] && Memory.RAM[0x1b] && S9xRemasterHeldLampDungeonContext(
 				Memory.RAM[0x10], Memory.RAM[0x11], Memory.RAM[0x10c]));
 		remasterWallOrderFormat=S9xRemasterFramePacketActive() && Memory.RAM[0x1b] &&
-			Memory.RAM[0x10]==7 && !Memory.RAM[0x11];
+			S9xRemasterDungeonRoomRasterPhase(Memory.RAM[0x10],Memory.RAM[0x11],Memory.RAM[0xb0],Memory.RAM[0x10c],Memory.RAM[0xef]);
 		if(remasterWallOrderFormat)remasterWallOrderRegisters=RemasterRoomRegisters();
 		remasterWallSplitMain=-1;
 		if(remasterWallOrderFormat) {
@@ -784,10 +784,12 @@ void S9xEndScreenRefresh (void)
 				dungeonFloor.linkY = Memory.RAM[0x20] | (Memory.RAM[0x21] << 8);
 				dungeonFloor.linkX = Memory.RAM[0x22] | (Memory.RAM[0x23] << 8);
 				dungeonFloor.roomIndex = Memory.RAM[0xa0] | (Memory.RAM[0xa1] << 8);
+				const bool shutterHandler=S9xRemasterDungeonShutterHandler(Memory.RAM[0x10],Memory.RAM[0x11],
+					Memory.RAM[0xb0],Memory.RAM[0x10c],Memory.RAM[0xef]);
 				dungeonFloor.replacementEvidence=S9xRemasterExtractDungeonReplacementEvidence(
 					Memory.RAM,0x20000,Memory.ROM,Memory.CalculatedSize,
 					dungeonFloor.verifiedAlttpRom && dungeonFloor.indoors && Memory.RAM[0x10]==7 &&
-					(Memory.RAM[0x11]==0 || S9xRemasterDungeonInRoomStair(Memory.RAM[0x10],Memory.RAM[0x11],Memory.RAM[0xb0])) &&
+					(Memory.RAM[0x11]==0 || shutterHandler || S9xRemasterDungeonInRoomStair(Memory.RAM[0x10],Memory.RAM[0x11],Memory.RAM[0xb0])) &&
 					std::any_of(S9xRemasterState().activeProfile.obstacleGroups.begin(),S9xRemasterState().activeProfile.obstacleGroups.end(),
 						[](const auto &g){return g.movable && !g.spriteAssembly;}),dungeonFloor.roomIndex);
 				dungeonFloor.previousRoomIndex = Memory.RAM[0xa2] | (Memory.RAM[0xa3] << 8);
@@ -867,7 +869,7 @@ void S9xEndScreenRefresh (void)
 				}
 				const bool completedDestination=preparingRoom && dungeonFloor.constructionPhase>=loadedPhase &&
 					(dungeonFloor.hasCompletedTransitionAttributes || dungeonFloor.attributeConstructionState==5);
-				dungeonFloor.ingress=S9xRemasterExtractDungeonIngress(Memory.RAM,0x20000,dungeonFloor.roomIndex,completedDestination);
+				dungeonFloor.ingress=S9xRemasterExtractDungeonIngress(Memory.RAM,0x20000,dungeonFloor.roomIndex,completedDestination || shutterHandler);
 				S9xRemasterDungeonStairsFromAttributes(dungeonFloor);
 			}
 			RemasterHeldLampState heldLamp;
@@ -1015,8 +1017,10 @@ void S9xEndScreenRefresh (void)
 			// Residency only; visibility/depth still come from the stock raster.
 			// A same-hash repeat under a different scroll is not the same wall
 			// occurrence. The static graph uses one common room coordinate system.
+			const bool shutterHandler=S9xRemasterDungeonShutterHandler(dungeonFloor);
 			bool wallOrderAligned=remasterWallOrderFormat && remasterWallOrderRegisters==RemasterRoomRegisters() && dungeonFloor.verifiedAlttpRom &&
-				dungeonFloor.indoors && dungeonFloor.module==7 && !dungeonFloor.submodule && PPU.BGMode==1 &&
+				dungeonFloor.indoors && S9xRemasterDungeonRoomRasterPhase(dungeonFloor.module,dungeonFloor.submodule,
+					dungeonFloor.constructionPhase,dungeonFloor.savedModule,dungeonFloor.roomTransitionFlags) && PPU.BGMode==1 &&
 				!PPU.ForcedBlanking && !IPPU.DoubleWidthPixels && !IPPU.Interlace && !IPPU.PseudoHires &&
 				!raster_event_count && IPPU.RenderedScreenHeight<=240 &&
 				(PPU.Mosaic<=1 || (!PPU.BGMosaic[0] && !PPU.BGMosaic[1])) &&
@@ -1025,12 +1029,17 @@ void S9xEndScreenRefresh (void)
 			for(unsigned y=0;wallOrderAligned && y<IPPU.RenderedScreenHeight;++y)for(unsigned bg=0;bg<2;++bg)
 				if(((LineData[y].BG[bg].HOffset-dungeonFloor.backgroundScrollX)&511) ||
 					((LineData[y].BG[bg].VOffset-dungeonFloor.backgroundScrollY)&511))wallOrderAligned=false;
+			dungeonFloor.shutterRasterAligned=shutterHandler && wallOrderAligned;
+			dungeonFloor.roomRasterAligned=wallOrderAligned;
+			dungeonFloor.roomRasterAttested=true;
+			const bool contextCoordinatesSupported=dungeonFloor.verifiedAlttpRom && (dungeonFloor.indoors ?
+				(!dungeonFloor.submodule || (wallOrderAligned && S9xRemasterDungeonInRoomStair(dungeonFloor.module,
+					dungeonFloor.submodule,dungeonFloor.constructionPhase))) : worldCoordinatesSupported);
 			const uint8_t remasterCapture = S9xRemasterEndFrame(
 				reinterpret_cast<const uint16_t *>(GFX.Screen), GFX.RealPPL,
 				IPPU.RenderedScreenWidth, IPPU.RenderedScreenHeight, nullptr, &dungeonFloor, &heldLamp, &area,
 				IPPU.TotalEmulatedFrames,overworldCapture.get(),
-				dungeonFloor.verifiedAlttpRom && (dungeonFloor.indoors ? dungeonFloor.submodule==0 : worldCoordinatesSupported) ? &contextScrollX : nullptr,
-				dungeonFloor.verifiedAlttpRom && (dungeonFloor.indoors ? dungeonFloor.submodule==0 : worldCoordinatesSupported) ? &contextScrollY : nullptr,
+				contextCoordinatesSupported ? &contextScrollX : nullptr, contextCoordinatesSupported ? &contextScrollY : nullptr,
 				&contextScrollX,&contextScrollY,
 				dungeonFloor.verifiedAlttpRom && !dungeonFloor.indoors ? worldLineX.data() : nullptr,
 				dungeonFloor.verifiedAlttpRom && !dungeonFloor.indoors ? worldLineY.data() : nullptr,

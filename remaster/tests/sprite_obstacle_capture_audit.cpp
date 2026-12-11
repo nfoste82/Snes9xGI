@@ -25,7 +25,7 @@ int main(int argc,char **argv) {
   }
  };
  audit("captured");if(argc==3)return 0;
- if(!S9xRemasterRestoreSpriteObstacleSupport(path,*f,profile))return 1;audit("reapplied");
+ if(!S9xRemasterReconstructLegacySpriteObstacleSupport(path,*f,profile))return 1;audit("legacy diagnostic reapplied");
  RemasterSpriteObstacleDiagnostics d;S9xRemasterApplySpriteObstacles(*f,profile,nullptr,nullptr,&d);
  for(const auto &a:d.assemblies)std::cout<<a.group<<" xy="<<a.x<<','<<a.y<<" actor="<<a.producerActor<<" members="<<a.members<<" status="<<int(a.status)<<" base="<<a.base<<'\n';
 }

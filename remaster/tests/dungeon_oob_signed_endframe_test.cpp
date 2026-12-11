@@ -14,7 +14,7 @@ int main(int argc,char **argv) {try {
   auto &source=f->original.assets.at(f->decode(f->sheetWord).tileId);
   source.hasHeight=true;source.height.fill(0);source.height[27]=-16;
   source.hasNormals=true;source.normalXyz.fill(0); // authored valid zero bytes
-  if(conflict)source.height[0]=-3; // breaks complete seam, not an unknown pixel
+  if(conflict)source.height[0]=-3; // former contact conflict, not an unknown pixel
   const auto expected=source.height;const auto normals=source.normalXyz;
   auto frame=f->run(true,false,bg==0);auto &state=S9xRemasterState();
   const auto planes1=state.runtimeDungeonBg1HeightMap.planeOffsets,planes2=state.runtimeDungeonHeightMap.planeOffsets;
@@ -25,9 +25,8 @@ int main(int argc,char **argv) {try {
    if(!(i.tileId==source.tileId))continue;
    auto effective=RemasterFrameChannelResolver(*frame).effective[px.instanceId-1];
    require(effective.hasHeight && effective.height==expected && effective.hasNormals && effective.normalXyz==normals,"EndFrame selected source/normal bytes preserved");
-    if(!research)require(!i.visualClaim.published && !fields.samples[at].known && i.visualClaim.status==RemasterVisualClaimStatus::Unsupported,"default EndFrame nonflat is unresolved, not numeric or guessed conflict");
-    else if(!conflict)require(i.visualClaim.published && fields.samples[at].known && std::abs(fields.height[at*2]*255-(47+expected[px.tilePixel]))<1e-5,"EndFrame nonflat independent crest47/local-16 source consumed");
-   else require(!i.visualClaim.published && !fields.samples[at].known && i.visualClaim.status==RemasterVisualClaimStatus::Conflict,"EndFrame contradictory signed edge explicit conflict, no numeric fill");
+   require(i.visualClaim.published && i.heightOffset==48 && fields.samples[at].known &&
+    std::abs(fields.height[at*2]*255-(48+expected[px.tilePixel]))<1e-5,"EndFrame keeps signed relief on structural 40 + 8, with or without research and old contact conflict");
    count++;
   }
   require(count==256,"EndFrame complete selected sheet denominator");
@@ -40,5 +39,5 @@ int main(int argc,char **argv) {try {
   }
   }
   S9xRemasterSetDungeonResearchEnabled(false);
-  std::cout<<"PASS actual EndFrame signed OOB default/opt-in sources/conflicts BG/HV/planes 64 cases\n";
+  std::cout<<"PASS actual EndFrame signed OOB structural offset and unchanged local sources across BG/HV/planes\n";
  }catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}

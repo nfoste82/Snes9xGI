@@ -93,7 +93,9 @@ struct RemasterStaticWallOrderModel {
 	}
 
 	Overlay select(const RemasterFrame &f,const RemasterDungeonFloorContext &c,
-		const RemasterVisibleFaceTemplateCache &faces,int8_t splitMain=-1)const {
+		const RemasterVisibleFaceTemplateCache &faces,int8_t splitMain=-1,
+		const RemasterDungeonFloorContext::Placement *current0=nullptr,
+		const RemasterDungeonFloorContext::Placement *current1=nullptr)const {
 		using namespace S9xRemasterVisibleFace;
 		Overlay result;
 		auto *trace=RemasterRoomHeightTrace::current();
@@ -101,7 +103,8 @@ struct RemasterStaticWallOrderModel {
 			"Static raster ordering: eligible groups and attested split main BG index");
 		if(groups.empty() || f.scenePixels.empty() || !faces.solved || !faces.solved->valid)return result;
 		const auto &base=*faces.solved;
-		const RemasterDungeonFloorContext::Placement *tiles[]={base.placements[0].data(),base.placements[1].data()};
+		const RemasterDungeonFloorContext::Placement *tiles[]={current0?current0:base.placements[0].data(),
+			current1?current1:base.placements[1].data()};
 		size_t tests=maxTests,work=maxWork;
 		for(const auto &g:groups) {
 			if(g.choices.size()>tests || g.work()>work)break;

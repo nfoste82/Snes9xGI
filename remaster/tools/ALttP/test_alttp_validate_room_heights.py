@@ -1,6 +1,7 @@
 import unittest
+from copy import deepcopy
 
-from alttp_validate_room_heights import validate, directional_seams, audit_authored_obstacle_capability, audit_authored_floor_placements
+from alttp_validate_room_heights import validate, directional_seams, audit_authored_obstacle_capability, audit_authored_floor_placements, audit_current_observations, _audit_resident_fallbacks
 
 
 class Cell:
@@ -37,6 +38,60 @@ SOLVED = [[0, 1, 2, 1], [0, 2, 2, 1], [1, 1, 2, 0]]
 
 
 class RoomHeightValidationTests(unittest.TestCase):
+    def test_resident_fallback_proposal_is_not_current_output(self):
+        collision = [bytearray(p) for p in attrs()]
+        collision[0][2 * 64 + 3] = 1
+        room = graph(SOLVED)
+        room['elevation']['pipeline'] = 'resident production EndFrame'
+        report = validate(room, 50, snapshot=Snapshot(), attributes=tuple(map(bytes,collision)), profile=PROFILE)
+        ramp = next(p for p in report['placements'] if p['kind']=='collidable_fallback')
+        self.assertEqual((ramp['expected_effective_min'],ramp['expected_effective_max']),(50,57))
+        self.assertNotIn('effective_min',ramp)
+        self.assertEqual(report['valid_fallback_placements'],0)
+        self.assertFalse(report['success'])
+
+    def test_field_projection_rejects_cross_raster_tuple_and_donor(self):
+        def instance(offset):
+            return dict(offset=offset, source=2,index=0,hash='1',tile_id=[1,4],word_inputs=[0,0,0,0,0,0],
+                role=1, floor_support=255, claim=[0,-1,-1,0,'0'], occurrence_status=0,
+                local_height=[0]*64, local_height_source='default', local_normal=None, local_normal_source='missing',
+                local_occlusion=None, terrain_height=None, inspector_effective=[offset]*64, channel_presence=65)
+        empty,low,high=[0,0,0],[1,0,0x02000000],[2,0,0x02000000]
+        def field(which,height): return [which,[which,empty,empty,empty,empty,empty,which],height,1,0,255,255,0,0,0,0,0,0]
+        observed=dict(format='finalized-dungeon-observation-v1',width=1,height=1,alttp=True,out_of_bounds_role=11,
+            channels=['height','normals','occlusion','emission','material','doorframe','role'],instances=[instance(0),instance(24)],
+            rasters=dict(stock_main=[low],stock_sub=None,scene=[high],main_bg1=None,main_bg2=None,sub_bg1=None,sub_bg2=None),
+            observed_bg_depth=[None]*4,fields=dict(stock=[field(low,0)],scene=[field(high,24)]))
+        audit_current_observations(observed)
+        swapped=deepcopy(observed); swapped['fields']['stock'][0]=swapped['fields']['scene'][0]
+        with self.assertRaisesRegex(ValueError,'visible selection'):
+            audit_current_observations(swapped)
+        wrong=deepcopy(observed);wrong['fields']['stock'][0][1][0]=high;wrong['fields']['stock'][0][2]=24
+        with self.assertRaisesRegex(ValueError,'donor selection'):
+            audit_current_observations(wrong)
+
+    def test_fallback_credit_requires_exact_complete_selected_ink(self):
+        # East in displayed space, horizontally flipped: canonical 7-x.
+        ramp=[7-x for _ in range(8) for x in range(8)]
+        expected=dict(x=3,y=2,planes=[0],displayed_directions=['east'],floor_base=24,local_height=ramp)
+        placement=dict(layer=1,plane=0,x=3,y=2,current_status=0,current_offset=24,fallback_directions=8,
+                       opaque_mask='81',current_word=0x4001,current_hash='ba')
+        inst=dict(bound_location=[96,1,3,2],word_inputs=[1,0,0,0,1,0],source=2,index=1,occurrence_status=0,
+                  offset=24,local_height_source='placement',hash='ba',local_height=ramp,claim=[0,-1,-1,0,'0'])
+        def row(px,z):
+            ref=[1,px,0x02010000]
+            return [ref,[ref],z,1,0]
+        data=dict(directional_geometry=[placement],current_observations=dict(instances=[inst],fields={'stock':[row(0,31),row(7,24)]}))
+        _audit_resident_fallbacks([expected],data,96)
+        self.assertEqual(expected['current_effective_by_raster']['stock'],dict(minimum=24,maximum=31,canonical_ink_samples=2))
+        for mutate in (lambda d:d['directional_geometry'][0].update(current_status=2,current_offset=255),
+                       lambda d:d['current_observations']['fields']['stock'].pop(),
+                       lambda d:d['current_observations']['instances'][0].update(local_height_source='context'),
+                       lambda d:d['current_observations']['instances'][0]['word_inputs'].__setitem__(4,0)):
+            bad=deepcopy(data);mutate(bad);p=deepcopy(expected);p.pop('current_effective_by_raster');_audit_resident_fallbacks([p],bad,96)
+            self.assertNotEqual(p['current_effective_status'],'attested_raster_ramp')
+            self.assertNotIn('current_effective_by_raster',p)
+
     def test_authored_floor_inventory_includes_nonreachable_relief_and_missing_planes(self):
         snapshot=Snapshot()
         snapshot.cells[0]=[Cell(x,y) for y in range(64) for x in range(64)]
