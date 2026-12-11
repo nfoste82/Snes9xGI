@@ -53,6 +53,13 @@ static auto exportInventory(const uint16_t *screen,size_t pitch,size_t width,siz
 			if(!first)out<<',';first=false;out<<'['<<plane<<','<<cell%64<<','<<cell/64<<','<<d.base<<']';
 		}out<<']';
 	}
+	out<<",\"initial_door_landings\":[";first=true;
+	for(int bg:{0,1})for(const auto &a:structure.doorLandings[bg]) {
+		if(!first)out<<',';first=false;
+		out<<"{\"layer\":"<<bg<<",\"origin\":"<<a.assembly-1<<",\"direction\":"<<unsigned(a.direction)
+			<<",\"plane\":"<<unsigned(a.plane)<<",\"base\":"<<a.base<<",\"visible\":"<<(a.visible?"true":"false")<<'}';
+	}
+	out<<']';
 	out<<",\"directional_geometry\":[";first=true;
 	for(int bg:{0,1})for(int plane:{0,1})for(int cell=0;cell<4096;++cell) {
 		if(!first)out<<',';first=false;

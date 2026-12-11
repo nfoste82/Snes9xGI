@@ -445,9 +445,16 @@ inline void S9xRemasterApplyVisibleDungeonFaces(RemasterFrame &frame,
 	const RemasterDungeonHeightMap *maps[]={&map1,&map2};
 	const auto uncachedBoundary=roomBoundary?RoomBoundaryDatum{}:roomBoundaryDatum(c.roomIndex,tiles,maps);
 	const auto &boundary=roomBoundary?*roomBoundary:uncachedBoundary;
+	const auto unprovedDoorProducer=[&](int bg,int cell) {
+		const auto &t=tiles[bg][cell];const auto &status=maps[bg]->currentOccurrenceStatus;
+		if(!c.currentRoomAppearance || !status || !t.doorAssembly)return false;
+		const auto v=(*status)[cell];
+		return v==RemasterOccurrenceGeometryStatus::Unresolved || v==RemasterOccurrenceGeometryStatus::Conflict;
+	};
 	const auto ordinaryFloorProducer=[&](int bg,int cell) {
 		const auto &t=tiles[bg][cell];const auto &m=*maps[bg];
-		return t.diagnosticAuthoredFloor && !t.authoredFloorContextDependent && !t.stairSourceAmbiguous &&
+		return t.diagnosticAuthoredFloor && !(c.currentRoomAppearance && t.doorAssembly) &&
+			!t.authoredFloorContextDependent && !t.stairSourceAmbiguous &&
 			(t.surface==Surface::Floor || t.surface==Surface::Unknown) && !t.diagonalHeightPreview &&
 			!m.producerOwnedStair[cell] && t.tileHash && m.producerHashes[cell]==t.tileHash &&
 			m.producerFlips[cell]==(t.hflip | (t.vflip<<1));
@@ -688,6 +695,7 @@ inline void S9xRemasterApplyVisibleDungeonFaces(RemasterFrame &frame,
 	auto nodeStorage=std::make_unique<std::array<std::array<int,4096>,2>>();auto &nodes=*nodeStorage;for(auto &a:nodes)a.fill(-1);
 	for(int bg=0;bg<2;bg++)for(int i=0;i<4096;i++) {
 		const auto &t=tiles[bg][i];const auto &a=candidates[bg][i];
+		if(unprovedDoorProducer(bg,i))continue;
 		if(a.ambiguous) {
 			if(roomTrace)roomTrace->add(WallExclusion,bg*4096+i,-1,INT_MIN,0,"Competing ROM face sections");
 			continue;

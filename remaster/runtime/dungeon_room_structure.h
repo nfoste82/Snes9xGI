@@ -19,6 +19,7 @@ struct RemasterDungeonRoomStructure {
 		}
 	};
 	std::array<std::array<Cell,4096>,2> cells;
+	std::array<std::vector<RemasterDungeonHeightMap::DoorLanding>,2> doorLandings;
 	RemasterDungeonActorDatums actor;
 	// Initial collision is structural evidence (wall contacts, fallback axes),
 	// not a report of current movement or a cache key for the live layer.
@@ -43,6 +44,7 @@ struct RemasterDungeonRoomStructure {
 		std::copy_n(c.collisionAttributes,8192,attributes.begin());
 		std::copy_n(c.graphics,65536,initialGraphics.begin());
 		graphicsBase[0]=c.bg1GraphicsBase==0xffff?c.graphicsBase:c.bg1GraphicsBase;graphicsBase[1]=c.graphicsBase;
+		for(int bg=0;bg<2;++bg)doorLandings[bg]=maps[bg]->ordinaryDoorLandings;
 		for(int bg=0;bg<2;++bg)for(int i=0;i<4096;++i) {
 			const auto &m=*maps[bg];const auto &t=tiles[bg][i];auto &out=cells[bg][i];
 			const auto *w=c.constructedMaps+(bg?0:8192)+2*i;

@@ -1465,6 +1465,19 @@ struct RemasterDungeonHeightMap
 	std::vector<CornerBranch> cornerBranches;
 	struct DoorframeAttachment { int cell, plane, base; uint64_t mask; uint16_t source; bool visible = true; int openingBase = 255; };
 	std::vector<DoorframeAttachment> doorframeAttachments;
+	// Structural solve output, not an appearance/region attachment. The opening
+	// coordinate belongs to this dispatch and plane, independently of the tile
+	// relief or which of its members survive a later presentation write.
+	struct DoorLanding {
+		uint16_t assembly;
+		uint8_t direction, plane;
+		int base;
+		bool visible;
+		bool operator==(const DoorLanding &b) const {
+			return std::tie(assembly,direction,plane,base,visible)==std::tie(b.assembly,b.direction,b.plane,b.base,b.visible);
+		}
+	};
+	std::vector<DoorLanding> ordinaryDoorLandings;
 	std::vector<RemasterDungeonFloorContext::DoorwaySupportRelation> doorwaySupportRelations;
 	struct StairAttachment { int origin, low, high, lowPlane, highPlane, rise, base; uint8_t flip; bool conflict; };
 	std::vector<StairAttachment> stairAttachments;
@@ -1484,6 +1497,37 @@ struct RemasterDungeonHeightMap
 	uint16_t sharedStructuralFaces = 0, configuredStairFallbacks = 0;
 	bool entrySupportConsumed = false;
 };
+
+// Shared initial and resident frame projection. Band phase is a property of
+// the CURRENT canonical relief, never carried over from a previous door state.
+inline int S9xRemasterDoorBand(int cell,int origin,int direction)
+{
+	return direction==0?origin/64+2-cell/64:direction==1?cell/64-origin/64:
+		direction==2?origin%64+2-cell%64:cell%64-origin%64;
+}
+
+inline RemasterDungeonHeightMap::DoorframeAttachment S9xRemasterDoorFrameRegion(
+	int cell,int plane,int landing,bool visible,int band,const RemasterDungeonFloorContext::Placement &t)
+{
+	uint64_t mask=t.closedDoorAssembly?UINT64_MAX:t.hasDoorframeMask?t.doorframeMask:UINT64_MAX;
+	int maximum=INT16_MIN;
+	for(int k=0;k<64;++k)if(mask&(UINT64_C(1)<<k))maximum=std::max(maximum,int(t.height[k]));
+	const int block=maximum>=0?(maximum/8)*8:0;
+	bool phased=block>0 && block==8*band;
+	for(int k=0;k<64;++k)if(mask&(UINT64_C(1)<<k))
+		phased &= (!t.closedDoorAssembly && t.height[k]==0) || (t.height[k]>=block && t.height[k]<=block+7);
+	if(phased && !t.closedDoorAssembly)for(int k=0;k<64;++k)if(t.height[k]==0)mask&=~(UINT64_C(1)<<k);
+	return {cell,plane,landing+8*band-(phased?block:0),mask,t.doorTemplateOffset,visible,landing};
+}
+
+inline bool S9xRemasterOrdinaryDoorTemplate(uint16_t source)
+{
+	// Normal directional 12-word dispatch families only. Stair, cave and
+	// split-layer dispatches have distinct ownership and extent contracts.
+	static constexpr int start[]={0x2716,0x29f0,0x2c6a,0x2e6a},end[]={0x2926,0x2be8,0x2e32,0x3032};
+	for(int d=0;d<4;++d)if(source>=start[d] && source<=end[d] && (source-start[d])%24==0)return true;
+	return false;
+}
 
 struct RemasterDungeonHeightApplyDiagnostics
 {
@@ -4248,8 +4292,7 @@ S9X_REMASTER_DUNGEON_NOINLINE inline bool S9xRemasterSolveDungeonHeightMap (
 			for(const auto &member:frameBases) {
 				const int i=member.first.first;const auto &f=context.placements[i];
 				if(member.first.second!=p || f.doorAssembly!=assembly || frameConflicts.count(member.first))continue;
-				const int band=f.doorDirection==0?origin/64+2-i/64:f.doorDirection==1?i/64-origin/64:
-					f.doorDirection==2?origin%64+2-i%64:i%64-origin%64;
+				const int band=S9xRemasterDoorBand(i,origin,f.doorDirection);
 				if(band<0 || band>2 || !f.hasHeight)continue;
 				int maximum=INT16_MIN;const uint64_t mask=f.hasDoorframeMask?f.doorframeMask:UINT64_MAX;
 				for(int k=0;k<64;k++)if(mask&(UINT64_C(1)<<k))maximum=std::max(maximum,int(f.height[k]));
@@ -4285,6 +4328,8 @@ S9X_REMASTER_DUNGEON_NOINLINE inline bool S9xRemasterSolveDungeonHeightMap (
 				!doorwayOwners[assembly].count(it->second))it=visibleFrames.erase(it);else ++it;
 		}
 		// A conflicting member invalidates its entire assembly on that plane.
+		std::map<std::pair<int,int>,RemasterDungeonHeightMap::DoorLanding> landings;
+		std::set<std::pair<int,int>> disputedLandings;
 		for(const auto &entry:frameBases) {
 			const int i=entry.first.first,p=entry.first.second;const auto &t=context.placements[i];bool conflict=false;
 			for(const auto &bad:frameConflicts)if(bad.second==p && context.placements[bad.first].doorAssembly==t.doorAssembly)conflict=true;
@@ -4297,26 +4342,23 @@ S9X_REMASTER_DUNGEON_NOINLINE inline bool S9xRemasterSolveDungeonHeightMap (
 				// then place each frame band at its handler-relative 8-pixel rise.
 				// Opening pixels keep the landing datum. Never borrow a wall base.
 				const int origin=t.doorAssembly-1;
-				const int band=t.doorDirection==0?origin/64+2-i/64:t.doorDirection==1?i/64-origin/64:
-					t.doorDirection==2?origin%64+2-i%64:i%64-origin%64;
+				const int band=S9xRemasterDoorBand(i,origin,t.doorDirection);
 				if(band<0 || band>2)continue;
 				if(t.splitDoorPart) {
 					const RemasterDungeonFloorContext::DoorwaySupportRelation r={t.doorAssembly,t.doorTemplateOffset,t.doorDirection,uint8_t(p),entry.second};
 					if(std::none_of(result.doorwaySupportRelations.begin(),result.doorwaySupportRelations.end(),[&](const auto &n){return n.assembly==r.assembly && n.source==r.source && n.direction==r.direction && n.plane==r.plane;}))result.doorwaySupportRelations.push_back(r);
 				}
-				// Legacy intrinsic frame arrays may already contain their ROM band
-				// phase. Recognize only a single eight-unit block (+ zero cutouts),
-				// never normalize arbitrary relief or change authored metadata.
-				uint64_t mask=t.closedDoorAssembly?UINT64_MAX:t.hasDoorframeMask?t.doorframeMask:UINT64_MAX;
-				int maximum=INT16_MIN;for(int k=0;k<64;k++)if(mask&(UINT64_C(1)<<k))maximum=std::max(maximum,int(t.height[k]));
-				const int block=maximum>=0?(maximum/8)*8:0;
-				bool phased=block>0 && block==8*band;for(int k=0;k<64;k++)if(mask&(UINT64_C(1)<<k))
-					phased &= (!t.closedDoorAssembly && t.height[k]==0) || (t.height[k]>=block && t.height[k]<=block+7);
-				if(phased && !t.closedDoorAssembly)for(int k=0;k<64;k++)if(t.height[k]==0)mask&=~(UINT64_C(1)<<k);
-				result.doorframeAttachments.push_back({i,p,entry.second+8*band-(phased?block:0),mask,t.doorTemplateOffset,
-					visibleFrames.count(entry.first)!=0,entry.second});
+				const bool visible=visibleFrames.count(entry.first)!=0;
+				result.doorframeAttachments.push_back(S9xRemasterDoorFrameRegion(i,p,entry.second,visible,band,t));
+				if(!t.splitDoorPart && S9xRemasterOrdinaryDoorTemplate(t.doorTemplateOffset)) {
+					const RemasterDungeonHeightMap::DoorLanding landing{t.doorAssembly,t.doorDirection,uint8_t(p),entry.second,visible};
+					const auto key=std::make_pair(t.doorAssembly,p);
+					const auto found=landings.emplace(key,landing);
+					if(!(found.first->second==landing))disputedLandings.insert(key);
+				}
 			}
 		}
+		for(const auto &e:landings)if(!disputedLandings.count(e.first))result.ordinaryDoorLandings.push_back(e.second);
 		// Exact opening words classified as Floor keep their intrinsic relief,
 		// but inherit the same room-facing datum as the owning frame. Do not add
 		// movement support or overwrite either gameplay-plane support array.
@@ -4958,7 +5000,8 @@ inline bool S9xRemasterProjectResidentDungeonBg(RemasterFrame &f,const RemasterD
 		regions[bg]=std::make_unique<std::array<bool,4096>>();
 		for(const auto &a:maps[bg]->doorframeAttachments)if(a.cell>=0 && a.cell<4096)(*regions[bg])[a.cell]=true;
 	}
-	if(regions[0] || regions[1])for(const auto *r:{&f.mainPixels,&f.subPixels,&f.scenePixels,&f.observedBgPixels[0],&f.observedBgPixels[1]})
+	if(regions[0] || regions[1])for(const auto *r:{&f.mainPixels,&f.subPixels,&f.scenePixels,
+		&f.observedBgPixels[0],&f.observedBgPixels[1],&f.observedBgPixels[2],&f.observedBgPixels[3]})
 		for(size_t n=0;n<r->size();++n) {
 			const auto &p=(*r)[n];if(!p.instanceId || p.instanceId>f.tileInstances.size())continue;
 			const auto &t=f.tileInstances[p.instanceId-1];
@@ -5036,7 +5079,8 @@ inline bool S9xRemasterProjectResidentDungeonBg(RemasterFrame &f,const RemasterD
 		if(const auto a=f.contextGeometry.find(id);a!=f.contextGeometry.end())f.contextGeometry.emplace(next,a->second);
 		f.tileInstances.push_back(out);return next;
 	};
-	for(auto *r:{&f.mainPixels,&f.subPixels,&f.scenePixels,&f.observedBgPixels[0],&f.observedBgPixels[1]}) {
+	for(auto *r:{&f.mainPixels,&f.subPixels,&f.scenePixels,
+		&f.observedBgPixels[0],&f.observedBgPixels[1],&f.observedBgPixels[2],&f.observedBgPixels[3]}) {
 		for(size_t row=0,y=c.backgroundScrollY&511;row<r->size();row+=f.width,y=(y+1)&511) {
 			const unsigned base=(y/8)*64;
 			for(size_t n=row,x=c.backgroundScrollX&511,end=row+std::min<size_t>(f.width,r->size()-row);n<end;++n,x=(x+1)&511) {
@@ -5130,6 +5174,33 @@ struct RemasterDungeonFrameRegionIndex {
 		}
 	}
 };
+
+// Both raster and offscreen producers use this canonical-pixel placement
+// rule. The opening datum replaces frame relief, so subtract that relief
+// here and let the normal consumer add it once. No vote from hidden planes.
+struct RemasterDungeonDoorPixelBase {
+	int32_t base=255;
+	bool conflict=false;
+	bool known() const {return !conflict && base!=255;}
+};
+template<class OpeningRelief>
+inline RemasterDungeonDoorPixelBase S9xRemasterDungeonDoorBaseAt(const RemasterDungeonHeightMap &map,
+	const RemasterDungeonFrameRegionIndex &regions,size_t cell,unsigned canonical,OpeningRelief openingRelief)
+{
+	RemasterDungeonDoorPixelBase result;
+	if(canonical>=64)return result;
+	for(int n=regions.first[cell];n>=0;n=regions.next[n]) {
+		const auto &a=map.doorframeAttachments[n];if(!a.visible)continue;
+		const bool frame=a.mask&(UINT64_C(1)<<canonical);
+		int value=frame?a.base:a.openingBase;
+		if(value==255)continue;
+		if(!frame)value-=openingRelief();
+		if(value==255)continue; // reserved unresolved scalar in placement projection
+		if(result.base!=255 && result.base!=value){result.conflict=true;return result;}
+		result.base=value;
+	}
+	return result;
+}
 struct RemasterDungeonProjectionCache
 {
 	struct Decision { int32_t offset=0, floor=255; uint8_t directions=0; bool border=false; int32_t supportedFloor=255;
@@ -5487,21 +5558,12 @@ inline void S9xRemasterApplyDungeonHeightMap (RemasterFrame &frame,
 			// instances by effective frame/opening offset. Opening relief remains
 			// authored, but its datum is the connected room-facing landing.
 			if(!producer || pixel.tilePixel>=64)return 0;
-			int base=255;for(int n=regions.first[cell];n>=0;n=regions.next[n]) {
-				const auto &a=producer->doorframeAttachments[n];if(!a.visible)continue;
-				const bool framePixel=a.mask & (UINT64_C(1)<<pixel.tilePixel);
-				int value=framePixel?a.base:a.openingBase;
-				// Outside the authored frame mask the owning surface is opening
-				// floor, not leftover frame relief. Compensate locally; never edit
-				// the immutable asset or flatten the frame's marked pixels.
-				if(!framePixel && value!=255 && metadata) {
-					const auto local=S9xRemasterResolveFrameGeometry(*metadata,frame,pixel.instanceId-1);
-					if(local.hasHeight)value-=local.height[pixel.tilePixel];
-				}
-				if(value==255)continue;
-				if(base!=255 && base!=value)return 0;base=value;
-			}
-			return base==255?0:base;
+			const auto base=S9xRemasterDungeonDoorBaseAt(*producer,regions,cell,pixel.tilePixel,[&] {
+				if(!metadata)return 0;
+				const auto local=S9xRemasterResolveFrameGeometry(*metadata,frame,pixel.instanceId-1);
+				return local.hasHeight?int(local.height[pixel.tilePixel]):0;
+			});
+			return base.known()?base.base:0;
 		}
 		if (pixelRoom != context.roomIndex)
 		{

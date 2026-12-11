@@ -2,6 +2,7 @@
 // BG pixels; this is not a compositing or sprite/OAM capture.
 #define ALTTP_TEST_CACHE_STAGES
 #include "../runtime/remaster.h"
+#include "../runtime/lighting_field_cache.h"
 #include "../../sha256.cpp"
 #include "dungeon_geometry_cache_inventory.h"
 #include <iostream>
@@ -15,8 +16,14 @@ static uint16_t little(const uint8_t *p) {return p[0]|p[1]<<8;}
 static uint16_t big(const uint8_t *p) {return p[0]<<8|p[1];}
 
 int main(int argc,char **argv) try {
-	require(argc==4 || argc==5,"usage: route.bin own.profile.toml verified.sfc [cold]");
+	require(argc==4 || argc==5,"usage: route.bin own.profile.toml verified.sfc [cold|open-first|resume|open-first-resume]");
 	const bool cold=argc==5 && std::string(argv[4])=="cold";
+	const bool openFirst=argc==5 && (std::string(argv[4])=="open-first" || std::string(argv[4])=="open-first-resume");
+	const bool resume=argc==5 && (std::string(argv[4])=="resume" || std::string(argv[4])=="open-first-resume");
+	const bool doorOracle=std::getenv("ALTTP_NATIVE_DOOR_ORACLE");
+	const auto *emitterOption=std::getenv("ALTTP_NATIVE_DOOR_EMITTER_ORACLE");
+	const bool emitterOracle=emitterOption && std::strcmp(emitterOption,"1")==0;
+	require(!doorOracle || std::getenv("ALTTP_NATIVE_BG2_SCENE"),"door oracle requires the controlled BG2 scene");
 	std::ifstream in(argv[1],std::ios::binary), romFile(argv[3],std::ios::binary);
 	std::vector<uint8_t> rom{std::istreambuf_iterator<char>(romFile),{}};
 	constexpr auto expectedRom="66871d66be19ad2c34c927d6b14cd8eb6fc3181965b6e517cb361f7316009cfb";
@@ -27,7 +34,14 @@ int main(int argc,char **argv) try {
 	char magic[8];require(bool(in.read(magic,8)) && !std::memcmp(magic,"ALTPNR1\0",8),"route format");
 	RemasterProfile p;std::vector<RemasterProfileDiagnostic> errors;
 	require(S9xRemasterLoadProfile(argv[2],p,errors) && p.romSha256==expectedRom,"profile pin");
-	S9xRemasterSetLiveFramesEnabled(true);S9xRemasterSetProfile(std::move(p));
+	if(emitterOracle) {
+		// Conditional diagnostic only. The pinned asset does not establish
+		// such a light; use a unique, in-memory color/power to trace EndFrame.
+		auto &a=p.assets.at({0x42f17089396b9f54ULL,1,4});a.hasEmission=true;
+		for(int k:{7,63}) {a.emissionRgba[4*k]=237;a.emissionRgba[4*k+1]=69;
+			a.emissionRgba[4*k+2]=195;a.emissionRgba[4*k+3]=29;a.emissionColorMask|=UINT64_C(1)<<k;}
+	}
+	S9xRemasterSetLiveFramesEnabled(true);S9xRemasterSetProfile(p);
 	auto &s=S9xRemasterState();
 	auto bytes=std::make_unique<std::array<uint8_t,0x30000>>();
 	auto out=std::make_unique<RemasterFrame>();
@@ -43,6 +57,14 @@ int main(int argc,char **argv) try {
 	RemasterDungeonRoomSeed seed;
 	unsigned frame=0,agreements=0,disagreements=0;
 	uint8_t len[2];
+	const auto routeStart=in.tellg();
+	// Reverse initial publication uses a real settled open snapshot (176),
+	// then the native closing frames. Seek back once to replay opening.
+	const auto seekFrame=[&](unsigned n){in.clear();in.seekg(routeStart+std::streamoff(n)*(2+2652+0x30000));frame=n;};
+	bool reopening=false;
+	unsigned replayed=0,doorRasterSamples=0,fieldSamples=0;
+	RemasterLightingFieldCache warmField;
+	if(openFirst)seekFrame(176);
 	while(in.read(reinterpret_cast<char*>(len),2)) {
 		std::vector<uint8_t> ppu(little(len));
 		require(ppu.size()==2652 && bool(in.read(reinterpret_cast<char*>(ppu.data()),ppu.size())) &&
@@ -79,6 +101,12 @@ int main(int argc,char **argv) try {
 		c.roomRasterAligned=buildScroll(0,2)==buildScroll(1,2) && buildScroll(0,4)==buildScroll(1,4);
 		c.roomRasterAttested=true;
 		S9xRemasterDungeonCacheStages()={};
+		if(resume && (frame==1 || frame==170 || frame==177 || frame==264)) {
+			// macOS -resume republishes the editing profile, then enables live
+			// presentation before unpausing. No emulated frame ran while paused.
+			S9xRemasterSetProfile(p);
+			S9xRemasterSetLiveFramesEnabled(true);
+		}
 		S9xRemasterBeginFrame(screen.size(),256,256,224);
 		unsigned frameMismatches=0;
 		for(int bg:{0,1}) {
@@ -109,6 +137,11 @@ int main(int argc,char **argv) try {
 				(bg?s.mainOwners:s.subOwners)[at]=0x02000000|(bg<<16);
 				(bg?s.mainInstanceIds:s.subInstanceIds)[at]=found->second;
 				(bg?s.mainTilePixels:s.subTilePixels)[at]=(i.vFlip?7-y%8:y%8)*8+(i.hFlip?7-x%8:x%8);
+				if(doorOracle)for(int raster:{bg,bg+2}) {
+					s.observedBgPixels[raster][at]={uint32_t(0x02000000|(bg<<16)),found->second,
+						(bg?s.mainTilePixels:s.subTilePixels)[at]};
+					s.observedBgDepth[raster][at]=1;
+				}
 			}
 		}
 		// Controlled scene mode selects the same real BG2 producer wherever it
@@ -128,6 +161,21 @@ int main(int argc,char **argv) try {
 		const auto start=std::chrono::steady_clock::now();
 		S9xRemasterEndFrame(screen.data(),256,256,224,out.get(),&c,nullptr,&area,frame);
 		const double endFrameMs=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
+		if(emitterOracle && (frame==164 || frame==165 || frame==168 || frame==169 || frame==258 ||
+			frame==259 || frame==262 || frame==263)) {
+			for(int k:{7,63}) {
+				// West shutter's `(3,31)` occurrence is offscreen in the
+				// emitter's signed room coordinates. It has no H/V flip.
+				const float x=31-(c.backgroundScrollX&511)+0.5f,y=248+k/8-(c.backgroundScrollY&511)+0.5f;
+				require(x<0 || x>=256 || y<0 || y>=224,"conditional emitter is not offscreen");
+				const auto got=std::find_if(out->hiddenEmitters.begin(),out->hiddenEmitters.end(),[&](const auto &e){
+					return e.x==x && e.y==y && e.emission==std::array<uint8_t,4>{237,69,195,29};});
+				if(frame==169 || frame==258) {
+					require(got!=out->hiddenEmitters.end() && got->z==(k==7?32:24)*out->lightingCoordinateScale/255.f,
+						"native conditional emitter did not follow uploaded frame/opening geometry");
+				} else require(got==out->hiddenEmitters.end(),"native conditional emitter used an inactive or not-yet-uploaded door");
+			}
+		}
 		if(!cold) {
 			require(bool(s.dungeonStructure),"missing completed-room structural publication");
 			if(!initial) {
@@ -142,6 +190,7 @@ int main(int argc,char **argv) try {
 			} else {
 				require(S9xRemasterDungeonCacheStages().solves==0,"completed native room structurally solved again");
 				require(initial->cells==s.dungeonStructure->cells,"complete native immutable BG/plane inventory changed");
+				require(initial->doorLandings==s.dungeonStructure->doorLandings,"resident opening datums changed");
 			}
 			for(int bg:{0,1}) {
 				const unsigned sc=c.ppuMapBase[bg];
@@ -150,6 +199,95 @@ int main(int argc,char **argv) try {
 					const auto ppuWord=little(v+uint16_t(2*(sc+2048*(y/32)+1024*(x/32)+32*(y%32)+x%32)));
 					const auto at=(bg?0:8192)+2*cell;
 					require(ppuWord==little(s.dungeonAppearanceWords.data()+at),"published appearance was not actual PPU upload");
+				}
+			}
+			if(doorOracle) {
+				const int outer=32*64+61, middle=31*64+60;
+				const int w=little(s.dungeonAppearanceWords.data()+2*middle);
+				const int state=(w&1023)==0x26?0:(w&1023)==0x2a?1:(w&1023)==9?2:-1;
+				require(state>=0,"unexpected native door phase");
+				const auto &attachments=s.runtimeDungeonHeightMap.doorframeAttachments;
+				const auto find=[&](int cell,int plane)->const RemasterDungeonHeightMap::DoorframeAttachment * {
+					for(const auto &a:attachments)if(a.cell==cell && a.plane==plane)return &a;
+					return nullptr;
+				};
+				// Independent landing witness from the initial route contacts: +24
+				// visible and 0 hidden for closed-start. Open-start must attest its
+				// own landing before it can transport anything to closing art.
+			const auto *a=find(outer,0),*b=find(outer,1);
+				require(a && a->visible && a->base==40 && a->openingBase==24 && a->mask==UINT64_MAX,
+					("frame "+std::to_string(frame)+": surviving outer cap lost +40 / +24 opening on visible plane").c_str());
+				require(b && !b->visible && b->base==16 && b->openingBase==0,
+					"outer cap lost separately attested hidden plane");
+				const auto *member=find(middle,0);
+				if(state==1)require(!member,"intermediate member without authored relief acquired geometry");
+				else require(member && member->visible && member->base==32 && member->openingBase==24 &&
+					member->mask==(state==0?UINT64_MAX:UINT64_C(0x0000e0feffffffff)),"current center band/mask not reconstructed");
+				if(state==2 && (!openFirst || reopening)) {
+					const auto *floor=find(32*64+59,0),*hidden=find(32*64+59,1);
+					require(floor && floor->visible && floor->base==24 && hidden && !hidden->visible && hidden->base==0,
+						"recognized opening floor did not inherit its own plane datums");
+					// The other tile in this opening is authored as Obstacle, not a
+					// confirmed landing floor. Do not solve that classification here.
+					require(!find(32*64+60,0),"unqualified opening tile acquired a floor claim");
+				}
+				if(frame==164 || frame==262)require(frameMismatches==24 && state==(frame==164?0:1),"lost closed/midpoint PPU lag boundary");
+				if(frame==168 || frame==258)require(frameMismatches==16 && state==(frame==168?1:2),"lost midpoint/open PPU lag boundary");
+				if(frame==165 || frame==259 || frame==169 || frame==263)
+					require(!frameMismatches && state==(frame==169?2:frame==263?0:1),"wrong uploaded shutter phase");
+				RemasterFrameChannelResolver resolver(*out);
+				const bool fieldBoundary=frame==164 || frame==165 || frame==168 || frame==169 || frame==170 ||
+					frame==258 || frame==259 || frame==262 || frame==263 || frame==264;
+				if(fieldBoundary) {
+					RemasterLightingFieldCache coldField;warmField.update(*out,true);coldField.update(*out,true,true);
+					require(warmField.height==coldField.height && warmField.surface==coldField.surface &&
+						warmField.occlusion==coldField.occlusion && warmField.authoredNormals==coldField.authoredNormals &&
+						warmField.visualClaims==coldField.visualClaims,"warm lighting fields differ from current cold scene");
+				}
+				const auto checkPixel=[&](int cell,int k,int base,uint64_t hash,bool height,std::array<int,3> normal) {
+					const int word=little(s.dungeonAppearanceWords.data()+2*cell);
+					const unsigned x=(cell%64*8+((word&0x4000)?7-k%8:k%8)-c.backgroundScrollX)&511;
+					const unsigned y=(cell/64*8+((word&0x8000)?7-k/8:k/8)-c.backgroundScrollY)&511;
+					if(x>=256 || y>=224)return;
+					const auto at=y*256+x;
+					for(const auto *raster:{&out->mainPixels,&out->scenePixels,&out->observedBgPixels[1],&out->observedBgPixels[3]}) {
+						const auto &px=raster->at(at);
+						if(raster==&out->scenePixels && !px.instanceId)continue; // transparent scene sample
+						++doorRasterSamples;
+						const auto &i=out->tileInstances.at(px.instanceId-1);
+						const auto &g=resolver.effective.at(px.instanceId-1);
+						require(i.sourceIndex==1 && i.tileId.hash==hash && i.tileNumber==(word&1023) &&
+							i.palette==((word>>10)&7) && i.ppuPriority==((word>>13)&1) &&
+							i.hFlip==bool(word&0x4000) && i.vFlip==bool(word&0x8000) && px.tilePixel==k,"door raster lost exact current PPU source");
+						require(i.heightOffset==base && g.hasHeight==height && (!height || g.height[k]==7-k%8),"door raster lost effective local height");
+						require(g.hasNormals==(normal[0]>=0) && (!g.hasNormals ||
+							std::equal(normal.begin(),normal.end(),g.normalXyz.begin()+3*k)),"door raster lost current normal source");
+						require(!i.visualClaim.published,"native conflicting frame claim falsely published");
+						if(!height)require(S9xRemasterInstanceGeometryUnresolved(i) && !g.hasOcclusion,"unknown leaf claimed an available channel");
+						if(fieldBoundary && raster==&out->scenePixels && height) {
+							const auto &channels=warmField.channelSources.at(at);
+							const auto donor=[&](RemasterMetadataChannel channel){return channels.donors[size_t(channel)].instanceId;};
+							require(channels.visible.instanceId==px.instanceId && donor(RemasterMetadataChannel::Height)==px.instanceId &&
+								(!g.hasNormals || donor(RemasterMetadataChannel::Normals)==px.instanceId) &&
+								(!g.hasOcclusion || donor(RemasterMetadataChannel::Occlusion)==px.instanceId),"visible door lost selected scene donor");
+							require(!warmField.samples[at].fallbackGround && warmField.height[2*at+1] &&
+								warmField.height[2*at]==S9xRemasterSignedHeightField(base,g.height[k]),"visible door height not used by CPU lighting");
+							++fieldSamples;
+						}
+					}
+				};
+				checkPixel(outer,7,40,0x3a0bf26dcc43ac3eULL,true,{-1,0,0});
+				if(state==2) {
+					checkPixel(middle,7,32,0x42f17089396b9f54ULL,true,{223,129,43});
+					checkPixel(middle,63,24,0x42f17089396b9f54ULL,true,{128,128,255});
+				}
+				if(state==1)checkPixel(middle,7,0,0xbcc81e31800b96edULL,false,{-1,0,0});
+				if(frame==165 || frame==169 || frame==263) {
+					std::vector<uint8_t> saved,roundTrip;
+					auto reopened=std::make_unique<RemasterFrame>();
+					require(S9xSerializeRemasterFrame(*out,saved) && S9xDeserializeRemasterFrame(saved,*reopened) &&
+						S9xSerializeRemasterFrame(*reopened,roundTrip) && saved==roundTrip,
+						"current shutter packet did not survive capture/reopen");
 				}
 			}
 			if(frame && std::getenv("ALTTP_NATIVE_CURRENT_ORACLE")) {
@@ -250,9 +388,16 @@ int main(int argc,char **argv) try {
 		}
 		if(std::getenv("ALTTP_NATIVE_TIMING"))std::cout<<','<<endFrameMs;
 		std::cout<<'\n';
+		++replayed;
+		if(openFirst && frame==271 && !reopening){reopening=true;seekFrame(164);}
+		if(openFirst && reopening && frame==177)break;
 	}
-	require(in.eof() && !in.gcount() && phases[0] && phases[5] && phases[23],"route lacks complete settled/plate/shutter phases");
-	std::cerr<<"PPU complete-room words matched="<<agreements<<" mismatched="<<disagreements<<" frames="<<frame<<'\n';
+	require((openFirst || (in.eof() && !in.gcount())) && phases[0] && phases[5] && phases[23],"route lacks complete settled/plate/shutter phases");
+	std::cerr<<"PPU complete-room words matched="<<agreements<<" mismatched="<<disagreements<<" frames="<<replayed<<'\n';
+	if(doorOracle) {
+		require(doorRasterSamples && fieldSamples,"no visible door raster/lighting samples exercised");
+		std::cerr<<"Door raster samples="<<doorRasterSamples<<" selected scene field samples="<<fieldSamples<<'\n';
+	}
 	if(std::getenv("ALTTP_NATIVE_CURRENT_ORACLE"))std::cerr<<"Current pixel oracle changed="<<currentPixels<<" independent default channels="
 		<<currentAuthored<<" alternative/generated local not default-oracled="<<overrides<<'\n';
 } catch(const std::exception &e) {std::cerr<<e.what()<<'\n';return 1;}

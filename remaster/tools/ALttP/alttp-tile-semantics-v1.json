@@ -2905,6 +2905,13 @@
       "context_dependent": false,
       "note": ""
     },
+    "v1:4bpp:21745224a2ed743d": {
+      "role": "doorway",
+      "normals": [],
+      "context_dependent": false,
+      "note": "",
+      "doorway_support": false
+    },
     "v1:4bpp:21762f6a3d1af991": {
       "role": "wall_corner",
       "normals": [
@@ -3916,6 +3923,14 @@
       "context_dependent": false,
       "note": ""
     },
+    "v1:4bpp:2cebb3991a2f5870": {
+      "role": "doorway",
+      "normals": [],
+      "context_dependent": false,
+      "note": "",
+      "doorway_support": true,
+      "doorway_support_direction": "east"
+    },
     "v1:4bpp:2d07bf83d9e367cf": {
       "role": "wall",
       "normals": [
@@ -4528,6 +4543,12 @@
       "context_dependent": false,
       "note": ""
     },
+    "v1:4bpp:33f0505bca5da8ea": {
+      "role": "door",
+      "normals": [],
+      "context_dependent": false,
+      "note": ""
+    },
     "v1:4bpp:34015ea08c7b63a1": {
       "role": "obstacle",
       "normals": [],
@@ -4679,6 +4700,13 @@
       "context_dependent": false,
       "note": "",
       "water": false
+    },
+    "v1:4bpp:35a7935a95a97f33": {
+      "role": "doorway",
+      "normals": [],
+      "context_dependent": false,
+      "note": "",
+      "doorway_support": false
     },
     "v1:4bpp:35cb0ec114f7fb89": {
       "role": "floor",
@@ -5082,6 +5110,13 @@
       "normals": [],
       "context_dependent": true,
       "note": "Kakariko village: annex eave. Geometry bound by verified Light World coordinates; metadata shared per tile ID."
+    },
+    "v1:4bpp:3a0bf26dcc43ac3e": {
+      "role": "doorway",
+      "normals": [],
+      "context_dependent": false,
+      "note": "",
+      "doorway_support": false
     },
     "v1:4bpp:3a0c2b1de4edc1f5": {
       "role": "wall",
@@ -10750,6 +10785,12 @@
       "normals": [
         "south_west"
       ],
+      "context_dependent": false,
+      "note": ""
+    },
+    "v1:4bpp:7fb511070eda81f8": {
+      "role": "door",
+      "normals": [],
       "context_dependent": false,
       "note": ""
     },

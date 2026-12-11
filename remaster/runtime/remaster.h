@@ -1011,16 +1011,25 @@ inline void S9xRemasterBeginFrame (size_t pixelCount, size_t pitch = 0, size_t w
 		std::lock_guard<std::mutex> lock(state.inventoryMutex);
 		if (state.profilePending)
 		{
-			state.dungeonClassifiedArtworkStates.clear();state.dungeonClassificationInputs.reset();
-			state.recordingProfile.reset();
-			state.runtimeDungeonHeightValid=false;state.outgoingGeometry={};
-			state.previousRuntimeDungeonHeightMap.roomIndex=0xffff;state.previousRuntimeDungeonBg1HeightMap.roomIndex=0xffff;
-			state.activeProfile = std::move(state.requestedProfile);
-			S9xRemasterOverworldLookup().compile(state.activeProfile);
-			state.completedEvidenceProfile.reset();
-			state.areaLightTransition = {};
-			state.dungeonGeometryProfileDirty = true;
-			state.profileMatchCache.clear();
+			// Only an already valid resident room may benefit. This does not
+			// authorize reuse across reset/ROM/seed changes (EndFrame still
+			// checks them), or reuse an invalid actor/transition certificate.
+			const bool unchangedResidentProfile=state.dungeonStructure && state.runtimeDungeonHeightValid &&
+				state.dungeonSnapshotValid && !state.dungeonGeometryProfileDirty &&
+				S9xRemasterProfilePublicationEqual(state.activeProfile,state.requestedProfile);
+			if(!unchangedResidentProfile) {
+				state.dungeonClassifiedArtworkStates.clear();state.dungeonClassificationInputs.reset();
+				state.recordingProfile.reset();
+				state.runtimeDungeonHeightValid=false;state.outgoingGeometry={};
+				state.previousRuntimeDungeonHeightMap.roomIndex=0xffff;state.previousRuntimeDungeonBg1HeightMap.roomIndex=0xffff;
+				state.activeProfile = std::move(state.requestedProfile);
+				S9xRemasterOverworldLookup().compile(state.activeProfile);
+				state.completedEvidenceProfile.reset();
+				state.areaLightTransition = {};
+				state.dungeonGeometryProfileDirty = true;
+				state.profileMatchCache.clear();
+			}
+			state.requestedProfile={};
 			state.profilePending = false;
 		}
 		if (state.areaLightsPending)
@@ -3157,6 +3166,118 @@ inline bool S9xRemasterRefreshDungeonInk(RemasterState &s,const RemasterDungeonF
 	return true;
 }
 
+// Reattach presentation only. No live collision/Link contact can add a landing,
+// select a plane, or solve a floor. Complete settled frames have already been
+// classified from the uploaded words, including independent opening ownership.
+// The shutter midpoint has its own ROM writer; attest ALL its words before
+// activating the authored outer ramp, never reinterpret the animated leaf as
+// an open frame just because a tile happens to have metadata elsewhere.
+inline void S9xRemasterRefreshDungeonDoorRegions(const RemasterDungeonFloorContext &c,
+	const std::vector<RemasterDungeonHeightMap::DoorLanding> &landings,
+	const RemasterDungeonRoomStructure &structure,RemasterDungeonFloorContext::Placement *tiles,
+	const std::array<bool,4096> &unchanged,const std::array<bool,4096> &aliasedInk,
+	std::array<RemasterOccurrenceGeometryStatus,4096> &status,RemasterDungeonHeightMap &m)
+{
+	using Surface=RemasterDungeonFloorContext::Surface;
+	using Occurrence=RemasterOccurrenceGeometryStatus;
+	if(landings.empty() || !c.verifiedAlttpRom || !c.dungeonTemplateData || c.placementBackgroundIndex>1)return;
+	for(auto it=landings.begin();it!=landings.end();) {
+		const auto first=it++;
+		while(it!=landings.end() && it->assembly==first->assembly)++it;
+		const int origin=first->assembly-1,direction=first->direction;
+		if(direction>=4 || origin<0)continue;
+		const int w=direction<2?4:3,h=direction<2?3:4;
+		if(origin%64+w>64 || origin/64+h>64)continue;
+		const auto word=[&](int cell){return c.constructedMaps[2*cell]|c.constructedMaps[2*cell+1]<<8;};
+		bool changed=false,competing=false,settled=false;
+		for(int y=0;y<h;++y)for(int x=0;x<w;++x) {
+			const int cell=origin+y*64+x;const auto &t=tiles[cell];
+			changed|=!unchanged[cell];
+			// A separately proved jamb has only two-word scope; it cannot be
+			// promoted to the footprint's complete owner here.
+			if(t.doorAssembly) {
+				if(t.doorAssembly!=first->assembly || t.doorDirection!=direction || t.splitDoorPart ||
+					!S9xRemasterOrdinaryDoorTemplate(t.doorTemplateOffset))competing=true;
+				else if(t.surface==Surface::Door || t.closedDoorAssembly)settled=true;
+			}
+			if(t.doorDirection==0xfe)competing=true;
+		}
+		if(!changed)continue;
+		// Overlapping initial footprints do not provide a unique coordinate
+		// owner. This includes two competing axes on different gameplay planes.
+		for(const auto &other:landings)if(other.assembly!=first->assembly || other.direction!=first->direction) {
+			const int at=other.assembly-1,ow=other.direction<2?4:3,oh=other.direction<2?3:4;
+			if(at%64<origin%64+w && origin%64<at%64+ow && at/64<origin/64+h && origin/64<at/64+oh)
+				competing=true;
+		}
+		// OperateShutterDoors sets counter=2 for its midpoint (plus the
+		// shutter type's +2). Directional DrawDoor* writes these 12 words on
+		// BG2. Match the current PPU, including palette, with only priority
+		// excluded from structural identity. The raster still uses exact priority.
+		static constexpr uint16_t midpointSources[]={0x3082,0x30e2,0x3142,0x31a2};
+		bool midpoint=!settled && !competing && c.placementBackgroundIndex==1;
+		const int source=midpointSources[direction];
+		// Shutter dispatches do not mirror the writer. The west/east sources
+		// already include their native H/V bits and south/east already offset
+		// the destination to the three-band bounding box attested at entry.
+		for(int x=0;midpoint && x<w;++x)for(int y=0;midpoint && y<h;++y) {
+			const auto *p=c.dungeonTemplateData+source+2*(x*h+y);
+			midpoint=((word(origin+64*y+x)^(p[0]|p[1]<<8))&0xdfff)==0;
+		}
+		// Only this coordinate footprint is reconstructed. Erase its old local
+		// outputs even if a member's word survived but its owner did not.
+		const auto inside=[&](int cell){return cell%64>=origin%64 && cell%64<origin%64+w &&
+			cell/64>=origin/64 && cell/64<origin/64+h;};
+		m.doorframeAttachments.erase(std::remove_if(m.doorframeAttachments.begin(),m.doorframeAttachments.end(),
+			[&](const auto &a){return inside(a.cell);}),m.doorframeAttachments.end());
+		for(int y=0;y<h;++y)for(int x=0;x<w;++x) {
+			const int cell=origin+64*y+x;auto &t=tiles[cell];
+			const bool owned=settled && !competing && t.doorAssembly==first->assembly && t.doorDirection==direction;
+			const int band=S9xRemasterDoorBand(cell,origin,direction);
+			const bool opening=owned && (t.surface==Surface::Floor || (t.surface==Surface::Unknown && t.diagnosticAuthoredFloor));
+			bool frame=owned && (t.surface==Surface::Door || (t.surface==Surface::ClosedDoor && t.closedDoorAssembly));
+			const auto &initial=structure.cells[c.placementBackgroundIndex][cell];
+			const bool sameCapIdentity=(word(cell)&0xdfff)==(initial.initialWord&0xdfff) && t.tileHash==initial.initialHash;
+			const bool capRole=!t.diagnosticAuthoredFloor && (t.surface==Surface::Door || t.surface==Surface::Wall);
+			// The midpoint cap also has to survive from the certified assembly;
+			// never transfer a cap role to a replacement merely matching a word.
+			if(midpoint && band==2 && sameCapIdentity && capRole && t.hasHeight && t.opaqueMask &&
+				!t.stairSourceAmbiguous && !aliasedInk[cell] && !t.structuralReplacement && !t.authoredObstacle && !t.obstacleAssembly &&
+				!t.diagonalHeightPreview && !m.producerOwnedStair[cell]) {
+				// This writer's terminal band is solid cap, not a mixed opening.
+				// Only use its own authored ramp; the intermediate interior is
+				// not certified by the settled leaf/opening rules.
+				t.surface=Surface::Door;t.doorTemplateOffset=source;t.closedDoorAssembly=true;
+				t.doorAssembly=first->assembly;t.doorDirection=direction;frame=true;
+			}
+			if(!frame && !opening && !m.producerOwnedWall[cell] && !m.producerOwnedStair[cell] && t.surface!=Surface::OutOfBounds &&
+				(status[cell]!=Occurrence::Inherit || t.surface==Surface::Door || t.surface==Surface::ClosedDoor)) {
+				m.offsets[cell]=255;status[cell]=competing?Occurrence::Conflict:Occurrence::Unresolved;
+			}
+			if(!frame && !opening)continue;
+			if(!t.opaqueMask || !t.hasHeight || t.stairSourceAmbiguous || aliasedInk[cell] ||
+				t.structuralReplacement || t.authoredObstacle || t.obstacleAssembly || t.diagonalHeightPreview ||
+				m.producerOwnedStair[cell]) {
+				m.offsets[cell]=255;status[cell]=Occurrence::Unresolved;continue;
+			}
+			int visibleBase=255;bool conflict=false;
+			for(auto landing=first;landing!=it;++landing) {
+				if(landing->direction!=direction || landing->base==255)continue;
+				const auto a=opening ? RemasterDungeonHeightMap::DoorframeAttachment{cell,landing->plane,landing->base,
+					UINT64_MAX,t.doorTemplateOffset,landing->visible,landing->base} :
+					S9xRemasterDoorFrameRegion(cell,landing->plane,landing->base,landing->visible,band,t);
+				m.doorframeAttachments.push_back(a);
+				if(a.visible) {conflict|=visibleBase!=255 && visibleBase!=a.base;visibleBase=a.base;}
+			}
+			m.offsets[cell]=conflict?255:visibleBase;
+			status[cell]=conflict?Occurrence::Conflict:visibleBase==255?Occurrence::Unresolved:Occurrence::Inherit;
+			m.producerOwnedWall[cell]=false;
+			m.producerZeroFloor[cell]=opening && !conflict && visibleBase!=255 &&
+				std::all_of(t.height.begin(),t.height.end(),[](int16_t h){return h==0;});
+		}
+	}
+}
+
 inline void S9xRemasterRefreshDungeonAppearance(RemasterState &s,const RemasterDungeonFloorContext &c)
 {
 	using Surface=RemasterDungeonFloorContext::Surface;
@@ -3178,7 +3299,7 @@ inline void S9xRemasterRefreshDungeonAppearance(RemasterState &s,const RemasterD
 		auto &m=bg?s.runtimeDungeonHeightMap:s.runtimeDungeonBg1HeightMap;
 		m=*s.dungeonInitialAppearance[bg];
 		auto status=std::make_shared<std::array<Occurrence,4096>>();
-		std::array<bool,4096> unchanged{};
+		std::array<bool,4096> unchanged{},aliasedInk{};
 		for(int i=0;i<4096;++i) {
 			const auto &d=structure.cells[bg][i];const auto &t=(*tiles)[i];
 			const auto &old=(*s.dungeonInitialTiles[bg])[i];
@@ -3190,6 +3311,7 @@ inline void S9xRemasterRefreshDungeonAppearance(RemasterState &s,const RemasterD
 			};
 			const bool sameHash=d.initialHash==t.tileHash;
 			const bool exactInk=sameHash && graphicsEqual(d.initialWord);
+			aliasedInk[i]=sameHash && !exactInk;
 			// Priority/palette and ink are current. Generated local output only
 			// survives when its full classified producer/assembly is unchanged.
 			const bool exactLocalFloor=old.surface==Surface::Floor && t.surface==Surface::Floor &&
@@ -3235,10 +3357,11 @@ inline void S9xRemasterRefreshDungeonAppearance(RemasterState &s,const RemasterD
 			m.offsets[i]=conflict?255:base;
 			(*status)[i]=conflict?Occurrence::Conflict:base==255?Occurrence::Unresolved:Occurrence::Inherit;
 		}
-		m.currentOccurrenceStatus=std::move(status);
 		const auto stale=[&](const auto &v){return !unchanged[v.cell];};
 		m.localHeightPreviews.erase(std::remove_if(m.localHeightPreviews.begin(),m.localHeightPreviews.end(),stale),m.localHeightPreviews.end());
 		m.doorframeAttachments.erase(std::remove_if(m.doorframeAttachments.begin(),m.doorframeAttachments.end(),stale),m.doorframeAttachments.end());
+		S9xRemasterRefreshDungeonDoorRegions(context,structure.doorLandings[bg],structure,tiles->data(),unchanged,aliasedInk,*status,m);
+		m.currentOccurrenceStatus=std::move(status);
 		if(m.placedFloorSupport) {
 			auto support=std::make_shared<RemasterDungeonHeightMap::PlacedFloorSupport>(*m.placedFloorSupport);
 			for(int i=0;i<4096;++i)if(!unchanged[i])(*support)[i]={};

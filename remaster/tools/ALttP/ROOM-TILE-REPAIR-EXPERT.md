@@ -104,7 +104,10 @@ into zero arrays, flatten relief, or add room/hash/coordinate patches.
    ALTPAT1 planes, state, profile, runtime solution and map when available.
    Require floor bases, effective sources, ramps/directions and denominators;
    a viewport or hash-level height key is not approval.
-8. Run relevant non-height source/composition tests, curated full remaster gate,
+8. Build the macOS app in **Release only by default**. Build Debug only when
+   explicitly requested or required to investigate a specific bug, recording the
+   reason. Do not routinely build both configurations or duplicate validation
+   against both. Run relevant non-height source/composition tests, curated full remaster gate,
    `git diff --check`, and required macOS build for runtime changes. Use Metal
    tests when the changed GPU path needs them. Compare matching gameplay captures
    where needed; clearly identify any fresh post-repair capture still required.

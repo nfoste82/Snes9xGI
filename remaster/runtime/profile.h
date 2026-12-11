@@ -440,6 +440,55 @@ struct RemasterProfile
 	int offscreenRepresentativeEmitters = 1; // Independent default; legacy -1 also resolves to 1.
 };
 
+// The editor republishes its in-memory profile on resume, including unsaved
+// edits. Compare runtime records, not exported TOML (which can omit data or
+// normalize it), a hash, or object padding. Parser rule line numbers alone
+// are not runtime metadata. Presence bits participate even for all-zero data.
+inline bool S9xRemasterProfilePublicationEqual(const RemasterProfile &a,const RemasterProfile &b)
+{
+	const auto settings=[](const RemasterProfile &p){return std::tie(p.schemaVersion,p.gameTitle,p.romSha256,
+		p.lightingCoordinateScale,p.cameraDirection,p.indirectBounceCount,p.indirectRoughness,p.reflectanceBoost,
+		p.linkLampBrightness,p.originalSceneContribution,p.heightPreviewMultiplier,p.upperFloorHeight,p.samplesPerFrame,
+		p.representativeEmitters,p.hybridDirect,p.legacySampleAccumulation,p.areaLights,p.areaSceneSettings,
+		p.authoredOverworldOffsets,p.overworldOffsets,p.overworldBackdropFloors,p.overworldTerrain,p.offscreenRepresentativeEmitters);};
+	const auto mapEqual=[](const auto &x,const auto &y,const auto &equal){
+		return x.size()==y.size() && std::equal(x.begin(),x.end(),y.begin(),[&](const auto &u,const auto &v){
+			return u.first==v.first && equal(u.second,v.second);});
+	};
+	const auto byFields=[](const auto &fields){return [fields](const auto &x,const auto &y){return fields(x)==fields(y);};};
+	const auto geometry=[](const RemasterGeometryLayers &g){return std::tie(g.height,g.normalXyz,g.hasHeight,g.hasNormals,g.heightSampling);};
+	if(settings(a)!=settings(b) || a.rules.size()!=b.rules.size() || a.obstacleGroups.size()!=b.obstacleGroups.size())return false;
+	if(a.calculatedOverworldHeights!=b.calculatedOverworldHeights &&
+		(!a.calculatedOverworldHeights || !b.calculatedOverworldHeights || a.calculatedOverworldHeights->values!=b.calculatedOverworldHeights->values))return false;
+	if(!mapEqual(a.materials,b.materials,byFields([](const RemasterMaterial &m){return std::tie(m.name,m.surfaceClass,
+		m.diffuseReflectance,m.roughness,m.metalness,m.specularLevel,m.zMin,m.zMax,m.receivesGi,m.castsShadow,m.hasDiffuseReflectance);})) ||
+		!mapEqual(a.assetGroups,b.assetGroups,byFields([](const RemasterAssetGroup &g){return std::tie(g.name,g.tileIds,g.material);})) ||
+		!mapEqual(a.contextBindings,b.contextBindings,byFields([](const RemasterContextBinding &v){return std::tie(v.tile,v.name);})) ||
+		!mapEqual(a.northWallRamps,b.northWallRamps,byFields([](const RemasterNorthWallRamp &v){return std::tie(v.tile,v.baseThirds,v.originalPin,v.flips,v.stretch);})) ||
+		!mapEqual(a.tileContexts,b.tileContexts,[&](const auto &x,const auto &y){return mapEqual(x,y,[&](const auto &u,const auto &v){
+			return geometry(u)==geometry(v) && u.normalIgnoreTileTransform==v.normalIgnoreTileTransform &&
+				u.directLightingOppositeFacing==v.directLightingOppositeFacing;});}))return false;
+	const auto assetFields=[](const RemasterAssetMetadata &m){return std::tie(m.tileId,m.tileRole,m.doorframeMask,m.hasDoorframeMask,
+		m.doorwaySupport,m.doorwaySupportDirection,m.hasTileSemantics,m.tileSemanticNormals,m.tileSemanticCorner,
+		m.tileSemanticContextDependent,m.tileSemanticWater,m.tileSemanticNote,m.materialSelectors,m.occlusion,m.emissionRgba,
+		m.emissionColorMask,m.emissionDepth,m.emissionOmnidirectional,m.combineEmitters,m.hasMaterialSelectors,m.hasOcclusion,
+		m.hasEmission,m.directLightingOppositeFacing,m.normalIgnoreTileTransform,m.geometryByFacing,m.geometryByFlip);};
+	if(!mapEqual(a.assets,b.assets,[&](const auto &x,const auto &y){
+		if(assetFields(x)!=assetFields(y) || geometry(x)!=geometry(y))return false;
+		for(unsigned i=0;i<4;++i)if(geometry(x.facingGeometry[i])!=geometry(y.facingGeometry[i]) ||
+			geometry(x.flipGeometry[i])!=geometry(y.flipGeometry[i]))return false;
+		return true;
+	}))return false;
+	if(!std::equal(a.rules.begin(),a.rules.end(),b.rules.begin(),byFields([](const RemasterProfileRule &r){return std::tie(
+		r.tileHash,r.assetGroup,r.material,r.tileId,r.source,r.sourceIndex,r.palette,r.specificity,r.hasTileHash,r.hasAssetGroup,
+		r.hasSource,r.hasSourceIndex,r.hasPalette); })))return false;
+	const auto memberEqual=byFields([](const RemasterObstacleMember &m){return std::tie(m.tileId,m.x,m.y,m.z,m.hflip,m.vflip,m.supportContact);});
+	return std::equal(a.obstacleGroups.begin(),a.obstacleGroups.end(),b.obstacleGroups.begin(),[&](const auto &x,const auto &y){
+		return x.name==y.name && x.spriteAssembly==y.spriteAssembly && x.movable==y.movable && x.members.size()==y.members.size() &&
+			std::equal(x.members.begin(),x.members.end(),y.members.begin(),memberEqual);
+	});
+}
+
 // Shared by native edits and Undo/Redo. Preserve intentional baseline sections,
 // but do not leave a new default-only section after returning to inheritance.
 inline void S9xRemasterSetAreaOffscreenRepresentatives(RemasterProfile &profile,

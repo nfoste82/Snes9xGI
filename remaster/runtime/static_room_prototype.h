@@ -247,7 +247,8 @@ struct RemasterStaticRoomScene {
 		}
 		std::unordered_map<RemasterVisibleFaceCloneKey,uint32_t,RemasterVisibleFaceCloneHash> clones;
 		const size_t original=f.tileInstances.size();
-		for(auto *r:{&f.scenePixels,&f.mainPixels,&f.subPixels,&f.observedBgPixels[0],&f.observedBgPixels[1]}) {
+		for(auto *r:{&f.scenePixels,&f.mainPixels,&f.subPixels,
+			&f.observedBgPixels[0],&f.observedBgPixels[1],&f.observedBgPixels[2],&f.observedBgPixels[3]}) {
 			const bool scene=r==&f.scenePixels;
 			for(size_t n=0;n<r->size();++n) {
 				auto &px=(*r)[n];if(!px.instanceId || px.instanceId>original || px.tilePixel>=64)continue;

@@ -31,8 +31,9 @@ inline bool S9xRemasterRoomEmitterLifecycle(const RemasterDungeonFloorContext &c
 	return c.submodule == 0 && c.constructionPhase == 0;
 }
 
-// Pure completed-frame adapter. WRAM has two row-major 64x64 maps (BG2 then
-// BG1); PPU screen blocks are streamed and cannot establish complete coverage.
+// Pure completed-frame adapter. Maps are row-major BG2 then BG1. On the
+// resident path EndFrame supplies the uploaded PPU presentation maps, never
+// future WRAM words or inactive replacement slot payloads.
 // Scratch is invocation-local: no room/animation/profile state survives a load,
 // defrost, transition or editor update. hashTile is the canonical v1 core hash.
 template<class HashTile>
@@ -139,6 +140,8 @@ inline RemasterRoomEmitterDiagnostics S9xRemasterAppendOffscreenRoomLights(
 	}
 	admissionTimer.stop();
 	RemasterLightingTrace::Scope publishTimer(RemasterLightingTrace::current(),RemasterLightingTrace::OffscreenPublish);
+	const RemasterDungeonHeightMap *maps[]={bg1,bg2};
+	std::array<std::unique_ptr<RemasterDungeonFrameRegionIndex>,2> regions;
 	for(const auto &candidate:candidates) {
 		const int layer=candidate.layer,cell=candidate.cell;
 		if(!admittedCells[layer][cell])continue;
@@ -175,32 +178,44 @@ inline RemasterRoomEmitterDiagnostics S9xRemasterAppendOffscreenRoomLights(
 			return e;
 		};
 		d.placements++;
-		const auto *map=layer==1 ? bg2 : bg1;
-		if (!map) { d.unknownBases++; continue; }
-		int32_t datum=0;
-		if (map)
-		{
-			// offsets is the solved visible artwork base, not Link's support.
-			// planeOffsets may describe a floor UNDER an unresolved wall/overlay;
-			// neither the active plane nor a nearby solved cell proves ownership.
-			if (map->roomIndex!=c.roomIndex || map->offsets[cell]==255 ||
-				(map->producerHashes[cell] && (map->producerHashes[cell]!=candidate.id.hash ||
-				map->producerFlips[cell]!=(uint8_t(bool(word&0x4000)) | (uint8_t(bool(word&0x8000))<<1)))))
-			{ d.unknownBases++; continue; }
-			datum=map->offsets[cell];
+		const auto *map=maps[layer];
+		// A gameplay floor may lie under a different or unresolved producer.
+		// Resident geometry requires exact current ink and the uploaded H/V bits.
+		if(!map || map->roomIndex!=c.roomIndex ||
+			((c.currentRoomAppearance || map->producerHashes[cell]) &&
+			(map->producerHashes[cell]!=candidate.id.hash ||
+			map->producerFlips[cell]!=(occurrence.hFlip | (occurrence.vFlip<<1))))) {d.unknownBases++;continue;}
+		if(map->currentOccurrenceStatus) {
+			occurrence.geometryStatus=(*map->currentOccurrenceStatus)[cell];
+			if(S9xRemasterInstanceGeometryUnresolved(occurrence)){d.unknownBases++;continue;}
 		}
+		if(!regions[layer] && !map->doorframeAttachments.empty())regions[layer]=std::make_unique<RemasterDungeonFrameRegionIndex>(map);
+		const auto *region=regions[layer].get();
+		const bool ownedDoor=region && region->first[cell]>=0 && !map->producerOwnedWall[cell] &&
+			!map->producerAuthoredObstacle[cell] && !map->producerOwnedStair[cell];
+		const int32_t datum=map->offsets[cell];
+		if(!ownedDoor && (datum==255 || (c.currentRoomAppearance && !map->producerOwnedWall[cell] &&
+			(a.tileRole==RemasterTileRole::Door || a.tileRole==RemasterTileRole::Doorway)))) {d.unknownBases++;continue;}
 		const std::array<int16_t,64> *placementLocal=nullptr;
-		for(const auto &preview:map->localHeightPreviews)if(preview.cell==cell){placementLocal=&preview.height;break;}
+		if(!ownedDoor)for(const auto &preview:map->localHeightPreviews)if(preview.cell==cell){placementLocal=&preview.height;break;}
+		bool unknownDoorSample=false;
 		for (int y=0; y<8; y++) for (int x=0; x<8; x++)
 		{
 			const int pixel=(word&0x8000 ? 7-y : y)*8+(word&0x4000 ? 7-x : x);
-			if(c.currentRoomAppearance) {
+			if(c.currentRoomAppearance || ownedDoor) {
 				unsigned ink=0;for(unsigned p=0;p<4;++p)
 					ink|=((c.graphics[uint16_t(address+p/2*16+(pixel/8)*2+p%2)]>>(7-pixel%8))&1)<<p;
 				if(!ink)continue;
 			}
 			const auto e=emissionAt(pixel);
 			if (!e[3] || !(e[0] || e[1] || e[2])) continue;
+			const int local=placementLocal && !selected ? (*placementLocal)[pixel] : localGeometry.hasHeight ? localGeometry.height[pixel] : 0;
+			int base=datum;
+			if(ownedDoor) {
+				const auto sample=S9xRemasterDungeonDoorBaseAt(*map,*region,cell,pixel,[&]{return local;});
+				if(!sample.known()){unknownDoorSample=true;continue;}
+				base=sample.base;
+			}
 			const int px=cell%64*8+x-scrollX, py=cell/64*8+y-scrollY;
 			// World-covered pixels remain with the authoritative pixel path. HUD
 			// ink suppresses that path's transport, so supply only those missing
@@ -216,19 +231,17 @@ inline RemasterRoomEmitterDiagnostics S9xRemasterAppendOffscreenRoomLights(
 			{
 				RemasterFrameHiddenEmitter hidden;
 				hidden.x=px+0.5f; hidden.y=py+0.5f;
-				int local=placementLocal && !selected ? (*placementLocal)[pixel] : localGeometry.hasHeight ? localGeometry.height[pixel] : 0;
 				// Same existing placement-local source consumed by visible tilePixel.
-				hidden.z=(datum+local)*frame.lightingCoordinateScale/255.0f;
+				hidden.z=(base+local)*frame.lightingCoordinateScale/255.0f;
 				hidden.depth=a.emissionDepth; hidden.omnidirectional=a.emissionOmnidirectional;
 				std::copy(e.begin(),e.end(),hidden.emission.begin());
 				if (localGeometry.hasNormals) {
-					float length=0;
 					for (int k=0;k<3;k++) {
 						hidden.normal[k]=localGeometry.normalXyz[pixel*3+k]/127.5f-1;
-						if (!ignoreTransform && ((k==0 && occurrence.hFlip) || (k==1 && occurrence.vFlip))) hidden.normal[k]=-hidden.normal[k];
-						length+=hidden.normal[k]*hidden.normal[k];
 					}
-					length=std::sqrt(length);
+					S9xRemasterTransformNormalForTileInstance(occurrence,hidden.normal[0],hidden.normal[1],hidden.normal[2],ignoreTransform);
+					float squared=0;for(float n:hidden.normal)squared+=n*n;
+					const float length=std::sqrt(squared);
 					if (length>0.0001f) for(auto &n:hidden.normal)n/=length;
 					else hidden.normal={{0,0,1}};
 				}
@@ -236,6 +249,7 @@ inline RemasterRoomEmitterDiagnostics S9xRemasterAppendOffscreenRoomLights(
 				RemasterLightingTrace::traffic(RemasterLightingTrace::OffscreenPublish,sizeof(hidden),sizeof(hidden));
 			}
 		}
+		d.unknownBases+=unknownDoorSample;
 	}
 	return d;
 }

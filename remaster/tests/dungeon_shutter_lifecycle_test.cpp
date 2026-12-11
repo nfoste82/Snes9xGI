@@ -103,6 +103,38 @@ struct Room {
 	}
 };
 
+static void residentProfilePublication() {
+	S9xRemasterInvalidateDungeonContinuity();
+	S9xRemasterSetLiveFramesEnabled(true);
+	auto room=std::make_unique<Room>();
+	S9xRemasterSetProfile(room->profile);room->render();
+	auto &s=S9xRemasterState();
+	const auto epoch=s.runtimeDungeonHeightEpoch;
+	require(bool(s.dungeonStructure),"resume fixture did not publish resident structure");
+	S9xRemasterSetProfile(room->profile);room->render();
+	require(s.runtimeDungeonHeightEpoch==epoch && !S9xRemasterDungeonCacheStages().solves,
+		"unchanged resident profile rebuilt immutable room");
+	// Explicit all-zero occlusion has different runtime presence from absent
+	// coverage. A profile comparison must not collapse either one by digest.
+	auto &asset=room->profile.assets.at(room->id);
+	asset.hasOcclusion=true;asset.occlusion.fill(0);
+	S9xRemasterSetProfile(room->profile);room->render();
+	require(s.runtimeDungeonHeightEpoch>epoch && S9xRemasterDungeonCacheStages().solves &&
+		s.activeProfile.assets.at(room->id).hasOcclusion,"actual edited channel did not publish on resume");
+	const auto edited=s.runtimeDungeonHeightEpoch;
+	S9xRemasterSetProfile(room->profile);room->context.romIdentity++;room->render();
+	require(s.runtimeDungeonHeightEpoch>edited && S9xRemasterDungeonCacheStages().solves &&
+		s.dungeonStructure && s.dungeonStructure->rom==room->context.romIdentity,"equal profile preserved a stale ROM lifetime");
+	const auto rom=s.runtimeDungeonHeightEpoch;
+	S9xRemasterSetProfile(room->profile);room->context.roomSeed={88,88,0};room->render();
+	require(s.runtimeDungeonHeightEpoch>rom && S9xRemasterDungeonCacheStages().solves &&
+		s.dungeonStructure && s.dungeonStructure->seed.x==88,"equal profile preserved a stale seed");
+	const auto seed=s.runtimeDungeonHeightEpoch;
+	S9xRemasterSetProfile(room->profile);++room->templates.back();room->render();
+	require(s.runtimeDungeonHeightEpoch>seed && S9xRemasterDungeonCacheStages().solves,
+		"equal profile preserved stale ROM template bytes");
+}
+
 static void normalPolicy() {
 	unsetenv("S9X_REMASTER_STATIC_ROOM");
 	for(bool different:{false,true}) {
@@ -307,12 +339,147 @@ static void currentOffscreenEmitter() {
 	draw();require(f.hiddenEmitters.empty(),"unuploaded or transparent offscreen emitter retained old source");
 }
 
+static void subscreenDoorObservation() {
+	unsetenv("S9X_REMASTER_STATIC_ROOM"); // exercise the retained compact visual model
+	S9xRemasterInvalidateDungeonContinuity();
+	auto room=std::make_unique<Room>();
+	auto &a=room->profile.assets.at(room->id);a.tileRole=RemasterTileRole::Doorway;
+	a.hasDoorframeMask=a.hasNormals=a.hasOcclusion=true;a.doorframeMask=1;
+	a.height[0]=3;a.height[1]=5;a.normalXyz[2]=255;a.occlusion[0]=173;
+	S9xRemasterSetProfile(room->profile);room->render();auto &s=S9xRemasterState();
+	const auto original=s.dungeonStructure.get();
+	room->render(); // settle resident presentation dependencies before seeding claims
+	const auto run=[&](int bg,bool reference,bool withRegion) {
+		if(reference)setenv("S9X_REMASTER_REFERENCE_RESIDENT_PROJECTION","1",1);
+		else unsetenv("S9X_REMASTER_REFERENCE_RESIDENT_PROJECTION");
+		for(int layer:{0,1}) {
+			auto &m=layer?s.runtimeDungeonHeightMap:s.runtimeDungeonBg1HeightMap;
+			m.doorframeAttachments.clear();m.currentOccurrenceStatus.reset();
+			if(layer==bg) {
+				m.offsets[Room::cell]=32;m.offsets[Room::cell+1]=255;
+				if(withRegion)m.doorframeAttachments.push_back({Room::cell,0,32,1,0x2716,true,24});
+				auto status=std::make_shared<std::array<RemasterOccurrenceGeometryStatus,4096>>();
+				(*status)[Room::cell+1]=RemasterOccurrenceGeometryStatus::Unresolved;
+				(*status)[Room::cell+2]=RemasterOccurrenceGeometryStatus::Conflict;m.currentOccurrenceStatus=status;
+			}
+		}
+		for(auto &p:s.dungeonProjection)if(p)p->invalidate();
+		// Give the compact visual consumer an independent, prepared conflict
+		// witness. It must annotate marked subscreen ink without publishing a
+		// scene offset or marking the opening pixel.
+		require(s.staticRoomScene && s.staticRoomScene->compact && s.staticRoomScene->faces.solved,
+			"missing compact scene for observation fixture");
+		for(int layer:{0,1})s.staticRoomScene->faces.solved->cells[layer][Room::cell]={};
+		if(withRegion) {
+			auto &claim=s.staticRoomScene->faces.solved->cells[bg][Room::cell];
+			claim.mask=1;claim.component=41;claim.status=RemasterVisualClaimStatus::Conflict;claim.frame=true;
+		}
+		S9xRemasterDungeonCacheStages()={};S9xRemasterBeginFrame(192,24,24,8);
+		RemasterFrameTileInstance i;i.source=RemasterSourceType::Background;i.sourceIndex=bg;i.tileId=room->id;
+		auto other=i;other.sourceIndex=1-bg;other.ppuPriority=1; // stock producer cannot borrow a base from the uploaded word
+		s.tileInstances={i,other};s.sceneRgb.assign(192,0);s.scenePixels.resize(192);
+		for(unsigned n=0;n<192;++n) {
+			const uint8_t k=(n/24)*8+n%8;const uint32_t owner=0x02000000|((1-bg)<<16);
+			s.mainOwners[n]=owner;s.mainInstanceIds[n]=2;s.mainTilePixels[n]=k;s.scenePixels[n]={owner,2,k};
+			s.observedBgPixels[2+bg][n]={uint32_t(0x02000000|(bg<<16)),1,k};s.observedBgDepth[2+bg][n]=1;
+		}
+		uint16_t screen[192]{};RemasterFrame f;
+		S9xRemasterEndFrame(screen,24,24,8,&f,&room->context);
+		require(original && s.dungeonStructure.get()==original && !S9xRemasterDungeonCacheStages().solves,"subscreen fixture rebuilt structure");
+		const auto verify=[&](const RemasterFrame &packet) {
+			RemasterLightingFieldCache cache;cache.update(packet,true,true);
+			const auto &r=packet.observedBgPixels[2+bg];
+			for(unsigned n:{0,1,8,16}) {
+				const auto &px=r[n];const auto &inst=packet.tileInstances.at(px.instanceId-1);
+				const auto &channels=cache.channelSources.at(n);
+				require(channels.visible.instanceId==packet.scenePixels[n].instanceId && channels.visible.instanceId!=px.instanceId,
+					"subscreen geometry replaced the visible stock/scene producer");
+				if(n<2) {
+					require(inst.heightOffset==(withRegion?(n?19:32):0),"subscreen-only door lost separate marked/opening bases");
+					for(auto channel:{RemasterMetadataChannel::Height,RemasterMetadataChannel::Normals,RemasterMetadataChannel::Occlusion})
+						require(channels.donors[size_t(channel)].instanceId==px.instanceId,"lighting did not select the subscreen-only door donor");
+					require(cache.height[2*n]==S9xRemasterSignedHeightField(withRegion?(n?24:35):(n?5:3),0),"subscreen donor used a tile-wide offset");
+				} else {
+					require(inst.geometryStatus==(n==8?RemasterOccurrenceGeometryStatus::Unresolved:RemasterOccurrenceGeometryStatus::Conflict),
+						"same producer at separate coordinates lost unresolved/conflict status");
+					require(!channels.donors[0].instanceId && !channels.donors[1].instanceId && !channels.donors[2].instanceId,
+						"unproved subscreen producer donated geometry");
+				}
+				require(!inst.visualClaim.published,"observation-only door acquired a published visual claim");
+				if(withRegion && n<2) {
+					const auto status=S9xRemasterPixelVisualClaim(packet,px).status;
+					require(status==(n?RemasterVisualClaimStatus::NotEvaluated:RemasterVisualClaimStatus::Conflict),
+						("compact subscreen claim mismatch bg="+std::to_string(bg)+" n="+std::to_string(n)+
+						" ref="+std::to_string(reference)+" status="+S9xRemasterVisualClaimName(status)).c_str());
+				}
+			}
+		};
+		verify(f);std::vector<uint8_t> bytes;auto reopened=std::make_unique<RemasterFrame>();
+		require(S9xSerializeRemasterFrame(f,bytes) && S9xDeserializeRemasterFrame(bytes,*reopened),"subscreen-door packet reopen failed");verify(*reopened);
+	};
+	for(int bg:{0,1})for(bool region:{true,false})for(bool ref:{true,false})run(bg,ref,region);
+	unsetenv("S9X_REMASTER_REFERENCE_RESIDENT_PROJECTION");
+}
+
+static void offscreenDoorRegions() {
+	auto room=std::make_unique<Room>();constexpr int cell=10*64+12;
+	auto &a=room->profile.assets.at(room->id);a.tileRole=RemasterTileRole::Doorway;
+	a.hasHeight=a.hasNormals=a.hasEmission=true;a.height[0]=0;a.height[1]=5;
+	for(int k:{0,1}) {a.emissionRgba[4*k]=255;a.emissionRgba[4*k+3]=32;
+		a.normalXyz[3*k]=192;a.normalXyz[3*k+1]=160;a.normalXyz[3*k+2]=224;}
+	auto c=room->context;c.currentRoomAppearance=true;c.backgroundScrollX=128;
+	// Keep only one current producer exposed to the emitter scan.
+	room->maps.fill(0xff);room->maps[2*cell]=0;
+	RemasterFrame f;f.width=256;f.height=8;
+	auto m=std::make_unique<RemasterDungeonHeightMap>();m->roomIndex=c.roomIndex;
+	m->offsets.fill(255);m->offsets[cell]=32;m->producerHashes[cell]=room->id.hash;
+	m->doorframeAttachments={{cell,0,32,1,0x2716,true,24},{cell,1,8,1,0x2716,false,0}};
+	const auto draw=[&] {f.hiddenEmitters.clear();S9xRemasterAppendOffscreenRoomLights(f,c,room->profile,m.get(),nullptr,S9xRemasterHashTile);};
+	for(unsigned flip=0;flip<4;++flip) {
+		room->maps[2*cell+1]=flip<<6;m->producerFlips[cell]=flip;draw();
+		require(f.hiddenEmitters.size()==2,"mixed emissive doorway lost an opaque sample");
+		for(int k:{0,1}) {
+			const float x=96+((flip&1)?7-k:k)-128+0.5f,y=((flip&2)?7:0)+0.5f;
+			const auto e=std::find_if(f.hiddenEmitters.begin(),f.hiddenEmitters.end(),[&](const auto &p){return p.x==x && p.y==y;});
+			require(e!=f.hiddenEmitters.end() && e->z==(k?24:32)*f.lightingCoordinateScale/255.f,
+				"offscreen door k0/k1 must use frame +32 and opening +24 (8-unit delta)");
+			require((e->normal[0]<0)==bool(flip&1) && (e->normal[1]<0)==bool(flip&2),"offscreen door normal transformed incorrectly");
+		}
+	}
+	auto status=std::make_shared<std::array<RemasterOccurrenceGeometryStatus,4096>>();m->currentOccurrenceStatus=status;
+	for(auto bad:{RemasterOccurrenceGeometryStatus::Unresolved,RemasterOccurrenceGeometryStatus::Conflict}) {
+		(*status)[cell]=bad;draw();require(f.hiddenEmitters.empty(),"unproved door emitted using an older datum");
+	}
+	(*status)[cell]=RemasterOccurrenceGeometryStatus::Inherit;
+	m->doorframeAttachments[1].visible=true;draw();require(f.hiddenEmitters.empty(),"competing visible plane emitted a geometry claim");
+	m->doorframeAttachments[1].visible=false;draw();require(f.hiddenEmitters.size()==2,"restored current door did not emit");
+	room->maps[2*cell]=1;
+	c.replacementEvidence.slots[0].position=2*cell;c.replacementEvidence.slots[0].words.fill(0);
+	draw();require(f.hiddenEmitters.empty(),"changed producer emitted the old door from an inactive replacement slot");
+	room->maps[2*cell]=0;draw();require(f.hiddenEmitters.size()==2,"restored exact producer missed warm emitter cache boundary");
+	a.normalIgnoreTileTransform=true;draw();
+	require(f.hiddenEmitters.size()==2 && f.hiddenEmitters[0].normal[0]>0 && f.hiddenEmitters[0].normal[1]>0,
+		"offscreen current authored normal policy failed to bypass H/V");
+	// Swap one canonical sample to transparent while retaining an authored
+	// emission entry on it. This is a distinct uploaded and certified asset.
+	room->graphics[0]&=0xbf;uint8_t ink[64];std::fill_n(ink,64,1);ink[1]=0;
+	const RemasterTileContentId masked{S9xRemasterHashTile(4,ink),1,4};
+	room->profile.assets[masked]=a;room->profile.assets[masked].tileId=masked;m->producerHashes[cell]=masked.hash;
+	draw();require(f.hiddenEmitters.size()==1 && f.hiddenEmitters[0].z==32*f.lightingCoordinateScale/255.f,
+		"transparent current opening emitted offscreen");
+	setenv("S9X_REMASTER_DISABLE_STATIC_CPU_CACHE","1",1);draw();unsetenv("S9X_REMASTER_DISABLE_STATIC_CPU_CACHE");
+	require(f.hiddenEmitters.size()==1 && f.hiddenEmitters[0].z==32*f.lightingCoordinateScale/255.f,
+		"cold emitter path disagreed after graphics upload");
+}
+
 int main(int argc,char **argv) try {
 	captureActorLifetime();
+	residentProfilePublication();
 	S9xRemasterSetLiveFramesEnabled(true);
 	if(argc==2) {
 		const std::string mode=argv[1];
-		if(mode=="normal")normalPolicy();else if(mode=="admission")handlerAdmission();else if(mode=="collision")settledCollisionOnly();else require(false,"unexpected test mode");
+		if(mode=="normal")normalPolicy();else if(mode=="admission")handlerAdmission();else if(mode=="collision")settledCollisionOnly();
+		else if(mode=="sub-observation")subscreenDoorObservation();else if(mode=="door-emitter")offscreenDoorRegions();else require(false,"unexpected test mode");
 		return 0;
 	}
 	settledCollisionOnly();
@@ -320,6 +487,8 @@ int main(int argc,char **argv) try {
 	parkedStockSplit();
 	structuralLifetime();
 	currentOffscreenEmitter();
+	subscreenDoorObservation();
+	offscreenDoorRegions();
 	S9xRemasterInvalidateDungeonContinuity();
 	setenv("S9X_REMASTER_STATIC_ROOM","0",1);
 	auto room=std::make_unique<Room>();

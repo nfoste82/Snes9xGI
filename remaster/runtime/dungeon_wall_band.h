@@ -90,16 +90,10 @@ inline WallBand wallBand(const RemasterDungeonFloorContext::Placement &t,
 		// when its pixels form disconnected jambs around an open void.
 		int d=t.doorDirection^1;out.downhill=1<<d;
 		int origin=t.doorAssembly-1;
-		int band=t.doorDirection==0?origin/64+2-cell/64:t.doorDirection==1?cell/64-origin/64:
-			t.doorDirection==2?origin%64+2-cell%64:cell%64-origin%64;
+		int band=S9xRemasterDoorBand(cell,origin,t.doorDirection);
 		if(band<0 || band>2)return {};
-		int maximum=INT16_MIN;
-		for(int k=0;k<64;k++)if(out.mask&(UINT64_C(1)<<k))maximum=std::max(maximum,int(t.height[k]));
-		int block=maximum>=0?maximum/8*8:0;bool phased=block>0 && block==8*band;
-		for(int k=0;k<64;k++)if(out.mask&(UINT64_C(1)<<k))phased&=
-			(!t.closedDoorAssembly && t.height[k]==0) || (t.height[k]>=block && t.height[k]<=block+7);
-		if(phased && !t.closedDoorAssembly)for(int k=0;k<64;k++)if(!t.height[k])out.mask&=~(UINT64_C(1)<<k);
-		out.phase=8*band-(phased?block:0);
+		const auto region=S9xRemasterDoorFrameRegion(cell,0,0,true,band,t);
+		out.mask=region.mask;out.phase=region.base;
 	}
 	return out;
 }
