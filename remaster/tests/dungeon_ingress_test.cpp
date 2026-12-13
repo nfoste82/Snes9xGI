@@ -27,7 +27,10 @@ int main() {
 	assert(!reach->equivalent(120*497+472)); // a door is not Link's component
 	attr[16*64+59]=1; // partially overwritten marker cannot open this slot
 	const auto incomplete=S9xRemasterBuildDungeonReachability(c);
-	assert(incomplete && !incomplete->qualified && incomplete->doors==0);
+	assert(incomplete && incomplete->qualified && incomplete->doors==1);
+	// A partly overwritten aperture is not a made-up walkthrough, and also
+	// does not remove the independently legal inside start.
+	assert(incomplete->body[0][16*64+45] && !incomplete->body[0][16*64+59]);
 	assert(incomplete->body[1][42*64+42]); // positive Link evidence is retained
 	attr[16*64+59]=0xf0;
 	attr[0]=0x90; // layer-toggle trigger can exist without an ordinary slot

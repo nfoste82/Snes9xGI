@@ -10,6 +10,7 @@ struct RemasterStaticRoomScene {
 	std::array<uint8_t,8192> collision;
 	RemasterDungeonReplacementEvidence replacements;
 	std::array<std::shared_ptr<const RemasterRoomDiagnostics>,2> sourceDiagnostics;
+	std::array<std::shared_ptr<const std::array<uint8_t,4096>>,2> sourceAuthoredOffsets;
 	RemasterFrame geometry;
 	struct Local {std::array<int16_t,64> height;std::array<uint8_t,192> normals;RemasterTileRole role=RemasterTileRole::Unknown;bool hasHeight=false,hasNormals=false,ignoreTransform=false;};
 	std::vector<Local> local;
@@ -27,6 +28,7 @@ struct RemasterStaticRoomScene {
 			c.constructedMaps && c.collisionAttributes &&
 			valid && room==c.roomIndex && profile==generation && rom==c.romIdentity &&
 			replacements==c.replacementEvidence && sourceDiagnostics[0]==m0.roomDiagnostics && sourceDiagnostics[1]==m1.roomDiagnostics &&
+			sourceAuthoredOffsets[0]==m0.authoredRoomOffsets && sourceAuthoredOffsets[1]==m1.authoredRoomOffsets &&
 			!std::memcmp(words.data(),c.constructedMaps,words.size()) &&
 			(c.currentRoomAppearance || !std::memcmp(collision.data(),c.collisionAttributes,collision.size()));
 	}
@@ -52,6 +54,7 @@ struct RemasterStaticRoomScene {
 			std::copy_n(c.constructedMaps,words.size(),words.begin());std::copy_n(c.collisionAttributes,collision.size(),collision.begin());
 			room=c.roomIndex;rom=c.romIdentity;profile=generation;replacements=c.replacementEvidence;
 			sourceDiagnostics={m0.roomDiagnostics,m1.roomDiagnostics};valid=true;
+			sourceAuthoredOffsets={m0.authoredRoomOffsets,m1.authoredRoomOffsets};
 			std::fprintf(stderr,"STATIC_ROOM model room=%u build_ms=%.3f\n",unsigned(room),(RemasterLightingTrace::now()-start)*1000);
 			return true;
 		}
@@ -101,6 +104,7 @@ struct RemasterStaticRoomScene {
 		std::copy_n(c.constructedMaps,words.size(),words.begin());std::copy_n(c.collisionAttributes,collision.size(),collision.begin());
 		room=c.roomIndex;rom=c.romIdentity;profile=generation;replacements=c.replacementEvidence;
 		sourceDiagnostics={m0.roomDiagnostics,m1.roomDiagnostics};
+		sourceAuthoredOffsets={m0.authoredRoomOffsets,m1.authoredRoomOffsets};
 		valid=true;
 		std::fprintf(stderr,"STATIC_ROOM scene room=%u build_ms=%.3f instances=%zu\n",unsigned(room),(RemasterLightingTrace::now()-start)*1000,f.tileInstances.size());
 		return true;
@@ -128,15 +132,18 @@ struct RemasterStaticRoomScene {
 				if(c.currentRoomAppearance && !S9xRemasterDungeonPresentationWordMatches(c,in,y/8*64+x/8))continue;
 				if(!c.currentRoomAppearance && shutter && !S9xRemasterDungeonShutterRasterMatches(c,in,y/8*64+x/8))continue;
 				// Movable obstacle overrides are actor-owned and remain per frame.
-				if(in.hasPlacementHeight || (!c.currentRoomAppearance && hasContexts && f.contextGeometry.count(px.instanceId)))continue;
+				if(in.hasPlacementHeight)continue;
 				const auto &sp=geometry.scenePixels[(in.sourceIndex*512+y)*512+x];
 				if(!sp.instanceId)continue;const auto &s=geometry.tileInstances[sp.instanceId-1];
-				if(hasBoundary && local[sp.instanceId-1].role==RemasterTileRole::OutOfBounds)continue;
+				if(!s.hasAuthoredRoomBase && !S9xRemasterInstanceGeometryUnresolved(s) && !c.currentRoomAppearance &&
+					hasContexts && f.contextGeometry.count(px.instanceId))continue;
+				if(s.hasAuthoredRoomBase && !S9xRemasterDungeonPresentationWordMatches(c,in,y/8*64+x/8))continue;
+				if(hasBoundary && !s.hasAuthoredRoomBase && local[sp.instanceId-1].role==RemasterTileRole::OutOfBounds)continue;
 				if(s.tileNumber!=in.tileNumber || s.hFlip!=in.hFlip || s.vFlip!=in.vFlip || sp.tilePixel!=px.tilePixel)continue;
 				// On a proved artwork-only refresh the immutable scene retains
 				// equivalent geometry under its original identity. Attest the
 				// occurrence against the current placement, not the old hash.
-				if(c.currentRoomAppearance || shutter) {
+				if(s.hasAuthoredRoomBase || c.currentRoomAppearance || shutter) {
 					const auto *current=currentPlacements[in.sourceIndex];
 					if(current ? !(in.tileId==RemasterTileContentId{current[y/8*64+x/8].tileHash,1,4}) : !(s.tileId==in.tileId))continue;
 				}
@@ -144,18 +151,24 @@ struct RemasterStaticRoomScene {
 				if(found==clones.end()) {
 					const auto &l=local[sp.instanceId-1];
 					auto copy=in;copy.shiftPlacementId=sp.instanceId;copy.heightOffset=s.heightOffset;copy.placementHeight=l.height;copy.hasPlacementHeight=l.hasHeight;
+					copy.diagonalBandPhase=s.diagonalBandPhase;
+					if(copy.diagonalBandPhase)f.schemaVersion=std::max(f.schemaVersion,49u);
+					copy.hasAuthoredRoomBase=s.hasAuthoredRoomBase;
+					if(copy.hasAuthoredRoomBase)f.schemaVersion=std::max(f.schemaVersion,48u);
 					copy.geometryStatus=s.geometryStatus;copy.visualClaim=s.visualClaim;copy.placementTileRole=s.placementTileRole;
 					copy.supportedFloorBase=s.supportedFloorBase;
-					if(!overlay.empty() && s.visualClaim.component>=0 && s.visualClaim.cell==y/8*64+x/8 &&
+					if(!copy.hasAuthoredRoomBase && !overlay.empty() && s.visualClaim.component>=0 && s.visualClaim.cell==y/8*64+x/8 &&
 						(c.currentRoomAppearance || shutter || in.tileId==s.tileId) && in.palette==s.palette && copy.supportedFloorBase==255) {
 						const int placement=in.sourceIndex*4096+s.visualClaim.cell;
 						auto foundOrder=overlay.find(placement);
 						if(foundOrder!=overlay.end() && !foundOrder->second.frame) {
 							const auto &v=foundOrder->second;
 							const int value=(*placementBases)[placement],physical=value==255?0:value;
-							if(s.visualClaim.published || s.heightOffset==physical) {
-								const bool publish=v.status==RemasterVisualClaimStatus::Solved;
-								copy.heightOffset=publish?v.base:physical;
+							const int phase=std::abs(s.diagonalBandPhase),visualBase=v.base+phase;
+							if(s.visualClaim.published || s.heightOffset-phase==physical) {
+								const bool publish=v.status==RemasterVisualClaimStatus::Solved &&
+									(!phase || (visualBase>=-32767 && visualBase<=32767 && visualBase!=255));
+								copy.heightOffset=publish?visualBase:physical+phase;
 								copy.visualClaim.status=v.status;copy.visualClaim.published=publish;
 								if(trace && scene && copy.heightOffset!=s.heightOffset && orderedSceneChanges.insert(placement).second)
 									trace->add(RemasterRoomHeightTrace::VisualPublish,placement,-1,copy.heightOffset,s.heightOffset,
@@ -168,6 +181,8 @@ struct RemasterStaticRoomScene {
 					// Preserve that channel while applying the solved placement base.
 					if(S9xRemasterInstanceGeometryUnresolved(copy)) {
 						copy.hasPlacementHeight=copy.hasPlacementNormals=copy.hasPlacementOcclusion=copy.placementNormalIgnoreTileTransform=false;
+						copy.hasAuthoredRoomBase=false;
+						copy.diagonalBandPhase=0;
 						copy.placementTileRole=RemasterTileRole::Unknown;
 					} else if(!c.currentRoomAppearance && !in.hasPlacementNormals) {
 						copy.placementNormalXyz=l.normals;copy.hasPlacementNormals=l.hasNormals;
@@ -178,7 +193,7 @@ struct RemasterStaticRoomScene {
 					const auto location=f.contextLocations.find(px.instanceId);
 					if(location!=f.contextLocations.end())
 						f.contextLocations.emplace(uint32_t(f.tileInstances.size()+1),location->second);
-					if(c.currentRoomAppearance && hasContexts) {
+					if((c.currentRoomAppearance || copy.hasAuthoredRoomBase) && hasContexts) {
 						const auto selected=f.contextGeometry.find(px.instanceId);
 						if(selected!=f.contextGeometry.end())f.contextGeometry.emplace(uint32_t(f.tileInstances.size()+1),selected->second);
 					}
@@ -209,7 +224,7 @@ struct RemasterStaticRoomScene {
 				const auto &tile=tiles[bg][cell];
 				if(tile.surface!=RemasterDungeonFloorContext::Surface::OutOfBounds)return RemasterRoomBoundaryCell{};
 				const auto &sp=geometry.scenePixels[(bg*512+y)*512+x];
-				if(!sp.instanceId)return RemasterRoomBoundaryCell{};
+				if(!sp.instanceId || geometry.tileInstances[sp.instanceId-1].hasAuthoredRoomBase)return RemasterRoomBoundaryCell{};
 				const auto &i=geometry.tileInstances[sp.instanceId-1];
 				if(i.visualClaim.status==RemasterVisualClaimStatus::NotEvaluated)return RemasterRoomBoundaryCell{};
 				const int at=(bg?0:8192)+2*cell;
@@ -255,6 +270,7 @@ struct RemasterStaticRoomScene {
 				const auto &i=f.tileInstances[px.instanceId-1];
 				if(i.source!=RemasterSourceType::Background || i.sourceIndex>1 || S9xRemasterInstanceGeometryUnresolved(i))continue;
 				const int bg=i.sourceIndex,x=(c.backgroundScrollX+n%f.width)&511,y=(c.backgroundScrollY+n/f.width)&511,cell=y/8*64+x/8;
+				if(maps[bg]->hasAuthoredRoomOffset(cell) || maps[bg]->unresolvedDoorPlacement(cell))continue;
 				const auto &tile=tiles[bg][cell];
 				const auto &base=solved[bg][cell];
 				if(base.status==RemasterVisualClaimStatus::NotEvaluated || tile.surface==Surface::OutOfBounds ||
@@ -269,10 +285,12 @@ struct RemasterStaticRoomScene {
 						conflict|=physical!=255 && physical!=a.base;physical=a.base;
 					}
 				}
+				const int phase=std::abs(i.diagonalBandPhase),visualBase=v.base+phase;
 				const bool publish=scene && selected[n].instanceId==px.instanceId && selected[n].tilePixel==px.tilePixel &&
-					v.status==RemasterVisualClaimStatus::Solved && !conflict && i.heightOffset==(physical==255?0:physical) &&
-					!i.hasPlacementHeight && !f.contextGeometry.count(px.instanceId) && i.supportedFloorBase==255;
-				const int offset=publish?v.base:i.heightOffset;
+					v.status==RemasterVisualClaimStatus::Solved && !conflict && i.heightOffset-phase==(physical==255?0:physical) &&
+					(!i.hasPlacementHeight || i.diagonalBandPhase<0) && !f.contextGeometry.count(px.instanceId) && i.supportedFloorBase==255 &&
+					(!phase || (visualBase>=-32767 && visualBase<=32767 && visualBase!=255));
+				const int offset=publish?visualBase:i.heightOffset;
 				const RemasterVisibleFaceCloneKey key{px.instanceId,cell,offset,publish};
 				auto clone=clones.find(key);
 				if(clone==clones.end()) {
@@ -291,6 +309,7 @@ struct RemasterStaticRoomScene {
 			const auto found=sources.find(id);if(found!=sources.end())return found->second;
 			return sources.emplace(id,S9xRemasterVisibleFaceSourceAt(f,id,S9xRemasterFrameMetadataForTile(f,f.tileInstances[id-1].tileId))).first->second;
 		},[&](int bg,int cell,int,int) {
+			if(maps[bg]->hasAuthoredRoomOffset(cell) || maps[bg]->unresolvedDoorPlacement(cell))return RemasterRoomBoundaryCell{};
 			const auto &tile=tiles[bg][cell];if(tile.surface!=Surface::OutOfBounds)return RemasterRoomBoundaryCell{};
 			const int off=(bg?0:8192)+2*cell;auto claim=solved[bg][cell];claim.status=currentBoundary.status;
 			return RemasterRoomBoundaryCell{&tile,uint16_t(words[off]|words[off+1]<<8),claim,currentBoundary.base};

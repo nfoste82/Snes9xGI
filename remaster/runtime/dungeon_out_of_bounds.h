@@ -27,7 +27,7 @@ inline RoomBoundaryDatum roomBoundaryDatum(uint16_t room,
 			if(!bothComplete || t.surface!=Surface::Wall || t.stairSourceAmbiguous || !t.tileHash ||
 				m.producerHashes[i]!=t.tileHash || m.producerFlips[i]!=(t.hflip | (t.vflip<<1)) ||
 				m.producerOwnedStair[i] || base==255 || base < -32767 || base > 32767)continue;
-			for(int p=0;p<2;p++)if(m.structuralPlaneOffsets[p][i]==base &&
+			for(int p=0;p<2;p++)if(!m.needsDoorPlacementDatum(p,i) && m.structuralPlaneOffsets[p][i]==base &&
 				!m.roomDiagnostics->cells[p*4096+i].heightConflict) {
 				++result.walls;
 				if(result.wall<0 || result.wallBase<base) {

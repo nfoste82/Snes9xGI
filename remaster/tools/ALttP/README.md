@@ -14,6 +14,257 @@ Profiles are in `remaster/profiles/ALttP/`. Authored tile semantics are in
 `remaster/tools/ALttP/alttp-tile-semantics-v1.json`; generated atlas and inspection
 artifacts remain under `build/remaster-geometry/`.
 
+## Map and Room Tile Editor: ROM rooms
+
+The former Tile Semantics editor is now **Map and Room Tile Editor**. Its existing
+launch command and world/tile-grid workflows are unchanged. Restart the Python
+server after updating; reloading the browser alone cannot update server code.
+
+Click **Rooms** and choose a room by hexadecimal ID. All 320 ROM room slots are
+listed, including indexed reconstruction failures. No gameplay visit, freeze or
+capture is required. The existing linked ROM room renderer expands the default
+room setup on demand. Its matching `zelda3.sfc` must be beside the renderer.
+The portable C++ height adapter is compiled on first calculation using `c++`;
+override it with `--room-solver PATH` if needed. Derived raw rooms and the adapter
+are cached beneath `build/remaster-geometry/map-room-editor` (`--room-cache`).
+The adapter source is `alttp_editor_room.cpp`. Experimental tile-wall stepping
+follows `S9X_REMASTER_EXPERIMENTAL_TILE_WALLS=1` in the server's environment and
+is identified in the room inspector; it is not enabled automatically.
+
+The linked renderer exports the settled loader's door slots, exits, and
+layer/dungeon-toggle records in `room.raw.dungeon-ingress.bin` (`ALTPIN3`). The
+height adapter checks the room and a fingerprint of both complete maps and
+both collision planes. It uses the same directional interior starts as the
+game's physical solver, independent of the entrance chosen to preview the room
+and without opening closed leaves or assigning height zero to a door. The
+inspector lists admitted, coalesced, and unresolved records. Older renderers
+can still preview artwork and calculate legacy geometry; absent inventory is
+explicitly unavailable, not an attestation of zero doors. Use a renderer built
+with `build_alttp_room_renderer.py` and its repository source
+`linked_room_preview_adapter.c` for ROM-default door starts. The build does
+not read the old workstation-local `alttp_room_preview_adapter.c`. A legal
+door body is movement evidence, not an elevation anchor: a new group without
+a verified room datum reports its signed group-relative samples separately,
+with no physical or actor base. Unavailable inventory and an occupied group
+with an unresolved datum are different states.
+
+Room artwork appears before height calculation, including when reopening the
+Rooms tab on refresh. While **Calculating heights…** is displayed, you can pan,
+zoom, change layers, select a tile, or open its authored Pixel Inspector. Height
+shading, numeric labels, and placement-base editing wait for the result.
+Switching rooms or leaving the Rooms tab cancels that tab's
+unfinished calculation, not other tabs' jobs or saves. If calculation fails,
+the artwork stays visible and **Recalculate heights** retries.
+
+The preview displays full 64×64 BG1/BG2 maps. Choose **All**, **BG1**, or **BG2**;
+All previews opaque BG2 texels over BG1; this is not a PPU priority or scene
+selection proof. Wheel zooms, drag pans, click selects,
+Cmd/Ctrl-click toggles a placement, and Shift-click extends a rectangle. The drag
+selector adds/removes rectangles. Choose an isolated BG when editing hidden
+placements or selecting an entire layer. Height shading includes local relief.
+The default calculated view also uses the game's complete-room visual model:
+`8*` means base 8 **if the matching occurrence and pixel are selected**. The
+editor cannot attest live visibility, competing seam order, or dynamic art.
+Claims apply only to their canonical opaque pixel masks, not stock main/sub
+buffers, peer BGs or gameplay support. Physical bases, conflicts, and planes
+remain separate diagnostics. Underlined doorway labels are frame references;
+the opening retains its per-pixel height. Out-of-bounds sheets may get a visual
+boundary datum, not a gameplay floor base. Magenta shading marks unknown opaque
+geometry. The Pixel Inspector shows modeled values read-only; only separately
+attested authored arrays are editable or copied as canonical data.
+Enable **Tile heights** for per-tile base labels: calculated values are gray,
+baked values use the world editor's blue (`#66ffff`), and unresolved values show
+`?`. Clicking **Absolute base offset** selects its contents. Enter/Return saves
+an explicitly entered value using the same validation as **Save offset**; an
+untouched calculated reference does not save on Enter. Conditional, per-pixel,
+and mixed-floor placements are not prefilled; explicitly entering a manual
+override prompts to confirm replacing the whole placement, even for zero.
+Mixed floor geometry warns even when no conditional scene base is available:
+the scalar pin replaces the automatic mixed-floor calculation, not the authored
+artwork. The warning also applies when an existing pin masks that source.
+Validated height results update in place without
+reloading the room or resetting pan, zoom, and selection. Clear authored offsets
+still asks for confirmation.
+Clicking a room placement also opens its shared tile inspector in the right
+panel, including Art/Height/Normal/Emission/Occlusion previews and editable tile
+role, facing, context-dependent flag and notes. Room bindings and H/V variants
+select the appropriate layer previews. Metadata edits affect shared artwork;
+recalculate the room afterward to refresh its derived geometry.
+
+**Save offset** writes one absolute signed base to the selection. **Bake selected
+current offsets** stores each eligible physical numeric base independently;
+conditional, order-dependent, per-pixel, mixed-floor, and unresolved placements
+cannot be baked. A physical-only scalar is not disqualified merely because the
+summary says the visual model is unsupported. The diagonal phase correction
+still applies to eligible diagonal placements.
+**Clear authored offsets** restores automatic
+calculation. Zero is explicit, not absence. Offsets preserve authored local relief
+and normals. Value 255 is reserved by the dungeon solver and cannot be authored.
+Writes use profile revisions, check disk bytes, preserve unrelated text/data,
+and atomically replace the selected TOML. Reload the profile in Snes9x afterward.
+**Flag for review** also supports exact room/BG coordinates in the existing
+profile-bound review queue.
+
+Room overrides use schema 43 `[[room_offsets]]` records keyed by room, zero-based
+background, x and y. Expected tile hash and H/V flips prevent a replacement tile
+from inheriting an unrelated edit. These are human-authored exceptions, not new
+algorithmic coordinate heuristics. Recalculation never overwrites them.
+
+The current local reference renderer reconstructed 319/320 room slots during
+feature validation. Slot `0x017` transitions to `0x027` instead of settling in
+the requested room; the editor reports this failure rather than allowing edits
+against another room's data. This is renderer availability, not height coverage.
+
+The input is explicitly **ROM default state**, not a claim of gameplay parity or
+complete-room validation. Default graphics themes, doors, switches and scripted
+states can differ from live play. The adapter does not invent observed Link
+ingress or stair traversal evidence. A settled ROM-default start from an
+entrance belonging to the requested room may seed the movement solver; borrowed
+entrances remain unseeded. Missing local geometry remains incomplete
+even when its base has been authored. Optional captured-state integration is not
+part of this first version.
+
+The room summary reports per-BG occurrence and opaque-pixel denominators and
+separate groups for missing local height, unresolved base, mixed/unsupported
+assembly, unknown live selection/order, and stale authored identity. Groups can
+overlap. A modeled base is not a request for an authored pin; a missing local
+source cannot be fixed just by entering a base. Counts are a review inventory,
+not certification of height coverage. The native export keeps the legacy
+physical fields and adds `visual_claim` (signed base, component, canonical
+mask/samples, frame flag, source and publication reason), `visual_model`,
+`profile_sha256`, and `authoring_summary`. `offset_pin_guard: "mixed_floor"`
+identifies placements with mixed-floor local geometry (including the unedited
+source behind a pin); the broader `partial_mixed_or_unsupported` group is not
+itself a pin guard. The service binds these to the room's snapshot and current
+profile/metadata revision. See [the test guide](../remaster-tests.md#alttp-room-editor-gates)
+for the portable and external fixture gates.
+
+For collision modes without a production structural solve, matching manual bases
+can still publish as **surface-only** overrides. They preserve local relief but
+do not provide actor support, occupancy, stair connectivity, transition anchors,
+or offscreen emitter heights. The inspector reports `authored_surface_only` and
+an unresolved gameplay plane. A save is rejected before touching the profile if
+any non-clear edit cannot apply (for example, a wholly transparent placement).
+
+### Room tile layers and overlays
+
+In **Rooms**, select a tile to open its layer views in the right sidebar. It edits
+the focused placement's exact tile ID and authored source, not every selected
+tile or semantic alias. The source may be shared default, a flip variant, or a
+named context. Edits affect all uses of that exact source, including other
+rooms. An explicitly selected alternate is not necessarily active at the pick.
+Ambiguous facing-specific geometry is not writable in ROM Rooms.
+If an asset already has flip-specific geometry enabled, the source menu can
+also offer the selected orientation's missing height or normal layer.
+The shared fallback stays active until you explicitly choose, initialize, and
+save that variant. Saving a variant does not change shared data, other flips,
+or context-bound sources. The editor does not enable flip geometry on an asset.
+
+Art, Height, Normal, Emission, Occlusion and Material appear in two columns;
+an exact authored doorway also shows the Doorframe mask. One pixel selection
+is outlined in every view, including missing layers. Art only picks pixels.
+Click an inactive layer to activate it and pick a pixel; click or drag again to
+paint. All editing controls belong to the active layer. The Height view shows
+signed authored numbers, including drafts, per pixel; missing layers have no
+numbers. **As placed** applies the room's H/V flips; **Canonical** shows storage order. Set a signed
+integer brush (−32768…32767, including local 255), then click or drag; one stroke
+is one Undo. Use **Eyedropper** or Option/Alt-click to sample a stored/draft
+value. Arrow keys can select a pixel for **Set selected pixel**. **Fill** and
+**Step tile** operate on that same layer, with saturating steps. If the layer is
+absent, **Initialize** explicitly drafts 64 zero samples. Undo restores absence
+if it undoes initialization; **Reset draft** returns to the last stored state.
+Sampling mode is preserved.
+
+The **Normals** layer has a direction-brush widget. The disk shows +X right and
++Y up; its center is the ±Z pole. Click or drag to choose a direction, or set
+numeric XYZ. **⌘-drag** tilts with relative vertical motion and holds azimuth;
+**Shift-drag** locks X, **Option/Alt-drag** locks Y, and using both holds both
+components. Tilt takes precedence. Use the **Tilt**, **Lock X**, and **Lock Y**
+checkboxes if the browser or OS intercepts gestures. **Back (−Z)** selects the
+rear hemisphere. The widget changes the brush only; paint the grid or press
+**Set selected pixel** to edit the draft. Missing normal layers explicitly
+initialize to flat +Z. As-placed editing transforms vector components as well
+as coordinates, except flip-specific and authored ignore-transform vectors.
+Normals are separate from the height channel, but can affect the solver's
+surface classification, so a normal save also invalidates the room solve.
+
+- **Occlusion:** paint 0–255 coverage. Missing/removed coverage means implicit
+  255; explicit samples remain distinguishable in this editor.
+- **Material:** choose an existing profile material or **Inherit tile/rule**.
+  The latter stores an empty selector. The inspector does not add materials.
+- **Emission:** paint intensity, custom RGB, both, or switch pixels back to
+  artwork color while keeping intensity. Intensity-only strokes preserve RGB
+  and color-source bits; RGB-only strokes preserve intensity. Depth and
+  omnidirectionality are neither edited nor inferred.
+- **Doorframe mask:** only available for an exact asset with authored doorway
+  role. Paint frame/not-frame independently of artwork. An explicitly empty
+  mask is distinct from an absent one. This is not an occupancy or support tool.
+
+These four layers are shared asset channels, independent of context and flip
+geometry variants. All still use the placement's H/V transform for pixel order.
+**Remove authored layer** drafts absence; Undo restores the previous samples.
+Only **Save pixels** publishes removal. Use **Reset draft** to discard changes.
+
+Use **Copy layer** to snapshot all 64 samples of the active authored layer,
+including unsaved edits, from the focused tile only. Select the destination
+placement(s) and the same layer, then click **Paste layer** or **Paste to selected
+tile sources**. Copy/paste uses
+**canonical storage order**, even in **As placed** view: positions and normal
+bytes are not flipped or rotated by paste. Paste uses the focused tile’s exact
+**Authored source** and every other selected placement’s active source for that
+layer. Repeating one storage source does not repeat the edit; different contexts
+or flip records of the same tile are separate targets. Other placements never
+select alternate sources automatically. If any placement is not writable (for
+example, a non-doorway in a Doorframe paste), nothing is pasted. Art, solved
+heights, and missing layers (including implicit occlusion) cannot be copied.
+Pasting can start a missing layer as a draft; one **Undo** restores all previous
+samples or absences. With a paste batch pending, Undo/Redo/Save refer to that
+original batch even after selection changes. Save publishes all sources in one
+transaction, or retains the entire batch on failure. Finish or discard it before
+starting another paste; batch members cannot be painted until then. As with
+individual edits, all uses of an edited storage source see the change, not just
+the selected placements. Painting and Fill otherwise remain focused. Source settings
+such as height sampling, normal transform policy, and emission depth/direction
+are not copied. Emission keeps all color bytes and artwork/custom color flags.
+
+The page keeps its own layer clipboard while you switch tiles, layers, or rooms.
+Copy also tries to write typed layer JSON to the system clipboard. Paste uses
+the system clipboard if readable, or the page clipboard if access is unavailable.
+Unrelated clipboard contents are not pasted. **Copy draft samples** is a separate
+raw JSON export for recovery, not a layer clipboard payload.
+
+**Overlay type**, above the room, selects calculated height, authored normal,
+occlusion, emission, material, doorway mask, or artwork alone. The left sidebar
+controls overlay visibility and opacity. **Tile heights** are only for the
+calculated Height view. Non-height overlays use one read-only, native-attested
+source map for both room backgrounds and may load before heights finish. They
+show authored samples, not inferred/runtime-effective normals, material rules,
+lights or doorway geometry. Transparent upper pixels do not cover lower ones.
+An applicable unsaved draft is previewed only in its matching overlay type.
+The Rooms sidebar places live selection Notes immediately above **Details**.
+Expand Details to see the calculated offset summary, shared metadata scope, and
+ROM texture/provenance information. Warnings and edit status stay visible.
+
+**Draft / authored local only** shading is neither a solved height nor a prediction
+of a changed assembly. The read-only current-solve readout reports the old local
+source and base separately, using the solver's per-pixel data for doorways.
+Generated or rebased solve samples never seed a draft. **Save pixels** replaces
+only the authored layer in the open profile and invalidates the room solve;
+**Recalculate heights** updates the effective display without resetting the view.
+Drafts stay in this browser page across room/selection changes, with a leave
+warning. Conflicting saved values require reviewing the latest source or copying
+the retained draft before resetting it. No RGB artwork is editable here.
+
+The server verifies the complete ROM placement and attests its profile source
+with the native parser and runtime context lookup. It stages and validates the
+patched profile, checks the revision and disk bytes, and atomically renames the
+profile without rewriting its unchanged semantic JSON mirror. Doorframe masks
+are mirrored in the exact tile's semantic row, so those saves stage both files
+and commit the profile first. A failed mirror publish is shown separately and
+retried from fresh disk inputs. External editors do not share the server write
+lock; the pre-rename check is not a filesystem
+compare-and-swap. Avoid simultaneous saves from Snes9x and the web editor.
+
 ## Flag tiles for review
 
 Open a profile, select one or more tiles, then click **Flag for review** in the
@@ -26,7 +277,8 @@ a previous group.
 Flags are stored beside the selected profile in `<profile>.review-flags.json`
 (for example, `alttp-profile.toml.review-flags.json`). Point a reviewer or LLM to
 that file and ask it to read `groups`. Each entry has its own `id`, `created_at`,
-`message`, and `content_ids`. World Map entries also record `world` and `locations`
+`message`, and `content_ids`. Room entries also record `room`, `state: rom-default`,
+and `locations` with zero-based `background`, `x`, and `y`. World Map entries record `world` and `locations`
 (zero-based 8×8 tile coordinates, with the placed content ID or `null` for
 unresolved artwork). This file is independent of the semantics export and has no
 effect on authored metadata, height calculations, or Snes9x rendering.
@@ -51,7 +303,46 @@ The command takes the same lock as the editor and preserves groups added while
 you were working. Report which IDs were cleared and which remain unresolved. Do
 not use the editor's bulk-clear button for routine review cleanup.
 
+## Room obstacle groups
+
+In **Rooms**, multi-select the exact tiles of an obstacle using ⌘/Ctrl-click or
+rectangle selection, then use **Obstacle Groups → Use selected tiles as new
+group** in the left sidebar. A footprint must belong to one BG layer; repeated
+artwork remains separate members. Enter a unique name using letters, numbers,
+underscores or hyphens. Check each supporting member in the list, or select a
+subset on the map and use **Selected members: support / not support**. Contacts
+are explicit: new members start unchecked, and at least one is required to save.
+Member **Z** is an integer offset relative to the group's supporting datum
+(-4095…4095), initially zero—not a baked room base.
+
+Click **Save obstacle group** to validate and atomically save the existing
+`[[obstacle_groups]]` format to the open profile. The validated room preview
+updates in place without changing the camera or selection. Local heightmaps,
+normals, room offsets and unrelated profile data are preserved. Reload the
+profile in Snes9x to apply changes in-game. Groups are reusable footprints,
+not room-coordinate exceptions; defining contacts does not prove floor support.
+
+To edit contacts or Z later, choose a **Saved group**, select a distinguishing
+member (or several) in a complete room occurrence and click **Load at selection**.
+Exact hashes, flips and the complete footprint must match uniquely. Mirrored
+occurrences map edits back to the saved canonical footprint. Editing preserves
+the group's existing movable flag. Sprite assemblies are not edited by the room
+BG workspace. Recalculating/changing rooms discards an unsaved group draft;
+external profile changes reject stale saves rather than overwrite them.
+
+To remove a saved group, select it in **Saved group** and click **Delete obstacle
+group**. The confirmation names the selected group and explains that its reusable
+footprint/support contacts are removed profile-wide, not only in the current room.
+No scene selection or **Load at selection** is needed. Cancel leaves the profile
+unchanged. Confirmed deletion updates the room in place and preserves artwork,
+heightmaps, normals and unrelated groups/profile data.
+
 ## Experimental world height tuning
+
+The algorithm menu defaults to **Ground-anchored walk (preview)**, followed by
+**Directional walk**. The older non-walk ground-anchored preview is no longer
+offered; remembered selections of that mode migrate to the walk variant.
+An explicitly remembered Directional walk selection remains selected.
 
 Semantic profile saves cache the parsed disk snapshot and parse/validate the
 edited profile once, rather than repeatedly parsing unchanged geometry arrays.
@@ -284,21 +575,29 @@ conflicts display the retained height in orange, and stale calculated labels fad
 
 **Cmd-click** adds/removes exact map locations. Adding a second location switches
 the map highlight from all matching artwork to selected locations only; a normal
-click returns to single-tile/type highlighting. Multi-selection replaces the room
-preview/provenance/details with compact role/facing and weight controls. Mixed
-roles have no highlighted button; mixed weights show `–`. Editing these controls
-applies to every selected tile type, preserving independent notes/masks/support
-unless a role change makes them inapplicable. Role/weight metadata is still shared
-with all copies/aliases of that artwork, not location-specific. Required facings
-and corner metadata must be completed before changing selection. Height offsets
+click returns to single-tile/type highlighting. **Shared tile metadata** in
+**World map**, **Rooms**, and **Tile grid** shows the number of selected locations
+or tiles, distinct IDs, and runtime IDs including aliases. Mixed values are marked.
+Changing a field applies that field to all selected IDs while preserving their
+other metadata. Role changes clear incompatible fields and may require new facing
+or corner values. A doorway with an authored pixel mask cannot be changed to a
+different role here. Use **Review pending edit** to complete or retry an unsaved
+edit after changing selection; it still targets the original IDs. Edits affect
+all occurrences and aliases of the artwork, not only selected locations.
+Experimental world weights remain separate (mixed weights show `–`). Height offsets
 apply to every selected location (not other copies of the artwork); mixed scalar
 offsets show `–`. Save, **Enter/Return**, and Remove offset operate on the whole
 selection in one atomic profile update, preserving independent terrain offsets.
-Bulk role/facing/corner edits across different IDs use one metadata batch request,
+Bulk metadata edits across different IDs use one metadata batch request,
 one profile parse/replacement, one sidecar write, and one post-save grid/map refresh
 instead of saving the whole profile once per ID. All annotations are validated
-before writing; required facings/corners must be completed first. Alias families
-still share metadata, and conflicting alias values reject the whole batch.
+before writing; required facings/corners must be completed first. If aliases
+would disagree after applying the edit, the entire batch is rejected.
+Shared metadata saves mark calculated Rooms heights stale. The artwork and
+selection stay available for metadata editing; recalculate before editing or
+baking placement heights. With a profile open, its replacement commits the
+edit. If the JSON mirror cannot be replaced, the editor reports the successful
+profile save with a sync warning and retries the mirror from current files.
 Press **Enter/Return** in that input to
 save, exactly like **Save offset**.
 Enter keeps the offset input focused, and clicking the map while that input is
@@ -727,6 +1026,12 @@ selection). Changing/saving either role requires that facing. Older entries with
 no facing remain loaded and retained, including their masks/support/geometry;
 they block height propagation as unresolved rather than being guessed or deleted.
 Doorway facing is independent of its existing floor-support direction.
+Doorway tiles also expose **Doorway support direction** in the shared right-panel
+inspector, including the Rooms workspace. Choose North/East/South/West to mark a
+support contact, or **None (not a support contact)** to disable it. Directions
+point toward the supporting floor in canonical, unflipped artwork orientation;
+placement H/V flips transform them. This auto-saves shared artwork metadata once
+the required facing is set; recalculate room heights afterward.
 From floor, descending entry leaves the first wall at the floor height;
 the final wall's subtraction happens on exit onto floor. Traversal
 stops each candidate before crossing directly between a cardinal-facing wall and

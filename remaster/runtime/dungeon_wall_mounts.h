@@ -50,6 +50,7 @@ inline void S9xRemasterAttachWallMounts(const RemasterDungeonFloorContext &c,
     if(!complete || plane<0){complete=false;break;}
     for(int k=0;k<(north?w:h);k++) {
      int i=north?(y+band)*64+x+k:(y+k)*64+x+band;
+     if(map.needsDoorPlacementDatum(plane,i)){complete=false;break;}
      const auto &t=c.placements[i];std::array<int16_t,64> local={};
      for(int py=0;py<8;py++)for(int px=0;px<8;px++) {
       int v=effective[py*8+px]-base;if(v<INT16_MIN || v>INT16_MAX){complete=false;continue;}
@@ -95,6 +96,7 @@ inline void S9xRemasterAttachWallMounts(const RemasterDungeonFloorContext &c,
    auto sample=[](const RemasterDungeonFloorContext::Placement &v,int xx,int yy){return int(v.height[(v.vflip?7-yy:yy)*8+(v.hflip?7-xx:xx)]);};
    int candidate=INT_MIN,owner=-1;bool conflict=false;
    for(int p=0;p<2;p++) {
+    if(map.needsDoorPlacementDatum(p,i))continue;
     const auto solid=[](int attr){return attr==1 || attr==2 || attr==0x28 || attr==0x2a;};
     if(!c.collisionAttributes || !solid(c.collisionAttributes[p*4096+a]) || !solid(c.collisionAttributes[p*4096+b]))continue;
     const int ba=map.structuralPlaneOffsets[p][a],bb=map.structuralPlaneOffsets[p][b];

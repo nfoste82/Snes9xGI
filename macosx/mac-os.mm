@@ -1142,12 +1142,32 @@ static std::array<uint8_t, 3> EffectiveRemasterNormal (const RemasterTileContent
 	}
 	if (editable != remasterEditingProfile.assets.end() && editable->second.geometryByFlip) return {{128, 128, 255}};
 	const RemasterFrameAssetMetadata *captured = S9xRemasterFrameMetadataForTile(remasterReplayFrame, tileId);
-	if (captured && captured->hasNormals)
+	if (captured && captured->hasNormals && !captured->normalIsGenerated)
 	{
 		const size_t offset = pixel * 3;
 		return {{ captured->normalXyz[offset], captured->normalXyz[offset + 1], captured->normalXyz[offset + 2] }};
 	}
 	return {{ 128, 128, 255 }};
+}
+
+static bool PaintRemasterNormalPixel(const RemasterTileContentId &tileId, size_t pixel,
+	const std::array<uint8_t, 3> &value)
+{
+	if (!remasterTileContextName.empty())
+	{
+		auto *context = RemasterSelectedContext(tileId);
+		return context && S9xRemasterPaintNormalPixel(*context, pixel, value);
+	}
+	RemasterAssetMetadata &asset = remasterEditingProfile.assets[tileId];
+	asset.tileId = tileId;
+	auto &geometry = S9xRemasterFlipGeometryForEditing(asset, remasterGeometryFacing);
+	// The captured asset layer is eligible only for ordinary asset edits. Never
+	// seed a new context or flip variant from its runtime fallback/occurrence.
+	const RemasterFrameAssetMetadata *captured = !geometry.hasNormals && !S9xRemasterHasGeometryVariants(asset) ?
+		S9xRemasterFrameMetadataForTile(remasterReplayFrame, tileId) : nullptr;
+	const auto *authoredCapture = captured && captured->hasNormals && !captured->normalIsGenerated ?
+		&captured->normalXyz : nullptr;
+	return S9xRemasterPaintNormalPixel(geometry, pixel, value, authoredCapture);
 }
 
 static bool EffectiveRemasterOppositeFacing (const RemasterTileContentId &tileId)
@@ -7004,7 +7024,7 @@ static NSScrollView *S9xProfileControlsInstallScrollView(NSPanel *panel, NSView 
 		remasterNormalUpdateButton.bezelStyle = NSBezelStyleRounded;
 		remasterNormalUpdateButton.target = self;
 		remasterNormalUpdateButton.action = @selector(changeRemasterNormalValue:);
-		remasterNormalUpdateButton.toolTip = @"Normalize and apply XYZ together to the selected pixel on every selected tile.";
+		remasterNormalUpdateButton.toolTip = @"Normalize and apply XYZ on every selected tile. The first edit of a missing normal layer fills all 64 pixels; an existing layer changes only at the selected pixel.";
 		[contentView addSubview:remasterNormalUpdateButton];
 		remasterNormalApplyAnimationButton = [[NSButton alloc] initWithFrame:NSMakeRect(244, 342, 150, 28)];
 		remasterNormalApplyAnimationButton.title = @"Apply to Animation";
@@ -7193,11 +7213,12 @@ static NSScrollView *S9xProfileControlsInstallScrollView(NSPanel *panel, NSView 
 		remasterSaveProfileButton.action = @selector(saveRemasterProfile:);
 		[contentView addSubview:remasterSaveProfileButton];
 		remasterMetadataToolButton = [[NSButton alloc] initWithFrame:NSMakeRect(20, 8, 210, 30)];
-		remasterMetadataToolButton.title = @"Open in HTML Metadata Tool";
+		remasterMetadataToolButton.title = @"Map and Room Tile Editor";
 		remasterMetadataToolButton.bezelStyle = NSBezelStyleRounded;
 		remasterMetadataToolButton.target = self;
 		remasterMetadataToolButton.action = @selector(openRemasterMetadataTool:);
-		remasterMetadataToolButton.toolTip = @"Open the focused tile in the browser, starting the metadata tool in a visible Terminal window if needed. Control-C in Terminal stops the tool.";
+		remasterMetadataToolButton.font = [NSFont systemFontOfSize:11];
+		remasterMetadataToolButton.toolTip = @"Open Map and Room Tile Editor in the browser, starting its server in a visible Terminal window if needed. Browse ROM rooms without gameplay captures. Control-C in Terminal stops the tool.";
 		[contentView addSubview:remasterMetadataToolButton];
 		NSScrollView *scrollView = [[NSScrollView alloc] initWithFrame:NSMakeRect(244, 20, 496, 170)];
 		remasterInspectorScrollView = scrollView;
@@ -7350,7 +7371,7 @@ static NSScrollView *S9xProfileControlsInstallScrollView(NSPanel *panel, NSView 
 - (void)finishRemasterMetadataToolWithError:(NSString *)message
 {
 	remasterMetadataToolOpening = false;
-	remasterMetadataToolButton.title = @"Open in HTML Metadata Tool";
+	remasterMetadataToolButton.title = @"Map and Room Tile Editor";
 	[self refreshRemasterEditingControls];
 	if (message)
 	{
@@ -7370,7 +7391,7 @@ static NSScrollView *S9xProfileControlsInstallScrollView(NSPanel *panel, NSView 
 		^(NSData *data, NSURLResponse *response, NSError *error) {
 			NSDictionary *status = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
 			const BOOL ready = [status isKindOfClass:[NSDictionary class]] &&
-				[status[@"tool"] isEqual:@"alttp-tile-semantics"] && [status[@"protocol_version"] integerValue] >= 2;
+				[status[@"tool"] isEqual:@"alttp-tile-semantics"] && [status[@"protocol_version"] integerValue] >= 3;
 			dispatch_async(dispatch_get_main_queue(), ^{
 				if (ready)
 				{
@@ -7378,7 +7399,7 @@ static NSScrollView *S9xProfileControlsInstallScrollView(NSPanel *panel, NSView 
 					[self finishRemasterMetadataToolWithError:opened ? nil : @"The browser could not open the tile URL."];
 				}
 				else if (!error && attempts == -1)
-					[self finishRemasterMetadataToolWithError:@"Port 8765 is occupied by another service or an older metadata tool. Stop it in its Terminal window and try again."];
+					[self finishRemasterMetadataToolWithError:@"Port 8765 is occupied by another service or an older editor. Stop it in its Terminal window, then reopen Map and Room Tile Editor."];
 				else if (attempts == -1)
 				{
 					if ([self startRemasterMetadataToolInTerminal])
@@ -7391,7 +7412,7 @@ static NSScrollView *S9xProfileControlsInstallScrollView(NSPanel *panel, NSView 
 						[self checkRemasterMetadataToolURL:url attempts:attempts - 1];
 					});
 				else
-					[self finishRemasterMetadataToolWithError:@"The server did not become ready. Check the visible Metadata Tool Terminal window for the startup error, then try again."];
+					[self finishRemasterMetadataToolWithError:@"The server did not become ready. Check the visible Map and Room Tile Editor Terminal window for the startup error, then try again."];
 			});
 		}] resume];
 }
@@ -7409,7 +7430,7 @@ static NSScrollView *S9xProfileControlsInstallScrollView(NSPanel *panel, NSView 
 	if (!validRoot(root))
 	{
 		NSOpenPanel *panel = [NSOpenPanel openPanel];
-		panel.title = @"Locate Metadata Tool Project";
+		panel.title = @"Locate Map and Room Tile Editor Project";
 		panel.message = @"Choose the Snes9xGI folder containing remaster/tools/ALttP/alttp_tile_semantic_atlas.py and build/remaster-geometry/alttp-atlas.sqlite. This location will be remembered.";
 		panel.canChooseDirectories = YES;
 		panel.canChooseFiles = NO;
@@ -7432,9 +7453,10 @@ static NSScrollView *S9xProfileControlsInstallScrollView(NSPanel *panel, NSView 
 	};
 	NSString *script = [NSString stringWithFormat:
 		@"#!/bin/zsh\n# Keep the server in the foreground so closing this Terminal session stops it.\n"
-		"print -r -- 'Snes9x HTML Metadata Tool — Control-C or close this Terminal session to stop.'\n"
+		"print -r -- 'Map and Room Tile Editor — Control-C or close this Terminal session to stop.'\n"
+		"cd %@ || exit 1\n"
 		"exec %@ -B %@ --atlas %@ --annotations %@ --room-index %@ --room-renderer %@ --room-images %@ --port 8765\n",
-		quote(python), quote([root stringByAppendingPathComponent:@"remaster/tools/ALttP/alttp_tile_semantic_atlas.py"]),
+		quote(root), quote(python), quote([root stringByAppendingPathComponent:@"remaster/tools/ALttP/alttp_tile_semantic_atlas.py"]),
 		quote([root stringByAppendingPathComponent:@"build/remaster-geometry/alttp-atlas.sqlite"]),
 		quote([root stringByAppendingPathComponent:@"remaster/tools/ALttP/alttp-tile-semantics-v1.json"]),
 		quote([root stringByAppendingPathComponent:@"build/remaster-geometry/tile-room-occurrences.sqlite"]),
@@ -7442,7 +7464,7 @@ static NSScrollView *S9xProfileControlsInstallScrollView(NSPanel *panel, NSView 
 		quote([root stringByAppendingPathComponent:@"build/remaster-geometry/room-gallery-room-local/images"])];
 	NSURL *directory = [[files URLsForDirectory:NSApplicationSupportDirectory inDomains:NSUserDomainMask].firstObject
 		URLByAppendingPathComponent:@"Snes9x/Remaster" isDirectory:YES];
-	NSURL *command = [directory URLByAppendingPathComponent:@"HTML Metadata Tool.command"];
+	NSURL *command = [directory URLByAppendingPathComponent:@"Map and Room Tile Editor.command"];
 	NSError *error = nil;
 	if (![files createDirectoryAtURL:directory withIntermediateDirectories:YES attributes:nil error:&error] ||
 		![script writeToURL:command atomically:YES encoding:NSUTF8StringEncoding error:&error] ||
@@ -7582,14 +7604,39 @@ static NSScrollView *S9xProfileControlsInstallScrollView(NSPanel *panel, NSView 
 			entry.heightOffset, entry.hFlip ? @"H" : @"", entry.vFlip ? @"V" : @""]];
 		if (id == heightInstance) [remasterHeightOccurrenceSelector selectItemAtIndex:remasterHeightOccurrenceSelector.numberOfItems - 1];
 	}
-	const bool facingSpecific = editableMetadata && editableMetadata->geometryByFlip;
-	const auto *editableGeometry = editableMetadata ? &RemasterEditingGeometry(*editableMetadata) : nullptr;
-	const bool hasNormals = (editableGeometry && editableGeometry->hasNormals) || (!facingSpecific &&
-		(capturedMetadata && capturedMetadata->hasNormals));
+	const auto *normalContext = RemasterSelectedContext(remasterSelectedTile);
+	const auto frameContext = remasterReplayFrame.contextGeometry.find(heightInstance);
+	if (!normalContext && frameContext != remasterReplayFrame.contextGeometry.end()) normalContext = &frameContext->second;
+	const bool flipPreview = editableMetadata && editableMetadata->geometryByFlip && !normalContext;
+	// The editor previews its selected authored flip layer, not the runtime's
+	// shared fallback for an empty layer. Ordinary picks use occurrence locals.
+	RemasterFrameAssetMetadata localNormals;
+	const std::array<uint8_t,192> *normals = nullptr;
+	const bool unresolvedBg = placement && placement->source == RemasterSourceType::Background &&
+		S9xRemasterInstanceGeometryUnresolved(*placement);
+	const bool previewMatchesPlacement = placement && remasterGeometryFacing ==
+		1 + S9xRemasterGeometryFlipIndex(placement->hFlip,placement->vFlip);
+	if (normalContext) {
+		if (normalContext->hasNormals && !unresolvedBg) normals = &normalContext->normalXyz;
+	} else if (flipPreview && !(previewMatchesPlacement && placement->hasPlacementNormals && !unresolvedBg &&
+		!(placement->placementTileRole == RemasterTileRole::OutOfBounds && placement->visualClaim.published))) {
+		const auto &g = RemasterEditingGeometry(*editableMetadata);
+		if (g.hasNormals) normals = &g.normalXyz;
+	} else if (placement) {
+		localNormals = S9xRemasterResolveFrameGeometry(capturedMetadata ? *capturedMetadata : RemasterFrameAssetMetadata{},
+			remasterReplayFrame, heightInstance-1);
+		if (localNormals.hasNormals && !localNormals.normalIsGenerated) normals = &localNormals.normalXyz;
+	} else if (editableMetadata) {
+		const auto &g = RemasterEditingGeometry(*editableMetadata);
+		if (g.hasNormals) normals = &g.normalXyz;
+	} else if (capturedMetadata && capturedMetadata->hasNormals) normals = &capturedMetadata->normalXyz;
+	// Paint strokes defer frame publication until mouse-up.
+	if (remasterStrokeDragging && !normalContext && !flipPreview && !unresolvedBg && editableMetadata &&
+		(!placement || !placement->hasPlacementNormals || localNormals.normalIsGenerated))
+		normals = editableMetadata->hasNormals ? &editableMetadata->normalXyz : nullptr;
+	const bool hasNormals = normals != nullptr;
 	const bool hasEmission = (editableMetadata && editableMetadata->hasEmission) ||
 		(capturedMetadata && capturedMetadata->hasEmission);
-	const std::array<uint8_t, 192> *normals = hasNormals ?
-		(editableGeometry && editableGeometry->hasNormals ? &editableGeometry->normalXyz : &capturedMetadata->normalXyz) : nullptr;
 	const bool canRender = asset != nullptr || capturedMetadata != nullptr || remasterEditingProfileLoaded || effectiveHeight.available;
 	std::array<uint8_t, 64 * 3> visibleColors = {};
 	std::array<uint32_t, 64> visibleColorCounts = {};
@@ -7627,6 +7674,19 @@ static NSScrollView *S9xProfileControlsInstallScrollView(NSPanel *panel, NSView 
 		uint8_t *pixels = bitmap.bitmapData;
 		const unsigned maximum = (1u << std::min<unsigned>(remasterSelectedTile.bitDepth, 8)) - 1;
 		const unsigned previewFlip = RemasterOffsetCategory()?S9xRemasterGeometryFlipIndex(placement->hFlip,placement->vFlip):RemasterInspectorPreviewFlip();
+		std::array<bool,64> normalInk = {};
+		if (layer == RemasterEditorNormal) {
+			const bool hud = placement && placement->source == RemasterSourceType::Background && placement->sourceIndex == 2 &&
+				remasterReplayFrame.profileRomSha256 == "66871d66be19ad2c34c927d6b14cd8eb6fc3181965b6e517cb361f7316009cfb";
+			for (size_t p = 0; p < 64 && !hud; ++p) {
+				if (!(asset ? asset->indices[p] != 0 : artworkVisible[p])) continue;
+				const auto &material = capturedMetadata && capturedMetadata->hasMaterialSelectors &&
+					!capturedMetadata->materialSelectors[p].empty() ? capturedMetadata->materialSelectors[p] :
+					placement ? placement->material : std::string{};
+				normalInk[p] = std::none_of(remasterReplayFrame.materials.begin(), remasterReplayFrame.materials.end(),
+					[&](const auto &m) { return m.name == material && m.surfaceClass == RemasterSurfaceClass::UserInterface; });
+			}
+		}
 		for (NSInteger y = 0; y < size; y++)
 		{
 			for (NSInteger x = 0; x < size; x++)
@@ -7769,7 +7829,8 @@ static NSScrollView *S9xProfileControlsInstallScrollView(NSPanel *panel, NSView 
 				}
 				else if (layer == RemasterEditorNormal)
 				{
-					if (normals)
+					if (!normalInk[source]) std::copy_n(artworkPixel, 3, pixel);
+					else if (normals)
 					{
 						float nx, ny, nz;
 						DecodeRemasterNormal(normals->data() + source * 3, nx, ny, nz);
@@ -7779,29 +7840,9 @@ static NSScrollView *S9xProfileControlsInstallScrollView(NSPanel *panel, NSView 
 					}
 					else
 					{
-						float nx = 0.0f;
-						float ny = 0.0f;
-						float nz = 1.0f;
-						if (height)
-						{
-							const size_t sourceX = source % 8;
-							const size_t sourceY = source / 8;
-							const size_t left = sourceY * 8 + (sourceX ? sourceX - 1 : sourceX);
-							const size_t right = sourceY * 8 + std::min<size_t>(7, sourceX + 1);
-							const size_t top = (sourceY ? sourceY - 1 : sourceY) * 8 + sourceX;
-							const size_t bottom = std::min<size_t>(7, sourceY + 1) * 8 + sourceX;
-							const float dx = ((*height)[right] - (*height)[left]) / 255.0f *
-								remasterReplayFrame.lightingCoordinateScale;
-							const float dy = ((*height)[bottom] - (*height)[top]) / 255.0f *
-								remasterReplayFrame.lightingCoordinateScale;
-							const float length = std::sqrt(dx * dx + dy * dy + 4.0f);
-							nx = (previewFlip & 1 ? dx : -dx) / length;
-							ny = (previewFlip & 2 ? dy : -dy) / length;
-							nz = 2.0f / length;
-						}
-						pixel[0] = static_cast<uint8_t>(std::lround((nx * 0.5f + 0.5f) * 255.0f));
-						pixel[1] = static_cast<uint8_t>(std::lround((ny * 0.5f + 0.5f) * 255.0f));
-						pixel[2] = static_cast<uint8_t>(std::lround((nz * 0.5f + 0.5f) * 255.0f));
+						pixel[0] = 56;
+						pixel[1] = 0;
+						pixel[2] = 71;
 					}
 				}
 				else if (layer == RemasterEditorEmission)
@@ -8272,7 +8313,7 @@ static NSScrollView *S9xProfileControlsInstallScrollView(NSPanel *panel, NSView 
 		[remasterUndoManager registerUndoWithTarget:self selector:@selector(restoreRemasterAssetSnapshot:) object:snapshot];
 		[remasterUndoManager setActionName:@"Reset Geometry Layer"];
 		remasterMetadataNeedsSync = remasterNonSceneDirty = remasterEditingProfileDirty = true;
-		SyncRemasterEditingMetadataToFrame();
+		// The inspector also redraws the scene when it publishes this clear.
 		[self showRemasterVariantAtIndex:remasterVariantIndex];
 		[remasterNpcPoseView setNeedsDisplay:YES];
 		return;
@@ -10002,8 +10043,20 @@ static NSScrollView *S9xProfileControlsInstallScrollView(NSPanel *panel, NSView 
 	if (!remasterStrokeSnapshot)
 	{
 		std::set<RemasterTileContentId> touched(remasterSelectedTiles.begin(), remasterSelectedTiles.end());
-		touched.insert(remasterSelectedTile);
+		if (layer != RemasterEditorNormal) touched.insert(remasterSelectedTile);
 		remasterStrokeSnapshot = CaptureRemasterAssetSnapshot(touched);
+	}
+	if (layer == RemasterEditorNormal)
+	{
+		for (const RemasterTileContentId &tileId : remasterSelectedTiles)
+			remasterStrokeChanged |= PaintRemasterNormalPixel(tileId, pixel, remasterStrokeNormal);
+		if (remasterStrokeChanged)
+		{
+			remasterEditingProfile.schemaVersion = std::max<uint32_t>(remasterEditingProfile.schemaVersion, 5);
+			remasterMetadataNeedsSync = true;
+		}
+		[self showRemasterVariantAtIndex:remasterVariantIndex];
+		return;
 	}
 	if (layer == RemasterEditorDoorframe && !remasterEditingProfile.assets.count(remasterSelectedTile))
 		remasterEditingProfile.assets[remasterSelectedTile] = EffectiveRemasterMetadata(remasterSelectedTile);
@@ -10044,27 +10097,6 @@ static NSScrollView *S9xProfileControlsInstallScrollView(NSPanel *panel, NSView 
 		remasterStrokeChanged |= !hadLayer || g.height[pixel] != value;
 		g.height[pixel] = value;
 	}
-	else if (layer == RemasterEditorNormal)
-	{
-		for (const RemasterTileContentId &tileId : remasterSelectedTiles)
-		{
-			RemasterAssetMetadata &target = remasterEditingProfile.assets[tileId];
-			target.tileId = tileId;
-			auto &g = RemasterEditingGeometry(target);
-			const RemasterFrameAssetMetadata *targetCaptured = S9xRemasterFrameMetadataForTile(remasterReplayFrame, tileId);
-			const bool hadLayer = g.hasNormals;
-			if (!hadLayer && remasterTileContextName.empty() && !S9xRemasterHasGeometryVariants(target) && targetCaptured && targetCaptured->hasNormals)
-				g.normalXyz = targetCaptured->normalXyz;
-			else if (!hadLayer) for (unsigned p = 0; p < 64; p++) { g.normalXyz[p*3] = g.normalXyz[p*3+1] = 128; g.normalXyz[p*3+2] = 255; }
-			g.hasNormals = true;
-			const size_t offset = pixel * 3;
-			for (size_t component = 0; component < 3; component++)
-			{
-				remasterStrokeChanged |= !hadLayer || g.normalXyz[offset + component] != remasterStrokeNormal[component];
-				g.normalXyz[offset + component] = remasterStrokeNormal[component];
-			}
-		}
-	}
 	else
 	{
 		const bool hadLayer = metadata.hasEmission;
@@ -10092,7 +10124,7 @@ static NSScrollView *S9xProfileControlsInstallScrollView(NSPanel *panel, NSView 
 		}
 	}
 	remasterEditingProfile.schemaVersion = std::max<uint32_t>(remasterEditingProfile.schemaVersion,
-		layer == RemasterEditorDoorframe ? 34 : (layer == RemasterEditorNormal ? 5 : (layer == RemasterEditorEmission ? 3 : 2)));
+		layer == RemasterEditorDoorframe ? 34 : (layer == RemasterEditorEmission ? 3 : 2));
 	remasterMetadataNeedsSync |= remasterStrokeChanged;
 	[self showRemasterVariantAtIndex:remasterVariantIndex];
 }
@@ -10615,9 +10647,10 @@ static NSScrollView *S9xProfileControlsInstallScrollView(NSPanel *panel, NSView 
 	if (!hemisphereOnly && !setComponents[0] && !setComponents[1] && !setComponents[2])
 		return;
 	// Validate every destination before changing any of them (mixed components may differ).
-	std::vector<std::array<uint8_t, 3>> values;
+	std::vector<std::pair<RemasterTileContentId, std::array<uint8_t, 3>>> edits;
 	for (const RemasterTileContentId &tileId : remasterSelectedTiles)
 	{
+		if (!remasterTileContextName.empty() && !RemasterSelectedContext(tileId)) continue;
 		const std::array<uint8_t, 3> current = EffectiveRemasterNormal(tileId, remasterSelectedTilePixel);
 		float components[3];
 		DecodeRemasterNormal(current.data(), components[0], components[1], components[2]);
@@ -10633,35 +10666,15 @@ static NSScrollView *S9xProfileControlsInstallScrollView(NSPanel *panel, NSView 
 			remasterValueLabel.stringValue = @"Normal must have a nonzero direction.";
 			return;
 		}
-		values.push_back(EncodeRemasterNormal(components[0], components[1], components[2]));
+		edits.emplace_back(tileId, EncodeRemasterNormal(components[0], components[1], components[2]));
 	}
+	if (edits.empty()) return;
 	std::string before;
 	std::vector<RemasterProfileDiagnostic> diagnostics;
-	S9xRemasterSerializeProfile(remasterEditingProfile, before, diagnostics);
+	if (!S9xRemasterSerializeProfile(remasterEditingProfile, before, diagnostics)) return;
 	bool changed = false;
-	size_t index = 0;
-	for (const RemasterTileContentId &tileId : remasterSelectedTiles)
-	{
-		const std::array<uint8_t, 3> &value = values[index++];
-		RemasterAssetMetadata &metadata = remasterEditingProfile.assets[tileId];
-		metadata.tileId = tileId;
-		const RemasterFrameAssetMetadata *captured = S9xRemasterFrameMetadataForTile(remasterReplayFrame, tileId);
-		auto &g = RemasterEditingGeometry(metadata);
-		const bool hadLayer = g.hasNormals;
-		if (!hadLayer && remasterTileContextName.empty() && !S9xRemasterHasGeometryVariants(metadata) && captured && captured->hasNormals)
-			g.normalXyz = captured->normalXyz;
-		else if (!hadLayer)
-			for (size_t pixel = 0; pixel < 64; pixel++)
-			{
-				g.normalXyz[pixel * 3] = 128;
-				g.normalXyz[pixel * 3 + 1] = 128;
-				g.normalXyz[pixel * 3 + 2] = 255;
-			}
-		const size_t offset = remasterSelectedTilePixel * 3;
-		changed |= !hadLayer || !std::equal(value.begin(), value.end(), g.normalXyz.begin() + offset);
-		std::copy(value.begin(), value.end(), g.normalXyz.begin() + offset);
-		g.hasNormals = true;
-	}
+	for (const auto &edit : edits)
+		changed |= PaintRemasterNormalPixel(edit.first, remasterSelectedTilePixel, edit.second);
 	if (!changed)
 	{
 		[self refreshRemasterEditingControls];

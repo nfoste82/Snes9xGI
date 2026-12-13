@@ -10,6 +10,8 @@ async function main(){
         window:{experimentalHeightUI:{selectionChanging:async()=>{flushes++;if(reject)throw Error('Unsaved metadata');},selectionChanged(){}}},
         ResizeObserver:class{observe(){}},byId:new Map([['floor',tile]]),meta:{},selected:null,detailData:null,
         detail:element('detail'),select:async id=>{context.selected=id;}};
+    context.clearTileDetail=()=>{context.selected=null;context.detailData=null;};
+    context.showGridSelection=()=>context.clearTileDetail();
     vm.createContext(context);
     vm.runInContext(fs.readFileSync(require.resolve('./alttp_tile_semantic_world.js'),'utf8'),context);
     const mapHelp=vm.runInContext('worldPane.innerHTML',context).split('<details id="worldMapHelp"')[1].split('</details>')[0];

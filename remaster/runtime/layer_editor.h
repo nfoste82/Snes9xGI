@@ -10,6 +10,30 @@ enum RemasterEditorLayer
 	RemasterEditorMetadata, RemasterEditorDoorframe, RemasterEditorObstacleGrouping
 };
 
+// Pixel positions are canonical; keep the encoded direction in the destination's
+// existing coordinate space. Only a matching authored capture may seed a layer.
+inline bool S9xRemasterPaintNormalPixel(RemasterGeometryLayers &geometry, size_t pixel,
+	const std::array<uint8_t, 3> &value, const std::array<uint8_t, 192> *authoredCapture = nullptr)
+{
+	if (pixel >= 64) return false;
+	const bool hadLayer = geometry.hasNormals;
+	if (!hadLayer)
+	{
+		geometry.hasNormals = true;
+		if (authoredCapture) geometry.normalXyz = *authoredCapture;
+		else
+		{
+			for (size_t p = 0; p < 64; p++)
+				std::copy(value.begin(), value.end(), geometry.normalXyz.begin() + p * 3);
+			return true;
+		}
+	}
+	auto sample = geometry.normalXyz.begin() + pixel * 3;
+	const bool changed = !hadLayer || !std::equal(value.begin(), value.end(), sample);
+	std::copy(value.begin(), value.end(), sample);
+	return changed;
+}
+
 // Offset each selected authored layer once, retaining its own relief/sampling.
 // A named-context edit must never fall through to the shared asset geometry.
 inline bool S9xRemasterStepSelectedTileHeights(RemasterProfile &profile,

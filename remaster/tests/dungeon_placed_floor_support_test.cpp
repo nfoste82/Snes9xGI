@@ -11,6 +11,8 @@ static void require(bool value,const char *why) { if(!value)throw std::runtime_e
 static void run(int axis,int flip,int mutation) {
  using Context=RemasterDungeonFloorContext;
  using Surface=Context::Surface;
+ using Datum=RemasterDungeonDatumProvenance;
+ const bool doorOnly=mutation>=11, attested=mutation==12;
  auto lower=std::make_unique<RemasterDungeonHeightMap>(),physical=std::make_unique<RemasterDungeonHeightMap>();
  auto a=std::make_shared<RemasterRoomDiagnostics>(),b=std::make_shared<RemasterRoomDiagnostics>();
  auto tiles=std::make_unique<std::array<Context::Placement,4096>>(),peer=std::make_unique<std::array<Context::Placement,4096>>();
@@ -22,7 +24,8 @@ static void run(int axis,int flip,int mutation) {
  c.placementBackgroundIndex=0;c.constructedMaps=maps->data();c.collisionAttributes=attr->data();
  c.dungeonTemplateData=rom->data();c.graphics=graphics->data();c.placements=tiles->data();
  c.peerShellPlacements=peer->data();c.peerShellMap=physical.get();
- lower->roomIndex=physical->roomIndex=c.roomIndex;lower->roomDiagnostics=a;physical->roomDiagnostics=b;physical->hasPlaneOffsets=true;
+ lower->roomIndex=physical->roomIndex=c.roomIndex;lower->roomDiagnostics=a;physical->roomDiagnostics=b;
+ lower->hasRoomGeometry=lower->hasPlaneOffsets=physical->hasRoomGeometry=physical->hasPlaneOffsets=true;
  for(auto *m:{lower.get(),physical.get()}) {
   for(auto &p:m->occupiedFloorOwners)p.fill(-1);
   for(auto &p:m->planeOffsets)p.fill(255);
@@ -35,7 +38,7 @@ static void run(int axis,int flip,int mutation) {
   write(*maps,bg*8192+i*2,word);
   auto &m=bg?*physical:*lower;auto &t=(bg?*peer:*tiles)[i];
   t.tileHash=(word&1023)+1;t.hflip=word&0x4000;t.vflip=word&0x8000;
-  t.surface=surface;t.hasHeight=hasHeight;m.producerHashes[i]=t.tileHash;
+  t.surface=surface;t.hasHeight=hasHeight;t.opaqueMask=UINT64_MAX;m.producerHashes[i]=t.tileHash;
   m.producerFlips[i]=t.hflip|(t.vflip<<1);
  };
  auto xy=[&](int depth,int tangent){return (24+(axis?tangent:depth))*64+20+(axis?depth:tangent);};
@@ -55,8 +58,19 @@ static void run(int axis,int flip,int mutation) {
   (*peer)[cell].diagnosticAuthoredFloor=!section;
   (*attr)[4096+cell]=0;lower->occupiedFloorOwners[1][cell]=5000;
   physical->occupiedFloorOwners[1][cell]=13000;physical->planeOffsets[1][cell]=0;
-  a->cells[4096+cell].floorId=5000;a->cells[4096+cell].heightConflict=true; // independent physical solution remains intact
+  auto &receiver=a->cells[4096+cell];receiver.floorId=5000;
+  receiver.heightConflict=!doorOnly || mutation==13; // pre-existing control, or a conflicted new receiver
+  if(doorOnly) {
+   lower->hasUnresolvedDoorDatums=true;
+   receiver.floorDatum=Datum::DoorRelativeOnly;receiver.datumGroup=5000;receiver.relativeFloorBase=0;
+   b->cells[4096+cell].floorDatum=mutation>=12?Datum::RoomDatum:Datum::LegacyRelative;
+  }
   b->cells[4096+cell].floorId=13000;b->cells[4096+cell].floorBase=0;
+  if(doorOnly) {
+   // Separate donor proof from coincident upper overlap. The lower BG2
+   // base alone is insufficient even though the upper is independently solved.
+   b->cells[cell].floorDatum=Datum::LegacyRelative;
+  }
   if(!section) {
    (*graphics)[2*32]=0xff;(*attr)[cell]=0;physical->offsets[cell]=24;physical->planeOffsets[0][cell]=24;
    physical->occupiedFloorOwners[0][cell]=9000;b->cells[cell].floorId=9000;b->cells[cell].floorBase=24;
@@ -78,7 +92,60 @@ static void run(int axis,int flip,int mutation) {
  }
  const auto before=lower->offsets;
  S9xRemasterWitnessLowerWallAprons(c,*lower);
- if(mutation){require(!lower->placedFloorSupport && lower->offsets==before,"invalid support witness accepted");return;}
+ if(mutation && !doorOnly){require(!lower->placedFloorSupport && lower->offsets==before,"invalid support witness accepted");return;}
+ if(doorOnly) {
+  require(bool(lower->placedFloorSupport)==attested,"door-only apron must have independently proved peer datum");
+  for(int i:foot) {
+   require(lower->unresolvedDoorPlacement(i)==!attested && lower->offsets[i]==(attested?0:255) &&
+    lower->planeOffsets[1][i]==255 && lower->structuralPlaneOffsets[1][i]==255 &&
+    lower->occupiedFloorOwners[1][i]==5000 && physical->planeOffsets[1][i]==0 &&
+    lower->roomDiagnostics->cells[4096+i].relativeFloorBase==0,"terminal witness must not change either physical map or its relative gauge");
+  }
+  auto render=c;
+  auto nativeMaps=std::make_unique<std::array<uint8_t,16384>>();
+  std::copy_n(maps->data()+8192,8192,nativeMaps->data());std::copy_n(maps->data(),8192,nativeMaps->data()+8192);
+  render.constructedMaps=nativeMaps->data();render.backgroundScrollX=(f%64)*8;render.backgroundScrollY=(f/64)*8;
+  const auto renderSample=[&](bool resident) {
+   auto frame=RemasterFrame{};frame.width=frame.height=1;
+   RemasterFrameTileInstance in;in.source=RemasterSourceType::Background;in.sourceIndex=0;
+   const auto &t=(*tiles)[f];in.tileId={t.tileHash,1,4};in.hFlip=t.hflip;in.vFlip=t.vflip;
+   in.tileNumber=(*maps)[f*2]|(((*maps)[f*2+1]&3)<<8);
+   frame.tileInstances.push_back(in);
+   RemasterFrameAssetMetadata art;art.tileId=in.tileId;art.tileRole=RemasterTileRole::Floor;art.hasHeight=true;art.height=t.height;
+   frame.assetMetadata.push_back(art);
+   RemasterFramePixel pixel{};pixel.instanceId=1;pixel.tilePixel=(t.vflip?56:0)+(t.hflip?7:0);
+   frame.mainPixels.push_back(pixel);frame.scenePixels.push_back(pixel);
+   auto context=render;context.currentRoomAppearance=resident;
+   if(resident)require(S9xRemasterProjectResidentDungeonBg(frame,context,*lower,*physical,tiles->data(),peer->data()),"resident raster path unavailable");
+   else S9xRemasterApplyDungeonHeightMap(frame,context,*lower,nullptr,nullptr,0);
+   const auto &projected=frame.tileInstances.at(frame.mainPixels[0].instanceId-1);
+   require(S9xRemasterInstanceGeometryUnresolved(projected)==!attested && projected.supportedFloorBase==(attested?0:255),"normal/resident raster cannot use a relative base");
+   // The ordinary EndFrame path projects the scene in the main raster slot.
+   // Reproduce that use, not a separate call with unsupported scene arguments.
+   if(!resident)frame.scenePixels=frame.mainPixels;
+   const auto &scene=frame.tileInstances.at(frame.scenePixels[0].instanceId-1);
+   require(S9xRemasterInstanceGeometryUnresolved(scene)==!attested && scene.supportedFloorBase==(attested?0:255),"scene raster known height needs a proved placed witness");
+   const RemasterFrameHeightResolver resolver(frame);
+   require(resolver.effective[frame.scenePixels[0].instanceId-1].hasHeight==attested,"scene height channel must not turn local relief into an unproved zero");
+  };
+  renderSample(false);renderSample(true);
+  auto structure=std::make_unique<RemasterDungeonRoomStructure>();
+  const RemasterDungeonHeightMap *both[]={lower.get(),physical.get()};const Context::Placement *art[]={tiles->data(),peer->data()};
+  structure->publish(render,1,both,art);
+  require(structure->cells[0][f].attachment==(attested?0:255) && structure->cells[0][f].surface[1].base==(attested?0:255) &&
+   structure->cells[0][f].floor[1].base==255 && structure->actor.floor[1][f].base==0,"placed witness is not a physical or actor-plane transfer");
+  if(!attested) {
+   RemasterProfile profile;
+   profile.roomOffsets[{c.roomIndex,uint16_t(f%64),uint16_t(f/64),0}].offset=19;
+   auto &edit=profile.roomOffsets.begin()->second;edit.tile={(*tiles)[f].tileHash,1,4};
+   edit.hflip=(*tiles)[f].hflip;edit.vflip=(*tiles)[f].vflip;
+   S9xRemasterApplyRoomOffsets(profile,0,tiles->data(),*lower,true);
+   require(lower->hasAuthoredRoomOffset(f) && lower->offsets[f]==19 && !lower->unresolvedDoorPlacement(f) &&
+    !lower->placedFloorSupport && lower->planeOffsets[1][f]==255 && lower->withoutRoomOffsets &&
+    lower->withoutRoomOffsets->unresolvedDoorPlacement(f),"explicit occurrence pin must not manufacture collision support");
+  }
+  return;
+ }
  require(bool(lower->placedFloorSupport),"complete transformed witness missing");
  for(int i:foot) {
   const auto &claim=(*lower->placedFloorSupport)[i];
@@ -91,6 +158,6 @@ static void run(int axis,int flip,int mutation) {
 }
 
 int main() {try {
- for(int axis=0;axis<2;axis++)for(int flip=0;flip<4;flip++)for(int mutation=0;mutation<=10;mutation++)run(axis,flip,mutation);
- std::cout<<"88 transformed placed-floor support cases passed\n";return 0;
+ for(int axis=0;axis<2;axis++)for(int flip=0;flip<4;flip++)for(int mutation=0;mutation<=13;mutation++)run(axis,flip,mutation);
+ std::cout<<"112 transformed placed-floor support cases passed\n";return 0;
 } catch(const std::exception &e) {std::cerr<<e.what()<<'\n';return 1;}}

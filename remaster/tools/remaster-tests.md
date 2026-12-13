@@ -43,8 +43,14 @@ python3 remaster/tools/run_remaster_tests.py --metal
 python3 remaster/tools/run_remaster_tests.py --suite full --output build/remaster-tests-review
 python3 remaster/tools/run_remaster_tests.py --cxx clang++ --timeout 240
 
+# Ignore incremental artifacts and rebuild every selected executable.
+python3 remaster/tools/run_remaster_tests.py --suite full --rebuild
+
 # Python runner contracts; no C++ compiler or GPU required.
 python3 -m unittest discover -s remaster/tools -p test_run_remaster_tests.py
+
+# Inspect timings from any existing run; no recompilation or test execution.
+python3 remaster/tools/run_remaster_tests.py --timings build/remaster-tests/<run>/results.json --top 20
 ```
 
 `--metal` requires macOS, the Foundation/Metal SDK, and an accessible Metal
@@ -84,6 +90,7 @@ does not launch any benchmark, emulator, or parallel test workers.
 | full adds | `dungeon_corner_cap_region` | Ordered clipped HIGH-corner cap contacts, transforms, authored preservation and malformed/overwritten/incompatible ownership rejection |
 | full adds | `dungeon_stair_assembly_support` | Complete stair footprint and rail proof, signed landing datums, transforms, ambiguous sources and competing/plane-mismatched ownership rejection |
 | full adds | `doorway_metadata` | Doorway/Door migration, validated directional support and capture roundtrip |
+| full adds | `alttp_room_editor_visual_guard` | Production adapter with synthetic H/V and ink masks, exact identity, split and overlapping doorway ownership, authored zero, diagonal phase and mixed-floor pin eligibility |
 | full adds | `dungeon_doorway_propagation` | Handler-relative frame bands, nonmask membership, signed relief, flips and split-BG support transport |
 | full adds | `dungeon_doorway_column` | Independently proven surviving inner columns, flipped support direction, signed/plane bases and ambiguous-source rejection |
 | full adds | `npc_floor_support` | Attested follower body contact, delayed producer plane, clipping independence and contradictory-floor rejection |
@@ -91,6 +98,7 @@ does not launch any benchmark, emulator, or parallel test workers.
 | full adds | `dungeon_door_foot` | Explicit floorward contacts, transforms, signed bases and contradictory support rejection |
 | full adds | `dungeon_authored_stair` | Producer-owned stair bases reach rendering without replacing authored ramps; unowned stairs retain zero-offset policy |
 | full adds | `dungeon_floor_continuity` | Same-BG cardinal floor base continuation despite local relief and narrow strips; preserve flips/local arrays, reject barriers/diagonals/plane and level conflicts without expanding movement |
+| full adds | `dungeon_low_wall_support` | Signed relative bases from complete LOW sections, independent phased BG fills or transparent peers, both axes and flips, active cross-plane/alternate-source rejection, and EndFrame graphics invalidation without changing authored or missing local channels |
 | full adds | `dungeon_frame_recognition` | Complete ordinary and 4×4 stair doorway frames, all directions/flips and split BGs; interior artwork independence, overwritten-frame and competing-origin rejection |
 | full adds | `dungeon_oriented_obstacle` | Horizontal authored support ends mirror west/east, V-symmetric claims share ownership, missing outward support stays unknown |
 | full adds | `dungeon_semantic_cache` | `EndFrame`: semantic activation/facing/context/door-mask rebuild versus exact reload reuse |
@@ -106,6 +114,34 @@ The selection is explicit, not a glob of all `*_test.cpp`. Some synthetic
 application cases inject already-solved bases to isolate ownership/transport;
 they do not prove that those bases were correctly inferred in gameplay.
 
+### ALttP room editor gates
+
+The native `alttp_room_editor_visual_guard_probe.cpp` is registered in `full`.
+It takes no ROM, profile, browser, or generated fixture. The curated runner does
+not produce an ALttP room bundle or launch an editor server or Chrome. These
+additional gates are separate, not part of the portable pass:
+
+- `python3 -B remaster/tests/alttp_room_editor_effective_probe.py EXPORT.json`
+  checks capture-matched 0x062 editor projection against independent selected
+  scene samples. Supply a native adapter export made with the matching complete
+  room input, attributes, provenance, unheadered USA ROM, frozen profile and seed.
+  `--fixture 061` instead requires the seeded ROM-default 0x061 export from the
+  pinned mixed-floor fixture (Link 248,448, plane 0); it checks both BGs and summary
+  counts. The Python checks consume an export (no ROM at check time). `--corpus`
+  additionally requires the original corpus manifest, room bundles, ROM, frozen
+  profile, and the physical-only baseline and candidate adapter binaries. See
+  the probe's arguments.
+- `node remaster/tests/alttp_room_editor_browser_probe.mjs SERVER_PORT DEBUG_PORT SCREENSHOT mixed DISPOSABLE_PROFILE`
+  runs the 0x061 input/Bake/confirmation/Clear regression in the actual Room
+  Editor. `effective` uses the 0x062 default fixture and `doorway` uses the 0x061
+  doorway/diagonal fixture. Use Node with built-in `fetch` and `WebSocket` (22+),
+  a task-owned Chrome with remote debugging, and a task-owned semantic atlas
+  server with the matching ROM, atlas, renderer or complete room cache, native
+  adapter and fixture profile. Use non-user ports and disposable profile and
+  annotations copies, never the user's live editor; these modes write offsets and
+  `doorway` also deletes a group. Pin the fixture inputs separately from runner
+  results.
+
 ## Output and failure semantics
 
 Each invocation creates a unique directory under `--output` (default
@@ -116,14 +152,27 @@ runs. Inside it:
 - `<test>/compile.log`, `<test>/run.log`: exact argv and complete combined
   stdout/stderr. Warnings are retained, not suppressed. Setup errors have a
   `runner.log`; failed compilations never execute a stale binary.
-- `<test>/test`: freshly compiled executable; no incremental binary reuse.
+- `.build-cache/` under the output parent: current compiled executables and
+  dependency manifests, shared across runs with that output parent. Per-run
+  executable copies are removed after execution; logs and hashes are retained.
 - `results.json`: selection, pass/fail/not-executed counts, commands, process
   exit codes, per-phase seconds, compiler version/executable SHA-256, binary
   SHA-256, Git HEAD/dirty status, source SHA-256 manifests and run environment.
+  New reports also contain `timing_summary`: compile/run totals, totals by test
+  kind, runner overhead and all tests ranked by compile + execution time.
+
+The runner prints this timing breakdown after each run. `--top N` controls how
+many slow cases it prints (default 10). `--timings RESULTS_JSON` reads old or new
+reports without modifying them; inspection exits zero even if the **reported
+gate failed**, and is not validation. Failed/timed-out attempts count toward
+timings, and partial reports are labeled. Process timings measure compilation
+(including linking) separately from execution; overhead is elapsed time minus
+those phases, including fingerprints, compiler identification and report I/O.
 
 Source manifests conservatively include the selected translation unit, runner,
-all `remaster/**/*.h` (including dirty/untracked headers), explicit profile
-inputs, and shaders when selected. This is a local-source dependency superset,
+all `remaster/**/*.h` (including dirty/untracked headers), explicit included
+sources and profile inputs, and shaders when selected. This is a local-source
+dependency superset,
 not a fingerprint of SDK/system headers or the entire compiler toolchain. The
 runner checks inputs against suite-start, after each case, and at suite-end;
 concurrent edits invalidate the gate. Avoid editing covered inputs during a run.
@@ -133,7 +182,35 @@ failure, assertion/signal/nonzero exit, timeout, unavailable requested Metal,
 source mutation or setup failure makes the aggregate exit **1**. Invalid CLI
 usage exits **2**. Interruptions retain a partial JSON report with remaining
 selected tests explicitly not executed. Exit **0** requires every selected
-case to have compiled and returned zero; `--list` only lists, not validates.
+case to have a freshly compiled or verified incremental executable and to have
+returned zero; `--list` only lists, not validates.
+
+### Incremental builds (default)
+
+Unchanged executables are reused, but **every selected test still executes** on
+every invocation. No parallel compilation or parallel execution is enabled.
+The first run populates the cache; later runs with the same `--output` parent
+reuse it. `--rebuild` forces compilation and refreshes the selected entries.
+
+The compiler's `-MD` dependency files track transitive project and system headers,
+including headers outside `remaster/`. Content hashes, not just modification
+times, validate reuse. Cache identity additionally includes source path, compiler
+command/executable hash/version, flags (including sanitizers), runner hash,
+repository location, platform and a hash of the environment. Environment changes
+can conservatively rebuild more than necessary. Tests with different compile
+flags retain separate variants; source revisions replace the previous artifact
+within a variant rather than accumulating historical binaries.
+
+Missing/changed dependencies, corrupt binaries/manifests and failed builds never
+reuse an old executable. Sources touched during compilation are not cached;
+the existing suite-start/after-case/suite-end source checks remain active.
+Per-entry file locks protect concurrent invocations sharing the cache. Use
+`--rebuild` after toolchain/SDK/linker-library changes not reflected in compiler
+version/executable or dependency headers. This is a local build cache, not a
+hermetic toolchain/container.
+
+Compilation timings include cache validation/copy time on reused builds; JSON
+marks `compile.cache_hit`, and the console/JSON summary counts reused builds.
 
 Compile flags follow the direct-test commands: `-std=c++17 -Wall -Wextra
 -pedantic -O0 -g -UNDEBUG`; stack cases add `-pthread`, and the optimized case
@@ -146,6 +223,51 @@ so inherited shell settings cannot silently change the synthetic selection.
 Wall-clock seconds and timeouts help detect runaway/hanging tests; they are
 **not performance thresholds** or evidence of frame/GPU budget compliance.
 Performance measurement/comparison belongs to the separate benchmark tooling.
+
+## Suite-duration investigation (December 2026)
+
+Two local full + Metal reports with 148/149 selected cases took 1042/1061 s
+(17.4/17.7 minutes). These are diagnostic samples, **not passing baselines**:
+both had 12 failed/error cases. Test selection and machine load can change.
+The 149-case report broke down as follows:
+
+| Portion | Compile/link | Execute |
+|---|---:|---:|
+| 142 portable cases | 454.02 s | 504.97 s |
+| 7 Metal cases | 89.95 s | 7.90 s |
+| Runner/setup/reporting | 4.52 s total | |
+
+Compilation accounts for 51.3% of elapsed time, execution 48.3%, and runner
+overhead 0.4%. The largest execution costs were `dungeon_movable_replacement`
+(174.38 s), `dungeon_seed_restore` (53.54 s),
+`dungeon_corner_candidate_parity` (44.16 s, **already O2**),
+`dungeon_input_collision` (23.92 s), and `dungeon_classification_artwork`
+(23.77 s). Those five account for 62.3% of execution time. Four native renderer
+harnesses cost about 20–22 s each to compile but less than 0.4 s each to run.
+
+Priorities for reducing duration without reducing coverage:
+
+1. Measure targeted optimized builds of expensive O0 cases, preserving
+   `-UNDEBUG`, all cases and sanitizer flags. Compare **compile + execute**,
+   not execution alone: optimization can make compilation substantially slower.
+   Keep dedicated unoptimized stack-safety coverage.
+2. Investigate repeated full-room fixture/classifier work in the slowest tests;
+   do not remove negative cases or bypass the production path under test.
+3. Consider bounded parallel **compilation**, then separately assess safe test
+   concurrency. Tests share the repository working directory; filesystem and
+   resource isolation must be checked before running them simultaneously.
+   Keep GPU tests serialized and separate from live benchmarks.
+4. Consider dependency-aware build reuse/PCH for the header-heavy translation
+   units. Reuse needs compiler/flags/transitive local dependency validation;
+   the provenance manifest alone is not a complete compiler cache key.
+
+Optimizing fingerprint/report code is unlikely to help: even eliminating all
+measured runner overhead would save under five seconds in these samples.
+
+Local source reports used for this investigation (not checked-in fixtures):
+`build/stair-height-regression/final-full-metal/20261211T004501Z-e0hqwmhp/results.json`
+and
+`build/door-state-invalidation/immutable-bases/full-tests-final/20261210T214634Z-a74l7gze/results.json`.
 
 ## Known legacy fixture and coverage gaps
 

@@ -7,7 +7,9 @@ Return to the [primary index](../../../AIDocs/00-index.md).
 ## Editing and inspection workflows
 
 - [Authoring Workbench](../../../AIDocs/07-phase-4-authoring-workbench.md): Pixel selection, inspector layers, animation browsing, editing and validation.
-- [Tile Semantics Review Flags](../../tools/ALttP/README.md#flag-tiles-for-review): Profile-specific review groups, bulk clearing and LLM cleanup by group ID.
+- [Tile Review Flags](../../tools/ALttP/README.md#flag-tiles-for-review): Profile-specific review groups, bulk clearing and LLM cleanup by group ID.
+- [Map and Room Tile Editor](../../tools/ALttP/README.md#map-and-room-tile-editor-rom-rooms): ROM-default room catalogue, shared-runtime height previews, guarded per-placement base offsets, baking and BG isolation without gameplay captures.
+- [Room Obstacle Groups](../../tools/ALttP/README.md#room-obstacle-groups): Multi-select reusable BG footprints, name groups, and author member support contacts and relative Z with native-validated in-place saves.
 - [Layer Inspection](layer_inspection.md): Live All/BG1/BG2 isolation, picking, shortcuts and replay limits.
 - [Continuous Frame Recording](frame_recording.md): Native recorder/timeline, immutable evidence, current-profile preview, revisions and storage limits.
 - [Doorway Authoring](doorway_authoring.md): Doorway versus Door roles and directional support contacts.

@@ -32,9 +32,9 @@ async function main() {
     let publishConfirmation = false, confirmationText = '', calculatedWrites = 0;
     const floor = {content_id: 'bg', annotation: {role: 'floor'}, aliases: ['bg']};
     const context = {
-        console, setInterval() {}, clearInterval() {}, clearTimeout() {},
+        console, setInterval() {}, clearInterval() {}, clearTimeout() {}, setTimeout() {},
         document: {getElementById: element, createElement: () => ({style: {},children:[],
-            append(...items) {this.children.push(...items);}, getContext: () => ({...drawing,
+            setAttribute(){}, replaceChildren(){this.children=[];}, append(...items) {this.children.push(...items);}, getContext: () => ({...drawing,
                 createImageData: (w, h) => ({data: new Uint8ClampedArray(w * h * 4)}), putImageData(pixels) {heightImages.push(pixels.data.slice());}})})},
         worldPane: {insertBefore() {}}, vp: {getBoundingClientRect: () => ({width: 24, height: 16})},
         worldX: -800, worldY: -1600, worldScale: 1, worldName: 'light', worldActive: true,
@@ -44,8 +44,7 @@ async function main() {
         flippedFacing: (normal, flips) => { assert.equal(flips, 0); return normal; },
         byId: new Map([['bg', floor]]), selected: null, detailData: null,
         saving: false, pendingId: null, saveTimer: null, meta: {revision: 'semantics-1'},
-        complete: () => true, annotation: () => floor.annotation,
-        save() {}, renderDetail() {}, renderGrid() {}, changeRole() {}, toggleNormal() {}, update() {}, scheduleSave() {},
+        renderDetail() {context.detail?.replaceChildren();}, renderGrid() {},
         fetch: async (url, options) => {
             if(url==='/api/calculated-heights') {
                 if(options?.method==='PUT') {
@@ -63,9 +62,11 @@ async function main() {
                 return {ok:true,json:async()=>structuredClone(calculated)};
             }
             if(url==='/api/annotations'&&options?.method==='PUT'){
-                const {entries}=JSON.parse(options.body);
+                const {content_ids,edits}=JSON.parse(options.body);
+                const annotations=Object.fromEntries(content_ids.map(id=>[id,vm.runInContext(
+                    `previewMetadata(${JSON.stringify(context.byId.get(id).annotation)},${JSON.stringify(edits)})`,context)]));
                 config.semantic_revision+='-batch';offsets.revision=config.semantic_revision;config.revision+='-batch';
-                return {ok:true,json:async()=>({annotations:Object.fromEntries(entries.map(e=>[e.content_id,e.annotation])),revision:config.semantic_revision})};
+                return {ok:true,json:async()=>({annotations,revision:config.semantic_revision})};
             }
             if(url.startsWith('/api/annotation/')&&options?.method==='PUT') {
                 const id=decodeURIComponent(url.split('/').at(-1)),annotation=JSON.parse(options.body);
@@ -115,8 +116,18 @@ async function main() {
         context.window.experimentalHeightUI?.showPlacement();
     };
     vm.createContext(context);
+    const metadataSource=fs.readFileSync(require.resolve('./alttp_tile_semantic_metadata.js'),'utf8');
+    function installMetadata(ctx) {
+        ctx.document.body={append(){}};
+        ctx.document.querySelector=()=>({prepend(){}});
+        ctx.document.createTextNode=text=>text;
+        ctx.window.addEventListener=()=>{};
+        vm.runInContext(metadataSource,ctx);
+    }
+    installMetadata(context);
     vm.runInContext(fs.readFileSync(require.resolve('./alttp_tile_height_ui.js'), 'utf8'), context);
     const ui = context.window.experimentalHeightUI;
+    const setRole=ids=>vm.runInContext(`(()=>{const ids=${JSON.stringify(ids)};applyMetadataEdit({ids,aliases:new Set(ids),key:JSON.stringify(ids),count:ids.length,kind:'map locations'},'role','other');return flushSharedMetadata();})()`,context);
     assert(element('worldHeightSidebar').children.includes(element('heightViewControls')));
     const markup=fs.readFileSync(require.resolve('./alttp_tile_height_ui.js'),'utf8');
     const sidebarMarkup=markup.split('controls.innerHTML = `')[1].split('</details>')[0];
@@ -140,6 +151,20 @@ async function main() {
     assert.match(element('heightStatus').textContent, /Select a visible tile/);
     assert.equal(workers.length, 0);
     assert.equal(element('heightRunPrevious').disabled,true);
+    if (process.argv.includes('--metadata-wiring')) {
+        floor.annotation={role:'floor',normals:[],note:'preserve me',context_dependent:false};
+        vm.runInContext(`applyMetadataEdit({ids:['bg'],aliases:new Set(['bg']),key:'bg',count:1,kind:'map location'},'role','doorway')`,context);
+        await assert.rejects(ui.prepareProfileSwitch(),/Complete or discard the pending facing/);
+        assert.equal(floor.annotation.role,'floor');
+        vm.runInContext(`applyMetadataEdit({ids:['bg'],aliases:new Set(['bg']),key:'bg',count:1,kind:'map location'},'normals',['north'])`,context);
+        await ui.prepareProfileSwitch();
+        assert.equal(floor.annotation.role,'doorway');
+        assert.equal(floor.annotation.note,'preserve me');
+        assert.equal(context.pendingId,null);
+        assert.equal(context.meta.revision,config.semantic_revision);
+        console.log('Height UI flushes the shared metadata queue before profile switching.');
+        return;
+    }
 
     element('heightAnchor').onclick(); setHeight('7.5');
     await run();
@@ -227,7 +252,7 @@ async function main() {
     assert.match(element('heightPlacement').textContent, /raw height -3.25/);
     setHeight('-4');
     assert.match(element('heightStatus').textContent, /STALE/);
-    await run(); context.update(); await workers.at(-1).finish();
+    await run(); ui.metadataChanged(); await workers.at(-1).finish();
     assert.match(element('heightStatus').textContent, /discarded/); // semantic edits while computing
 
     element('worldChoice').value = 'light'; element('worldChoice').change();
@@ -242,15 +267,15 @@ async function main() {
     // Display saved scalar and configured raw deltas separately from actual skip.
     context.worldX = -800; context.worldCell = {x:101,y:201};
     floor.annotation = {role:'wall',normals:['south_east']}; config.weights.bg = .5;
-    context.update(); context.drawWorld();
+    ui.metadataChanged(); context.drawWorld();
     await run(); await workers.at(-1).finish();
     assert.match(element('heightPlacement').textContent, /weight 0\.5 × 2 · cardinal-axis ΔN 1 · ΔE -1/);
     assert.match(element('heightPlacement').textContent, /diagonal crossings use one signed contribution/);
     floor.annotation = {role:'doorway',normals:['south']};
-    context.update(); context.drawWorld();
+    ui.metadataChanged(); context.drawWorld();
     assert.match(element('heightPlacement').textContent, /doorway wall-plane rise 8 \(saved weight 0\.5 not used\) · cardinal-axis ΔN 8 · ΔE 0/);
     floor.annotation = {role:'unknown'};
-    context.worldCell = {x:100,y:200}; context.update();
+    context.worldCell = {x:100,y:200}; ui.metadataChanged();
     await run(); await workers.at(-1).finish();
     assert.match(element('heightStatus').textContent, /1 assigned, 5 NO HEIGHT/);
     assert.match(element('heightPlacement').textContent, /UNSET — no path assigned a height/);
@@ -318,12 +343,10 @@ async function main() {
     context.detail={children:[],append(...items){this.children.push(...items);},replaceChildren(){this.children=[];}};
     config.weights.bg=1;config.weights.second=2;
     vm.runInContext('renderDetail()',context);
-    const buttons=context.detail.children.find(e=>e.className==='roleButtons');
-    assert(buttons.children.every(b=>b.className===''));
     const panel=context.detail.children.find(e=>e.id==='experimentalWeightPanel');
     const inputWeight=panel.children.find(e=>e.type==='number');
     assert.equal(inputWeight.placeholder,'–');assert.equal(inputWeight.disabled,false);
-    buttons.children[1].onclick();await ui.selectionChanging();
+    await setRole(['bg','second']); await ui.selectionChanging();
     assert.equal(floor.annotation.role,'other');assert.equal(second.annotation.role,'other');
     assert.equal(floor.annotation.water,undefined);assert.equal(second.annotation.note,'preserve me');
     vm.runInContext('renderDetail()',context);
@@ -601,6 +624,7 @@ async function main() {
     restored.drawWorld=()=>{restored.window.experimentalHeightUI?.viewChanged();};
     const workerCountBeforeRestore=workers.length;
     vm.createContext(restored);
+    installMetadata(restored);
     vm.runInContext(fs.readFileSync(require.resolve('./alttp_tile_height_ui.js'),'utf8'),restored);
     await new Promise(resolve=>setImmediate(resolve));
     assert.equal(workers.length,workerCountBeforeRestore);
@@ -887,15 +911,16 @@ async function main() {
     const batchFetch=context.fetch;let batchRequests=0;
     context.fetch=async(url,options)=>{
         if(url==='/api/annotations'){
-            batchRequests++;const {entries}=JSON.parse(options.body);
-            assert.equal(entries.length,3);
-            entries.forEach((entry,i)=>{assert.equal(entry.annotation.role,'other');assert.equal(entry.annotation.note,`note ${i}`);});
+            batchRequests++;const {content_ids,edits}=JSON.parse(options.body);
+            assert.deepEqual(content_ids,['batch-a','batch-b','batch-c']);
+            assert.deepEqual(edits,{role:'other'});
         }
         assert(!url.startsWith('/api/annotation/'),'Batch must not send individual writes');
         return batchFetch(url,options);
     };
-    context.changeRole('other');await ui.selectionChanging();
+    await setRole(batchTiles.map(t=>t.content_id));await ui.selectionChanging();
     assert.equal(batchRequests,1);
+    batchTiles.forEach((tile,i)=>{assert.equal(tile.annotation.role,'other');assert.equal(tile.annotation.note,`note ${i}`);});
     // A slow disk response must not block selection or another scalar edit.
     context.fetch=batchFetch;
     const queuedFetch=context.fetch;let releaseFirst,startedFirst;

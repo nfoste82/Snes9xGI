@@ -29,15 +29,21 @@ int main() {
  for(int bg=0;bg<2;bg++)for(int y=15;y<18;y++)for(int x=8;x<18;x++)(*maps)[bg*8192+(y*64+x)*2]=1;
  c.linkY=18*8;c.stairCount=1;c.stairs[0].x=10;c.stairs[0].y=14;c.stairs[0].highIsNorth=false;
  frame();assert(s.runtimeDungeonHeightMap.planeOffsets[0][19*64+10]==24);
- assert(s.transitionSupport.valid && s.transitionSupport.base==24);
+ assert(s.transitionSupport.valid && s.transitionSupport.base==24 &&
+  s.transitionSupport.plane==0 && s.transitionSupport.cell==20*64+11);
  c.roomIndex=0x60;c.previousRoomIndex=0x61;c.submodule=2;frame();
+ assert(s.transitionSupport.pending && s.transitionSupport.cell==20*64+11);
  // Construct independent flat destination. Entry inherits actual predecessor24,
  // not the destination's cold relative0 nor source authored wall artwork.
  maps->fill(0);attr->fill(1);c.stairCount=0;c.linkY=80;
  for(int p=0;p<2;p++)for(int y=10;y<15;y++)for(int x=10;x<15;x++)(*attr)[p*4096+y*64+x]=0;
- frame();c.submodule=0;frame();assert(s.runtimeDungeonHeightMap.entrySupportConsumed);
- assert(s.runtimeDungeonHeightMap.planeOffsets[0][11*64+10]==24);
- assert(s.runtimeDungeonBg1HeightMap.planeOffsets[0][11*64+10]==24);
+   c.constructionPhase=3;frame();assert(s.transitionSupport.pending);
+   c.submodule=0;c.constructionPhase=0;frame();assert(s.runtimeDungeonHeightMap.entrySupportConsumed);
+  assert(s.runtimeDungeonHeightMap.planeOffsets[0][11*64+10]==24);
+  assert(s.runtimeDungeonBg1HeightMap.planeOffsets[0][11*64+10]==24);
+  using Datum=RemasterDungeonDatumProvenance;
+  assert(s.runtimeDungeonHeightMap.floorDatumProvenance(0,11*64+10)==Datum::LegacyRelative);
+  assert(s.runtimeDungeonBg1HeightMap.floorDatumProvenance(0,11*64+10)==Datum::LegacyRelative);
  frame();c.roomIndex=0x61;c.previousRoomIndex=0x60;c.submodule=2;frame();
  attr->fill(1);for(int y:{12,18})for(int yy=y;yy<y+3;yy++)for(int x=8;x<18;x++)(*attr)[yy*64+x]=0;
  for(int bg=0;bg<2;bg++)for(int y=15;y<18;y++)for(int x=8;x<18;x++)(*maps)[bg*8192+(y*64+x)*2]=1;
@@ -59,7 +65,7 @@ int main() {
  frame();assert(s.transitionSupport.valid && s.transitionSupport.base==37);
  c.roomIndex=0x60;c.previousRoomIndex=0x61;c.submodule=2;frame();
  assert(s.transitionSupport.pending);c.constructionPhase=3;frame();
- c.submodule=0;c.previousRoomIndex=0x60;frame(); // loader updates A2 during scroll
+ c.submodule=0;c.constructionPhase=0;c.previousRoomIndex=0x60;frame(); // loader updates A2 during scroll
  assert(s.runtimeDungeonHeightMap.entrySupportConsumed);
  assert(s.runtimeDungeonHeightMap.planeOffsets[0][11*64+10]==37);
  assert(s.runtimeDungeonBg1HeightMap.planeOffsets[0][11*64+10]==37);

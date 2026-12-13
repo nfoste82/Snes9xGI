@@ -6,6 +6,20 @@
 #include <cstdint>
 #include <vector>
 
+// Move an already proved assembly phase into the occurrence base. The legacy
+// asset/preview is the fallback: never publish half of this coordinate change.
+inline bool S9xRemasterRebaseDiagonalBand(int base,int phase,const std::array<int16_t,64> &height,
+	int &bandBase,std::array<int16_t,64> &local)
+{
+	if(phase<=0 || base==255 || base < -32767 || base>32767)return false;
+	const int64_t shifted=int64_t(base)+phase;
+	if(shifted < -32767 || shifted>32767 || shifted==255)return false;
+	for(int16_t h:height)if(int64_t(h)-phase<INT16_MIN || int64_t(h)-phase>INT16_MAX)return false;
+	for(size_t k=0;k<height.size();++k)local[k]=int(height[k])-phase;
+	bandBase=int(shifted);
+	return true;
+}
+
 // User-approved semantic boundary: count actual placed SE face members until
 // an explicitly classified different surface. Missing classification is NOT a
 // top. The foot must retain an authored grounded region or proved foot datum.
@@ -104,8 +118,11 @@ inline void S9xRemasterSemanticDiagonalExtents(Placements &tiles)
 		// that source flag no longer describes the array we are publishing.
 		t.diagonalAuthoredPreserved=false;
 		t.diagonalMinimum=claim.minimum;t.diagonalMaximum=claim.maximum;
-		for(int y=0;y<8;y++)for(int x=0;x<8;x++)
-			t.height[y*8+x]=std::max(claim.minimum,std::min(claim.maximum,claim.intercept-x-y));
+		for(int y=0;y<8;y++)for(int x=0;x<8;x++) {
+			const int h=std::max(claim.minimum,std::min(claim.maximum,claim.intercept-x-y));
+			if(t.height[y*8+x]!=h)t.diagonalBandPhase=0; // a different semantic extent invalidates the transfer proof
+			t.height[y*8+x]=h;
+		}
 	}
 }
 

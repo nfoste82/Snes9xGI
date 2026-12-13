@@ -674,6 +674,19 @@ kernel void remasterPlacementOffsets(texture2d<float,access::read> saved [[textu
 	output.write(float4(v.g>0.5?float3(gray):float3(0.22,0.0,0.28),1.0),p);
 }
 
+// The coverage mask describes the visible local layer, not a lighting donor
+// or a derived shading normal. Unowned and presentation-only pixels keep art.
+kernel void remasterNormalsDebug(texture2d<float,access::read> source [[texture(0)]],
+	texture2d<float,access::read> surface [[texture(1)]],
+	texture2d<uint,access::read> localNormal [[texture(2)]],
+	texture2d<float,access::write> output [[texture(3)]], uint2 p [[thread_position_in_grid]]) {
+	if(p.x>=output.get_width() || p.y>=output.get_height())return;
+	const uint state=localNormal.read(p).r;
+	const float3 color=state==0 ? source.read(p).rgb : state==1 ? float3(0.22,0.0,0.28) :
+		surface.read(p).gba*0.5+0.5;
+	output.write(float4(color,1),p);
+}
+
 kernel void remasterDirectLighting(
 	texture2d<float, access::read> source [[texture(0)]],
 	texture2d<float, access::read> occlusion [[texture(1)]],

@@ -193,11 +193,16 @@ inline RemasterRoomEmitterDiagnostics S9xRemasterAppendOffscreenRoomLights(
 		const auto *region=regions[layer].get();
 		const bool ownedDoor=region && region->first[cell]>=0 && !map->producerOwnedWall[cell] &&
 			!map->producerAuthoredObstacle[cell] && !map->producerOwnedStair[cell];
+		if(map->unresolvedDoorPlacement(cell))continue;
 		const int32_t datum=map->offsets[cell];
-		if(!ownedDoor && (datum==255 || (c.currentRoomAppearance && !map->producerOwnedWall[cell] &&
+		if(!ownedDoor && (datum==255 || (c.currentRoomAppearance && !map->hasAuthoredRoomOffset(cell) && !map->producerOwnedWall[cell] &&
 			(a.tileRole==RemasterTileRole::Door || a.tileRole==RemasterTileRole::Doorway)))) {d.unknownBases++;continue;}
 		const std::array<int16_t,64> *placementLocal=nullptr;
 		if(!ownedDoor)for(const auto &preview:map->localHeightPreviews)if(preview.cell==cell){placementLocal=&preview.height;break;}
+		if(map->hasAuthoredRoomOffset(cell) && !localGeometry.hasHeight && !(placementLocal && !selected) &&
+			!map->fallbackDirections[cell] && !map->hasAuthoredRoomFloor(0,cell) && !map->hasAuthoredRoomFloor(1,cell)) {
+			d.unknownBases++;continue; // an explicit scalar is not a local surface
+		}
 		bool unknownDoorSample=false;
 		for (int y=0; y<8; y++) for (int x=0; x<8; x++)
 		{
@@ -209,7 +214,12 @@ inline RemasterRoomEmitterDiagnostics S9xRemasterAppendOffscreenRoomLights(
 			}
 			const auto e=emissionAt(pixel);
 			if (!e[3] || !(e[0] || e[1] || e[2])) continue;
-			const int local=placementLocal && !selected ? (*placementLocal)[pixel] : localGeometry.hasHeight ? localGeometry.height[pixel] : 0;
+			int local=placementLocal && !selected ? (*placementLocal)[pixel] : localGeometry.hasHeight ? localGeometry.height[pixel] : 0;
+			if(map->hasAuthoredRoomOffset(cell) && !selected && map->fallbackDirections[cell]) {
+				local=7;
+				for(int d=0;d<4;++d)if(map->fallbackDirections[cell]&(1<<d))
+					local=std::min(local,d==0?7-y:d==1?y:d==2?7-x:x);
+			}
 			int base=datum;
 			if(ownedDoor) {
 				const auto sample=S9xRemasterDungeonDoorBaseAt(*map,*region,cell,pixel,[&]{return local;});

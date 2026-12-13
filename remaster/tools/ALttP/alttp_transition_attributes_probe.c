@@ -1,7 +1,7 @@
 // Link against the local MIT reference engine, like alttp_build_route_adapter.py.
 // Complete-room differential oracle; no emulation RAM modification by our builder.
 #define ALTTP_ROOM_PREVIEW_MAIN room_preview_main
-#include "alttp_room_preview_adapter.c"
+#include "linked_room_preview_adapter.c"
 #undef main
 extern int RemasterCheckTransitionAttributes(const unsigned char *,unsigned char *);
 int main(int argc,char **argv) {

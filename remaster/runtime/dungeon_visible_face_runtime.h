@@ -130,8 +130,10 @@ struct RemasterVisibleFaceTemplateCache {
 	size_t preparationHits=0,preparationMisses=0,graphBuilds=0,oobBuilds=0,solutionAllocations=0;
 	bool staticRoomValid=false;
 	uint64_t staticProfile=0;
+	std::array<std::shared_ptr<const std::array<uint8_t,4096>>,2> staticAuthoredOffsets;
 	std::shared_ptr<const RemasterDungeonHeightMap::PlacedFloorSupport> staticPlacedFloor;
 	std::array<std::shared_ptr<const RemasterDungeonHeightMap::WallFloorOwners>,2> staticWallFloorOwners;
+	std::array<std::shared_ptr<const RemasterRoomDiagnostics>,2> staticDatums;
 	std::array<bool,2> staticQualifiedReachability{};
 	std::array<uint8_t,8192> staticCollision={};
 #ifdef REMASTER_WALL_BAND_DIAGNOSTICS
@@ -435,8 +437,11 @@ inline void S9xRemasterApplyVisibleDungeonFaces(RemasterFrame &frame,
 	const bool staticHit=!staticOrdering && !roomTrace && staticRoom && cache->staticRoomValid && cache->solved && cache->solved->valid &&
 		cache->solved->room==c.roomIndex && cache->solved->romIdentity==c.romIdentity && cache->staticProfile==profileGeneration &&
 		cache->staticPlacedFloor==map1.placedFloorSupport &&
+		cache->staticAuthoredOffsets[0]==map1.authoredRoomOffsets && cache->staticAuthoredOffsets[1]==map2.authoredRoomOffsets &&
 		cache->staticQualifiedReachability==qualifiedReachability &&
 		cache->staticWallFloorOwners[0]==map1.wallFloorOwners && cache->staticWallFloorOwners[1]==map2.wallFloorOwners &&
+		cache->staticDatums[0]==(map1.hasUnresolvedDoorDatums?map1.roomDiagnostics:nullptr) &&
+		cache->staticDatums[1]==(map2.hasUnresolvedDoorDatums?map2.roomDiagnostics:nullptr) &&
 		!std::memcmp(cache->words[0].data(),c.constructedMaps+8192,8192) &&
 		!std::memcmp(cache->words[1].data(),c.constructedMaps,8192) &&
 		!std::memcmp(cache->staticCollision.data(),c.collisionAttributes,8192);
@@ -518,7 +523,8 @@ inline void S9xRemasterApplyVisibleDungeonFaces(RemasterFrame &frame,
 				support.owner[p]=maps[bg]->wallFloorOwner(p,i);support.base[p]=maps[bg]->planeOffsets[p][i];
 				support.floorId[p]=d.floorId;support.floorBase[p]=d.floorBase;
 				support.structuralBase[p]=maps[bg]->structuralPlaneOffsets[p][i];
-				support.flags[p]=d.wall | d.heightConflict<<1 | d.planeObserved<<2;
+				support.flags[p]=d.wall | d.heightConflict<<1 | d.planeObserved<<2 |
+					maps[bg]->unresolvedDoorFloor(p,i)<<3 | maps[bg]->unresolvedDoorSurface(p,i)<<4;
 				support.collision[p]=c.collisionAttributes[p*4096+i];
 			}
 			const auto &old=saved->placements[bg][i];
@@ -618,14 +624,19 @@ inline void S9xRemasterApplyVisibleDungeonFaces(RemasterFrame &frame,
 		const auto &t=tiles[bg][cell]; const auto word=words[bg][cell];
 		if(checked[bg][cell]!=px.instanceId) {
 			checked[bg][cell]=px.instanceId;const auto &effective=resolverStorage->effective[px.instanceId-1];
+			const int phase=std::abs(inst.diagonalBandPhase);
+			bool same=effective.hasHeight;
+			if(same && phase)for(int k=0;k<64;k++)same &= int((*effective.height)[k])+phase==t.height[k];
+			else if(same)same=*effective.height==t.height;
 			matches[bg][cell]=inst.tileId.hash==t.tileHash && inst.hFlip==t.hflip && inst.vFlip==t.vflip &&
 				inst.tileNumber==(word&1023) && inst.palette==((word>>10)&7) &&
-				(!(shutter || c.currentRoomAppearance) || inst.ppuPriority==((word>>13)&1)) && effective.hasHeight && *effective.height==t.height;
+				(!(shutter || c.currentRoomAppearance) || inst.ppuPriority==((word>>13)&1)) && same;
 		}
 		if(!matches[bg][cell] || px.tilePixel!=((inst.vFlip?7-y%8:y%8)*8+(inst.hFlip?7-x%8:x%8)))continue;
 		selected[at]=px;exposed[bg][cell]|=UINT64_C(1)<<((y%8)*8+x%8);
 		int &base=exposureBase[bg][cell];
-		if(base==INT_MIN)base=inst.heightOffset;else if(base!=inst.heightOffset)base=INT_MAX;
+		const int graphBase=inst.heightOffset-std::abs(inst.diagonalBandPhase);
+		if(base==INT_MIN)base=graphBase;else if(base!=graphBase)base=INT_MAX;
 	}
 	const bool hasPlateaus=boundary.sheets!=0;
 	const auto plateauSources=hasPlateaus?S9xRemasterVisibleFaceSources(frame):std::vector<RemasterVisibleFaceSource>{};
@@ -778,7 +789,8 @@ inline void S9xRemasterApplyVisibleDungeonFaces(RemasterFrame &frame,
 		if(bg==0 && !a.frame && placedAprons && ordinaryFloorProducer(0,j)) {
 			const auto &v=(*placedAprons)[j];
 			const int witness=v.adjacentWitness>=0?v.adjacentWitness:j;
-			if((v.downhill==dir || v.adjacentWitness>=0) && v.plane==1 && v.placedOwner==map1.occupiedFloorOwners[1][witness] &&
+			if((v.downhill==dir || v.adjacentWitness>=0) && v.plane==1 && map1.acceptsPlacedFloorDatum(j,v) &&
+				!map2.unresolvedDoorFloor(1,witness) && v.placedOwner==map1.occupiedFloorOwners[1][witness] &&
 				v.physicalOwner==map2.occupiedFloorOwners[1][witness] && v.base==map2.planeOffsets[1][witness] && v.base!=255 &&
 				map1.wallFloorOwner(1,witness)==v.placedOwner && map2.wallFloorOwner(1,witness)==v.physicalOwner &&
 				(staticRoom || !exposed[0][j] || exposureBase[0][j]==v.base) && nodes[1][j]<0) {
@@ -848,7 +860,7 @@ inline void S9xRemasterApplyVisibleDungeonFaces(RemasterFrame &frame,
 			for(int p=0;p<2;p++) {
 				const auto &d=maps[other]->roomDiagnostics->cells[p*4096+j];
 				const int owner=maps[other]->wallFloorOwner(p,j),base=maps[other]->planeOffsets[p][j];
-				if(owner<0 || base==255 || (!staticRoom && exposed[other][j] && exposureBase[other][j]!=base) || c.collisionAttributes[p*4096+j]!=0 || d.wall || d.heightConflict || (!staticRoom && !d.planeObserved) ||
+				if(owner<0 || base==255 || maps[other]->unresolvedDoorFloor(p,j) || (!staticRoom && exposed[other][j] && exposureBase[other][j]!=base) || c.collisionAttributes[p*4096+j]!=0 || d.wall || d.heightConflict || (!staticRoom && !d.planeObserved) ||
 					d.floorId!=owner || d.floorBase!=base)continue;
 				int canonicalOwner=other?16384+owner:owner;
 				if(other==1 && sameOccupiedFloor(p,map1.occupiedFloorOwners[p][j],owner))canonicalOwner=map1.occupiedFloorOwners[p][j];
@@ -1126,8 +1138,10 @@ inline void S9xRemasterApplyVisibleDungeonFaces(RemasterFrame &frame,
 	if(staticRoom && !staticHit) {
 		cache->staticRoomValid=true;cache->staticProfile=profileGeneration;
 		cache->staticPlacedFloor=map1.placedFloorSupport;
+		cache->staticAuthoredOffsets={map1.authoredRoomOffsets,map2.authoredRoomOffsets};
 		cache->staticQualifiedReachability=qualifiedReachability;
 		cache->staticWallFloorOwners={map1.wallFloorOwners,map2.wallFloorOwners};
+		cache->staticDatums={map1.hasUnresolvedDoorDatums?map1.roomDiagnostics:nullptr,map2.hasUnresolvedDoorDatums?map2.roomDiagnostics:nullptr};
 		std::copy_n(c.collisionAttributes,8192,cache->staticCollision.begin());
 		std::fprintf(stderr,"STATIC_ROOM rebuild room=%u solve_ms=%.3f\n",unsigned(c.roomIndex),
 			(RemasterLightingTrace::now()-buildStart)*1000.0);
@@ -1151,6 +1165,7 @@ inline void S9xRemasterApplyVisibleDungeonFaces(RemasterFrame &frame,
 		if(inst.source!=RemasterSourceType::Background || bg>1)continue;
 		if(c.currentRoomAppearance && S9xRemasterInstanceGeometryUnresolved(inst))continue;
 		int x=(c.backgroundScrollX+at%frame.width)&511,y=(c.backgroundScrollY+at/frame.width)&511,cell=y/8*64+x/8;
+		if(maps[bg]->hasAuthoredRoomOffset(cell) || maps[bg]->unresolvedDoorPlacement(cell))continue;
 		const auto &solved=solvedCells[bg][cell];
 		const auto &tile=tiles[bg][cell];const auto word=words[bg][cell];
 		if(tile.surface==Surface::OutOfBounds || (solved.component<0 && tile.surface!=Surface::Wall))continue;
@@ -1177,9 +1192,12 @@ inline void S9xRemasterApplyVisibleDungeonFaces(RemasterFrame &frame,
 		}
 		const auto choice=staticRoom?px:selected[at];
 		const bool selectedScene=scene && choice.instanceId==px.instanceId && choice.tilePixel==px.tilePixel;
-		const bool publish=selectedScene && status==RemasterVisualClaimStatus::Solved && !physicalConflict && inst.heightOffset==physical &&
-			!inst.hasPlacementHeight && !frame.contextGeometry.count(px.instanceId);
-		const int base=publish?solved.base:inst.heightOffset;
+		const int phase=std::abs(inst.diagonalBandPhase);
+		const int visualBase=solved.base+phase;
+		const bool publish=selectedScene && status==RemasterVisualClaimStatus::Solved && !physicalConflict && inst.heightOffset-phase==physical &&
+			(!inst.hasPlacementHeight || inst.diagonalBandPhase<0) && !frame.contextGeometry.count(px.instanceId) &&
+			(!phase || (visualBase>=-32767 && visualBase<=32767 && visualBase!=255));
+		const int base=publish?visualBase:inst.heightOffset;
 	if(roomTrace && scene)roomTrace->publication(bg*4096+cell,publish,base,int(status));
 		const RemasterVisibleFaceCloneKey key{px.instanceId,cell,base,publish};auto it=copies.find(key);
 		if(it==copies.end()){
@@ -1203,6 +1221,7 @@ inline void S9xRemasterApplyVisibleDungeonFaces(RemasterFrame &frame,
 	if(hasPlateaus)S9xRemasterPublishRoomBoundary(frame,c,plateauSources.size(),[&](uint32_t id,size_t) -> const RemasterVisibleFaceSource & {
 		return plateauSources[id-1];
 	},[&](int bg,int cell,int,int) {
+		if(maps[bg]->hasAuthoredRoomOffset(cell) || maps[bg]->unresolvedDoorPlacement(cell))return RemasterRoomBoundaryCell{};
 		const auto &tile=tiles[bg][cell];if(tile.surface!=Surface::OutOfBounds)return RemasterRoomBoundaryCell{};
 		auto claim=solvedCells[bg][cell];claim.status=boundary.status;
 		return RemasterRoomBoundaryCell{&tile,words[bg][cell],claim,boundary.base};

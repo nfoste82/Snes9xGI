@@ -161,6 +161,18 @@ inline Bytes Evidence(const RemasterDungeonFloorContext *c,
 		const auto replacement=S9xRemasterSerializeDungeonReplacementEvidence(c->replacementEvidence);
 		if(!replacement.empty()){b.insert(b.end(),{'D','R','E','1'});Blob(b,replacement);}
 	}
+	// Optional review data, independent of the fixed numeric RTE1 maps. Keep
+	// the original/applied/outgoing ordering, with a length-delimited JSON blob.
+	const std::array<const RemasterDungeonHeightMap *,4> maps={applied,bg1,previous,previousBg1};
+	if(std::any_of(maps.begin(),maps.end(),[](const auto *m){return m && m->hasUnresolvedDoorDatums;})) {
+		std::ostringstream json;json<<'[';
+		for(size_t i=0;i<maps.size();i++) {
+			if(i)json<<',';
+			if(maps[i])S9xRemasterWriteDoorRelativeDatums(json,*maps[i]);else json<<"null";
+		}
+		json<<']';const auto text=json.str();
+		b.insert(b.end(),{'D','R','D','1'});U32(b,uint32_t(text.size()));b.insert(b.end(),text.begin(),text.end());
+	}
 	return b;
 }
 

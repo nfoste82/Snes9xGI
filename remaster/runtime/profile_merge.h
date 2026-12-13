@@ -54,6 +54,11 @@ namespace RemasterProfileMerge
 				if (line.compare(0,8,"world = ")==0 || line.compare(0,13,"background = ")==0 ||
 					line.compare(0,4,"x = ")==0 || line.compare(0,4,"y = ")==0) key+=line+":";
 			}
+			if (header == "[[room_offsets]]") {
+				if (key.empty()) key="E:";
+				if (line.compare(0,7,"room = ")==0 || line.compare(0,13,"background = ")==0 ||
+					line.compare(0,4,"x = ")==0 || line.compare(0,4,"y = ")==0) key+=line+":";
+			}
 			if (header == "[[obstacle_groups]]" && key.empty()) key = "5:" + line;
 			block += line + '\n';
 		}

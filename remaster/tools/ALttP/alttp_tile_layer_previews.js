@@ -75,6 +75,9 @@ if(typeof document!=='undefined'&&typeof renderDetail==='function'){
         originalRenderDetail();
         const art=detail.querySelector('canvas.big');
         if(!art)return;
+        // Rooms owns a persistent, native-attested editing grid in the same
+        // sidebar. Grid/World continue to show exact-asset read-only previews.
+        if(window.roomTileEditor?.active){art.remove();return;}
         const holder=document.createElement('div');
         renderTileLayerPreviews(holder,byId.get(selected),detailData?.layers,draw);
         art.replaceWith(holder);

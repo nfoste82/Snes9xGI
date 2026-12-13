@@ -167,6 +167,27 @@ struct RemasterContextBinding
 	std::string name;
 };
 
+struct RemasterRoomOffset
+{
+	RemasterTileContentId tile;
+	bool hflip = false, vflip = false;
+	int16_t offset = 0;
+	bool operator==(const RemasterRoomOffset &b) const {
+		return std::tie(tile,hflip,vflip,offset)==std::tie(b.tile,b.hflip,b.vflip,b.offset);
+	}
+};
+
+inline bool S9xRemasterValidRoomOffset(const RemasterContextLocation &at, const RemasterRoomOffset &r)
+{
+	return at.area<320 && at.background<2 && at.x<64 && at.y<64 &&
+		r.tile.hashVersion==1 && r.tile.bitDepth==4 && r.offset!=-32768 && r.offset!=255;
+}
+
+inline bool S9xRemasterRoomOffsetMatches(const RemasterRoomOffset &r, uint64_t hash, bool h, bool v)
+{
+	return r.tile==RemasterTileContentId{hash,1,4} && r.hflip==h && r.vflip==v;
+}
+
 inline bool S9xRemasterValidContextName(const std::string &name)
 {
 	if (name.empty() || name.size() > 128 || name.front() == ' ' || name.back() == ' ') return false;
@@ -433,6 +454,7 @@ struct RemasterProfile
 	std::map<RemasterContextLocation, RemasterContextBinding> contextBindings;
 	bool authoredOverworldOffsets = false;
 	std::map<RemasterContextLocation, int16_t> overworldOffsets;
+	std::map<RemasterContextLocation, RemasterRoomOffset> roomOffsets;
 	std::map<RemasterContextLocation, int16_t> overworldBackdropFloors;
 	std::shared_ptr<const RemasterCalculatedOverworldHeights> calculatedOverworldHeights;
 	std::map<RemasterContextLocation, RemasterNorthWallRamp> northWallRamps;
@@ -450,7 +472,7 @@ inline bool S9xRemasterProfilePublicationEqual(const RemasterProfile &a,const Re
 		p.lightingCoordinateScale,p.cameraDirection,p.indirectBounceCount,p.indirectRoughness,p.reflectanceBoost,
 		p.linkLampBrightness,p.originalSceneContribution,p.heightPreviewMultiplier,p.upperFloorHeight,p.samplesPerFrame,
 		p.representativeEmitters,p.hybridDirect,p.legacySampleAccumulation,p.areaLights,p.areaSceneSettings,
-		p.authoredOverworldOffsets,p.overworldOffsets,p.overworldBackdropFloors,p.overworldTerrain,p.offscreenRepresentativeEmitters);};
+		p.authoredOverworldOffsets,p.overworldOffsets,p.overworldBackdropFloors,p.overworldTerrain,p.offscreenRepresentativeEmitters,p.roomOffsets);};
 	const auto mapEqual=[](const auto &x,const auto &y,const auto &equal){
 		return x.size()==y.size() && std::equal(x.begin(),x.end(),y.begin(),[&](const auto &u,const auto &v){
 			return u.first==v.first && equal(u.second,v.second);});
@@ -943,7 +965,7 @@ inline bool S9xRemasterParseProfile (const std::string &text, RemasterProfile &p
 	std::vector<RemasterProfileDiagnostic> &diagnostics)
 {
 	using namespace RemasterProfileParsing;
-	enum class Section { Root, Game, LightingSpace, Material, AssetGroup, Asset, Rule, ObstacleGroup, ObstacleMember, Area, AreaScene, Context, Binding, OverworldPlacement, OverworldOffset, OverworldTerrain, OverworldBackdropFloor };
+	enum class Section { Root, Game, LightingSpace, Material, AssetGroup, Asset, Rule, ObstacleGroup, ObstacleMember, Area, AreaScene, Context, Binding, OverworldPlacement, OverworldOffset, OverworldTerrain, OverworldBackdropFloor, RoomOffset };
 	Section section = Section::Root;
 	RemasterProfile parsed;
 	bool hasLightingSpace = false;
@@ -966,6 +988,8 @@ inline bool S9xRemasterParseProfile (const std::string &text, RemasterProfile &p
 	std::vector<std::pair<RemasterContextLocation, RemasterContextBinding>> bindings;
 	struct OffsetRecord { RemasterContextLocation at; int16_t offset = 0; std::set<std::string> keys; };
 	std::vector<OffsetRecord> offsets, backdropFloors;
+	struct RoomOffsetRecord { RemasterContextLocation at; RemasterRoomOffset value; std::set<std::string> keys; };
+	std::vector<RoomOffsetRecord> roomOffsets;
 	struct TerrainRecord { RemasterContextLocation at; RemasterTerrainOffset value; std::set<std::string> keys; };
 	std::vector<TerrainRecord> terrain;
 	std::map<std::string, std::set<std::string>> seenKeys;
@@ -1003,7 +1027,12 @@ inline bool S9xRemasterParseProfile (const std::string &text, RemasterProfile &p
 			asset = nullptr;
 			rule = nullptr;
 			obstacleMember = nullptr;
-			if (line == "[[overworld_terrain]]") {
+			if (line == "[[room_offsets]]") {
+				section = Section::RoomOffset;
+				if(roomOffsets.size()>=320u*8192u){fail(lineNumber,"too many room offsets");return false;}
+				roomOffsets.emplace_back();
+			}
+			else if (line == "[[overworld_terrain]]") {
 				section=Section::OverworldTerrain;
 				if(terrain.size()>=1048576){fail(lineNumber,"too many terrain offsets");return false;}
 				terrain.emplace_back();
@@ -1110,6 +1139,7 @@ inline bool S9xRemasterParseProfile (const std::string &text, RemasterProfile &p
 		if (section == Section::Context) keyScope += ":" + std::to_string(contexts.size());
 		if (section == Section::Binding) keyScope += ":" + std::to_string(bindings.size());
 		if (section == Section::OverworldOffset) keyScope += ":" + std::to_string(offsets.size());
+		if (section == Section::RoomOffset) keyScope += ":" + std::to_string(roomOffsets.size());
 		if (section == Section::OverworldBackdropFloor) keyScope += ":" + std::to_string(backdropFloors.size());
 		if (section == Section::OverworldTerrain) keyScope += ":" + std::to_string(terrain.size());
 		if (section == Section::Area || section == Section::AreaScene) keyScope += ":" + areaKey;
@@ -1163,6 +1193,26 @@ inline bool S9xRemasterParseProfile (const std::string &text, RemasterProfile &p
 				(stringValue != "authored_overworld_offsets" && stringValue != "legacy")) fail(lineNumber, "invalid overworld placement mode");
 			else parsed.authoredOverworldOffsets = stringValue == "authored_overworld_offsets";
 			break;
+		case Section::RoomOffset:
+		{
+			auto &r = roomOffsets.back(); r.keys.insert(key);
+			const auto decimal=[&](const std::string &s){return !s.empty() && (s.size()==1 || s.front()!='0') &&
+				s.find_first_not_of("0123456789")==std::string::npos && ParseUnsigned(s,unsignedValue);};
+			if (key=="tile_hash") valid=ParseString(value,stringValue) && ParseTileId(stringValue,r.value.tile) && r.value.tile.bitDepth==4;
+			else if (key=="hflip") valid=ParseBool(value,r.value.hflip);
+			else if (key=="vflip") valid=ParseBool(value,r.value.vflip);
+			else if (key=="offset") {
+				const bool negative=!value.empty() && value.front()=='-';
+				valid=decimal(negative?value.substr(1):value) && unsignedValue<=32767 && (negative || unsignedValue!=255);
+				if(valid)r.value.offset=negative?-int(unsignedValue):int(unsignedValue);
+			} else if(key=="room" || key=="background" || key=="x" || key=="y") {
+				valid=decimal(value) && unsignedValue<=(key=="room"?319u:key=="background"?1u:63u);
+				if(valid) { if(key=="room")r.at.area=unsignedValue;else if(key=="background")r.at.background=unsignedValue;
+					else if(key=="x")r.at.x=unsignedValue;else r.at.y=unsignedValue; }
+			} else valid=false;
+			if(!valid)fail(lineNumber,"invalid room offset field '"+key+"' (base 255 is reserved)");
+			break;
+		}
 		case Section::OverworldOffset:
 		case Section::OverworldBackdropFloor:
 		{
@@ -1740,8 +1790,13 @@ inline bool S9xRemasterParseProfile (const std::string &text, RemasterProfile &p
 		}
 	}
 
-	if (parsed.schemaVersion < 1 || parsed.schemaVersion > 42)
-		fail(0, "schema_version must be an integer in [1, 42]");
+	if (parsed.schemaVersion < 1 || parsed.schemaVersion > 43)
+		fail(0, "schema_version must be an integer in [1, 43]");
+	for(const auto &r:roomOffsets) {
+		if(parsed.schemaVersion<43 || r.keys!=std::set<std::string>{"room","background","x","y","tile_hash","hflip","vflip","offset"} ||
+			!S9xRemasterValidRoomOffset(r.at,r.value))fail(0,"room offset requires schema_version 43 and room/background/x/y/tile_hash/hflip/vflip/offset");
+		else if(!parsed.roomOffsets.emplace(r.at,r.value).second)fail(0,"duplicate room offset coordinate");
+	}
 	for (const auto &r : backdropFloors) {
 		if (parsed.schemaVersion < 42 || r.keys != std::set<std::string>{"world", "x", "y", "offset"})
 			fail(0, "backdrop floor requires schema_version 42 and world/x/y/offset");
@@ -2188,7 +2243,7 @@ inline bool S9xRemasterSerializeProfile (const RemasterProfile &profile, std::st
 	}
 	const bool hasDoors = std::any_of(profile.assets.begin(), profile.assets.end(), [] (const auto &entry) { return entry.second.tileRole == RemasterTileRole::Door || entry.second.tileRole == RemasterTileRole::Doorway || entry.second.hasDoorframeMask; });
 	const bool pixelTerrainNormals=std::any_of(profile.overworldTerrain.begin(),profile.overworldTerrain.end(),[](const auto &r){return r.second.hasPixelNormals;});
-	const uint32_t placementSchema = !profile.overworldBackdropFloors.empty()?42u:hasMovable?40u:pixelTerrainNormals?39u:!profile.overworldTerrain.empty()?38u:profile.authoredOverworldOffsets || !profile.overworldOffsets.empty() ? 37u : 0u;
+	const uint32_t placementSchema = !profile.roomOffsets.empty()?43u:!profile.overworldBackdropFloors.empty()?42u:hasMovable?40u:pixelTerrainNormals?39u:!profile.overworldTerrain.empty()?38u:profile.authoredOverworldOffsets || !profile.overworldOffsets.empty() ? 37u : 0u;
 	output << "schema_version = " << std::max(placementSchema, std::max(profile.obstacleGroups.empty()?0u:22u, std::max(hasDoors ? 34u : (hasTileSemantics ? 20u : (hasOmnidirectionalEmission ? 19u : (hasTileRoles ? 18u : (hasCombinedEmitters ? 17u : (profile.representativeEmitters ? 16u : 15u))))), std::max(profile.schemaVersion, std::max(hasEmissionDepth ? 14u : 0u, requiredSchema))))) << "\n\n";
 	output << "[game]\n";
 	output << "title = " << Quote(profile.gameTitle) << "\n";
@@ -2399,6 +2454,15 @@ inline bool S9xRemasterSerializeProfile (const RemasterProfile &profile, std::st
 		}
 		if (g.normalIgnoreTileTransform) output << "normal_ignore_tile_transform = true\n";
 		if (g.directLightingOppositeFacing) output << "direct_lighting_opposite_facing = true\n";
+	}
+	for(const auto &r:profile.roomOffsets) {
+		if(!S9xRemasterValidRoomOffset(r.first,r.second)) {
+			diagnostics.push_back({0,"invalid room offset coordinate, tile identity or base (255 reserved)"});return false;
+		}
+		output << "\n[[room_offsets]]\nroom = " << r.first.area << "\nbackground = " << unsigned(r.first.background)
+			<< "\nx = " << r.first.x << "\ny = " << r.first.y << "\ntile_hash = " << Quote(TileId(r.second.tile))
+			<< "\nhflip = " << (r.second.hflip?"true":"false") << "\nvflip = " << (r.second.vflip?"true":"false")
+			<< "\noffset = " << r.second.offset << '\n';
 	}
 	for (const auto &r : profile.overworldBackdropFloors) {
 		if (r.first.area < 320 || r.first.area > 321 || r.first.background != 1 ||

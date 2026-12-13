@@ -51,6 +51,10 @@ int main(int argc, char **argv)
 			maps[target] = context.graphics[address * 2]; maps[target + 1] = context.graphics[address * 2 + 1];
 		}
 		context.constructedMaps = maps.data();
+		const std::string ingressPath=std::string(argv[1])+".dungeon-ingress.bin";
+		if(std::ifstream(ingressPath,std::ios::binary).good() &&
+			!S9xRemasterReadDungeonIngress(ingressPath,context.roomIndex,maps.data(),context.collisionAttributes,context.ingress))
+			throw std::runtime_error("mismatched room door inventory");
 		for (int i = 7; i < argc; i += 4)
 		{
 			if (context.stairCount == 32) throw std::runtime_error("too many stairs");
@@ -211,13 +215,16 @@ int main(int argc, char **argv)
 		}
 		std::cout << "],\"persistent_support\":[";first=true;
 		for(const auto &r:map.persistentSupport){if(!first)std::cout<<',';first=false;std::cout<<"{\"plane\":"<<r.plane<<",\"xy\":["<<r.cell%64<<','<<r.cell/64<<"],\"component\":"<<r.component<<",\"base\":"<<r.base<<'}';}
+		std::cout << "],\"unresolved_door_room_datums_by_bg\":[";S9xRemasterWriteDoorRelativeDatums(std::cout,*lowerMap);
+		std::cout<<',';S9xRemasterWriteDoorRelativeDatums(std::cout,map);
 		std::cout << "],\"relative_anchor_provenance\":["; first = true;
 		for (const auto &anchor : map.relativeAnchors)
 		{
 			if (!first) std::cout << ','; first = false;
 			std::cout << "{\"node\":" << anchor.node << ",\"relative_minimum\":" << anchor.minimum
 				<< ",\"support_nodes\":" << anchor.supportNodes << ",\"convention\":\""
-				<< (anchor.isolatedFlat ? "isolated_authored_flat_relative_zero" : "lowest_established_support_relative_zero") << "\"}";
+				<< (anchor.isolatedFlat ? "isolated_authored_flat_relative_zero" : "lowest_established_support_relative_zero")
+				<< "\",\"has_unresolved_door_members\":" << (anchor.doorRelativeOnly?"true":"false") << '}';
 		}
 		std::cout << "],\"geometry_component_issues\":["; first = true;
 		for (const auto &issue : map.geometryGroupIssues)

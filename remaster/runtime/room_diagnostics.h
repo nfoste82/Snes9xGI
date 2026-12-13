@@ -6,6 +6,10 @@
 #include <cstddef>
 #include <vector>
 
+// Legacy geometry is intentionally still publishable in its existing local
+// convention; it is not proof of a room-relative datum for a new graph.
+enum class RemasterDungeonDatumProvenance : uint8_t { Unknown, LegacyRelative, RoomDatum, DoorRelativeOnly };
+
 struct RemasterRoomDiagnostic
 {
 	// Stable within the pinned room state, NOT an elevation/color index.
@@ -30,6 +34,11 @@ struct RemasterRoomDiagnostic
 	enum class WallSource : uint8_t { None, AuthoredRole, RomAssembly };
 	WallSource wallSource = WallSource::None;
 	uint16_t wallTemplateOffset = 0; // diagnostic ownership; never a solver role
+	RemasterDungeonDatumProvenance floorDatum = {}, surfaceDatum = {};
+	// IDs are scoped to this BG solve. These values are for review only; never
+	// feed them into a physical height, compare different groups, or join planes.
+	int32_t datumGroup = -1, surfaceDatumGroup = -1;
+	int32_t relativeFloorBase = INT32_MIN, relativeSurfaceBase = INT32_MIN;
 };
 
 struct RemasterRoomDiagnostics

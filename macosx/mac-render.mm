@@ -283,7 +283,8 @@ static bool S9xPutImageMetal (int, int, const uint16 *, size_t, const uint32_t *
 	const std::vector<RemasterSurfaceMesh::Cell> * = nullptr, const RemasterFrame * = nullptr,
 	const std::vector<RemasterSurfaceMesh::Sample> * = nullptr,
 	const std::vector<uint8_t> * = nullptr,
-	const std::vector<RemasterVisibleChannelSelection> * = nullptr);
+	const std::vector<RemasterVisibleChannelSelection> * = nullptr,
+	const uint8_t * = nullptr);
 
 static int					whichBuf          = 0;
 static int					textureNum        = 0;
@@ -316,6 +317,7 @@ id<MTLCommandQueue>			metalCommandQueue = nil;
 id<MTLRenderPipelineState>	metalPipelineState = nil;
 id<MTLComputePipelineState>	remasterLightingPipelineState = nil;
 static id<MTLComputePipelineState> remasterPlacementOffsetsPipelineState = nil;
+static id<MTLComputePipelineState> remasterNormalsDebugPipelineState = nil;
 id<MTLComputePipelineState>	remasterVisibilityBlocksPipelineState = nil;
 id<MTLComputePipelineState>	remasterIndirectPipelineState = nil;
 id<MTLComputePipelineState>	remasterPrepareDirectPipelineState = nil;
@@ -400,6 +402,7 @@ struct RemasterMetalResources
 	id<MTLTexture> emission = nil;
 	id<MTLTexture> heightField = nil;
 	id<MTLTexture> savedOffsets = nil, savedOffsetsOutput = nil;
+	id<MTLTexture> normalsDebugMask = nil, normalsDebugSurface = nil, normalsDebugOutput = nil;
 	id<MTLTexture> participation = nil;
 	id<MTLTexture> oppositeFacing = nil;
 	id<MTLTexture> surface = nil;
@@ -448,6 +451,7 @@ static uint64_t sharedDirectGeneration = 0;
 static uint32_t remasterRandomSeed = 0;
 static int benchmarkLastResourceSlot = -1;
 static int debugLastResourceSlot = -1;
+static id<MTLTexture> debugLastOutputTexture;
 #ifdef REMASTER_OFFLINE_RENDERER
 static id<MTLTexture> debugLastPresentationTexture; // offline post-highlight readback
 #endif
@@ -552,7 +556,7 @@ bool SaveRemasterDebugPixels(const std::string &path)
 {
 	std::lock_guard<std::recursive_mutex> lock(renderMutex);
 	if (debugLastResourceSlot < 0) return false;
-	id<MTLTexture> texture = remasterResources[debugLastResourceSlot].output;
+	id<MTLTexture> texture = debugLastOutputTexture;
 	if (!texture) return false;
 	std::vector<uint8_t> pixels(texture.width * texture.height * 4);
 	[texture getBytes:pixels.data() bytesPerRow:texture.width * 4
@@ -796,7 +800,13 @@ bool DrawRemasterFrame (const RemasterFrame &frame, RemasterDebugMode debugMode,
 		for (size_t i = 0; i < mesh.size(); i++)
 		{
 			surfaceField[i*4] = meshSamples[i].meshHeight();
-			if (!authoredNormals[i]) std::copy(mesh[i].normal, mesh[i].normal + 3, surfaceField.begin() + i * 4 + 1);
+			const auto &visible = fieldCache.channelSources[i].visible;
+			if (!authoredNormals[i] && visible.instanceId && visible.tilePixel<64 &&
+				(visible.owner>>24)==uint32_t(RemasterSourceType::Object)) {
+				// Sprite relief still casts shadows; only its shading normal falls
+				// back to +Z. Do not use the height mesh's silhouette/edge slope.
+				surfaceField[i*4+1]=surfaceField[i*4+2]=0;surfaceField[i*4+3]=1;
+			} else if (!authoredNormals[i]) std::copy(mesh[i].normal, mesh[i].normal + 3, surfaceField.begin() + i * 4 + 1);
 		}
 		meshMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - meshStarted).count();
 	}
@@ -842,7 +852,8 @@ bool DrawRemasterFrame (const RemasterFrame &frame, RemasterDebugMode debugMode,
 		lightingView, frame.indirectBounceCount, frame.indirectRoughness, frame.originalSceneContribution,
 		frame.heightPreviewMultiplier, frame.reflectanceBoost, frame.samplesPerFrame, &frame.cameraDirection,
 		resourceSlot, !asynchronous, &mesh, &frame, &meshSamples, &notification,
-		useScene==!frame.scenePixels.empty()?&fieldCache.channelSources:nullptr);
+		useScene==!frame.scenePixels.empty()?&fieldCache.channelSources:nullptr,
+		lightingView==RemasterLightingView::Normal ? fieldCache.visibleNormalDebug.data() : nullptr);
 }
 
 void SetLiveRemasterPresentation (bool enabled, RemasterLightingView lightingView)
@@ -905,6 +916,7 @@ static void InitializeRemasterMetalPipelines(id<MTLLibrary> defaultLibrary, MTLP
 	id<MTLFunction> lightingFunction = [defaultLibrary newFunctionWithName:@"remasterDirectLighting"];
 	remasterLightingPipelineState = [metalDevice newComputePipelineStateWithFunction:lightingFunction error:&error];
 	remasterPlacementOffsetsPipelineState = [metalDevice newComputePipelineStateWithFunction:[defaultLibrary newFunctionWithName:@"remasterPlacementOffsets"] error:&error];
+	remasterNormalsDebugPipelineState = [metalDevice newComputePipelineStateWithFunction:[defaultLibrary newFunctionWithName:@"remasterNormalsDebug"] error:&error];
 	id<MTLFunction> visibilityBlocksFunction = [defaultLibrary newFunctionWithName:@"remasterBuildVisibilityBlocks"];
 	remasterVisibilityBlocksPipelineState = [metalDevice newComputePipelineStateWithFunction:visibilityBlocksFunction error:&error];
 	MTLFunctionConstantValues *referenceConstants = [MTLFunctionConstantValues new];
@@ -973,6 +985,7 @@ static void S9xDeinitMetal (void)
 {
 	std::lock_guard<std::recursive_mutex> lock(renderMutex);
 	debugLastResourceSlot = -1;
+	debugLastOutputTexture = nil;
 	if (presentationCallbackGate)
 	{
 		std::lock_guard<std::mutex> callbackLock(presentationCallbackGate->mutex);
@@ -990,6 +1003,7 @@ static void S9xDeinitMetal (void)
 		resources.width = resources.height = 0;
 		resources.source = resources.occlusion = resources.emission = resources.heightField = nil;
 		resources.savedOffsets = resources.savedOffsetsOutput = nil;
+		resources.normalsDebugMask = resources.normalsDebugSurface = resources.normalsDebugOutput = nil;
 		resources.participation = resources.oppositeFacing = resources.surface = resources.reflectance = resources.output = nil;
 		resources.visibilityBlocks = nil;
 		resources.direct = resources.bounce[0] = resources.bounce[1] = nil;
@@ -1013,6 +1027,7 @@ static void S9xDeinitMetal (void)
 	metalTexture = nil;
 	remasterLightingPipelineState = nil;
 	remasterPlacementOffsetsPipelineState = nil;
+	remasterNormalsDebugPipelineState = nil;
 	remasterVisibilityBlocksPipelineState = nil;
 	remasterIndirectPipelineState = nil;
 	remasterPrepareDirectPipelineState = nil;
@@ -1201,7 +1216,8 @@ static bool S9xPutImageMetal (int width, int height, const uint16 *buffer16, siz
 	const std::vector<RemasterSurfaceMesh::Cell> *mesh, const RemasterFrame *frame,
 	const std::vector<RemasterSurfaceMesh::Sample> *meshSamples,
 	const std::vector<uint8_t> *notification,
-	const std::vector<RemasterVisibleChannelSelection> *selectedChannels)
+	const std::vector<RemasterVisibleChannelSelection> *selectedChannels,
+	const uint8_t *visibleNormalDebug)
 {
 	RemasterResourceSlotGuard resourceGuard(resourceSlot);
 	auto *trace=RemasterLightingTrace::current();
@@ -1396,6 +1412,33 @@ static bool S9xPutImageMetal (int width, int height, const uint16 *buffer16, siz
 			[e setTexture:resources->savedOffsets atIndex:0]; [e setTexture:resources->savedOffsetsOutput atIndex:1];
 			[e dispatchThreads:MTLSizeMake(width,height,1) threadsPerThreadgroup:MTLSizeMake(8,8,1)]; [e endEncoding];
 			presentationTexture=resources->savedOffsetsOutput;
+		}
+		else if (lighting && lightingView==RemasterLightingView::Normal && visibleNormalDebug && resources) {
+			if (!remasterNormalsDebugPipelineState) return false;
+			auto &mask=resources->normalsDebugMask;
+			auto &surface=resources->normalsDebugSurface;
+			auto &output=resources->normalsDebugOutput;
+			if (!mask || !surface || !output || mask.width!=NSUInteger(width) || mask.height!=NSUInteger(height) || mask.device!=metalDevice) {
+				auto texture=[&](MTLPixelFormat format, MTLTextureUsage usage) {
+					auto d=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:format width:width height:height mipmapped:NO];
+					d.usage=usage;return [metalDevice newTextureWithDescriptor:d];
+				};
+				mask=texture(MTLPixelFormatR8Uint, MTLTextureUsageShaderRead);
+				surface=texture(MTLPixelFormatRGBA32Float, MTLTextureUsageShaderRead);
+				output=texture(MTLPixelFormatRGBA8Unorm, MTLTextureUsageShaderRead|MTLTextureUsageShaderWrite);
+			}
+			if (!mask || !surface || !output) return false;
+			const auto region=MTLRegionMake2D(0,0,width,height);
+			[mask replaceRegion:region mipmapLevel:0 withBytes:visibleNormalDebug bytesPerRow:width];
+			[surface replaceRegion:region mipmapLevel:0 withBytes:surfaceField bytesPerRow:width*4*sizeof(float)];
+			if (trace) trace->uploadBytes+=size_t(width)*height*(1+4*sizeof(float));
+			id<MTLComputeCommandEncoder> e=[commandBuffer computeCommandEncoder];
+			if (!e) return false;
+			[e setComputePipelineState:remasterNormalsDebugPipelineState];
+			[e setTexture:sourceTexture atIndex:0];[e setTexture:surface atIndex:1];
+			[e setTexture:mask atIndex:2];[e setTexture:output atIndex:3];
+			[e dispatchThreads:MTLSizeMake(width,height,1) threadsPerThreadgroup:MTLSizeMake(8,8,1)];[e endEncoding];
+			presentationTexture=output;
 		}
 		else if (lighting && occlusion && emission && heightField && surfaceField && participation && oppositeFacing && reflectance && remasterLightingPipelineState &&
 			remasterVisibilityBlocksPipelineState && remasterIndirectPipelineState && remasterPrepareDirectPipelineState && remasterDirectTransportPipelineState &&
@@ -2246,6 +2289,7 @@ static bool S9xPutImageMetal (int width, int height, const uint16 *buffer16, siz
 			}
 		}
 		
+		const id<MTLTexture> debugOutput = presentationTexture;
 		// Selection is presentation-only and must never feed lighting albedo or radiance.
 		if (highlights && highlightPitch >= static_cast<size_t>(width) && remasterHighlightPipelineState)
 		{
@@ -2564,7 +2608,10 @@ static bool S9xPutImageMetal (int width, int height, const uint16 *buffer16, siz
 		if (!presented)
 			return false;
 		[commandBuffer waitUntilCompleted];
-		if (lighting && commandBuffer.status == MTLCommandBufferStatusCompleted) debugLastResourceSlot = resourceSlot;
+		if (lighting && commandBuffer.status == MTLCommandBufferStatusCompleted) {
+			debugLastResourceSlot = resourceSlot;
+			debugLastOutputTexture = debugOutput;
+		}
 		if(lighting && commandBuffer.status==MTLCommandBufferStatusCompleted)if(const char *dir=std::getenv("SHIFT_FIELDS_DUMP")) {
 			static unsigned number=0;const std::string prefix=std::string(dir)+"/frame-"+std::to_string(number++);
 			auto dump=[&](id<MTLTexture> texture,size_t bytes,const char *suffix) {

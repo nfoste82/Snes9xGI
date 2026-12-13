@@ -238,6 +238,7 @@ struct RemasterState
 	std::shared_ptr<const RemasterDungeonReachability> dungeonLiveReachability;
 	std::array<uint8_t,8192> dungeonMovementAttributes;
 	RemasterDungeonRoomSeed dungeonMovementSeed;
+	RemasterDungeonIngress dungeonMovementIngress;
 	bool dungeonMovementValid=false;
 	S9xRemasterVisibleFace::RoomBoundaryDatum dungeonBoundary;
 	// Bounded exact-evidence animation states. Unlike equivalent reuse, this can
@@ -261,7 +262,12 @@ struct RemasterState
 		std::array<uint8_t,65536> graphics;
 		std::array<uint8_t,12876> templateBytes;
 	};
-	std::unique_ptr<DungeonClassificationInputs> dungeonClassificationInputs;
+	// Replace, never edit, the input payload on publication. Tests may revoke
+	// cache eligibility via valid; the source proof has a const view of bytes.
+	std::shared_ptr<DungeonClassificationInputs> dungeonClassificationInputs;
+	// A classifier hit alone (or a resident appearance refresh) cannot
+	// certify what the last successful physical solve used.
+	std::shared_ptr<const DungeonClassificationInputs> dungeonSolvedClassificationInputs;
 	struct DungeonSolvedArtworkState {
 		uint64_t inputKey=0;
 		DungeonClassificationInputs inputs;
@@ -286,13 +292,25 @@ struct RemasterState
 	std::vector<std::unique_ptr<DungeonClassifiedArtworkState>> dungeonClassifiedArtworkStates;
 	uint64_t dungeonArtworkStateHits=0;
 	RemasterDungeonFloorContext::EntrySupport dungeonObservedEntrySupport;
+	RemasterDungeonFloorContext::EntrySupport dungeonObservedBg1EntrySupport;
+	bool dungeonObservedHasLinkSeed=false,dungeonObservedStairsAttested=false;
+	bool dungeonObservedSettledEntry=false;
 	struct TransitionSupport {
 		bool valid=false, pending=false, doorObserved=false;
 		uint16_t room=0xffff,destination=0xffff,x=0,y=0;
 		uint8_t plane=0,rise=0;
 		int base=0,cell=-1;
+		RemasterDungeonDatumProvenance datum={};
 		uint64_t state=0,profile=0,rom=0,session=0,event=0;
 		unsigned age=0,frames=0;
+		std::shared_ptr<const DungeonClassificationInputs> source;
+		RemasterDungeonIngress ingress;
+		RemasterDungeonRoomSeed seed;
+		RemasterDungeonFloorContext::EntrySupport adapterEntry;
+		std::array<RemasterDungeonFloorContext::Stair,32> stairs;
+		std::array<uint16_t,2> ppuMapBase{};
+		uint8_t stairCount=0,attributeState=255;
+		bool hasLinkSeed=false,stairsAttested=false,comparePresentedWords=false;
 	};
 	TransitionSupport transitionSupport;
 	uint64_t dungeonSession=1, dungeonTransitionSequence=0;
@@ -348,6 +366,7 @@ struct RemasterState
 		std::unique_ptr<RemasterDungeonWriteTrace> producerWrites;
 		RemasterProfile profile;
 		std::unique_ptr<RemasterDungeonHeightMap> map;
+		std::unique_ptr<RemasterDungeonHeightMap> bg1DatumMap;
 		uint64_t key=0,epoch=0;
 		bool publishable=false;
 	};
@@ -415,7 +434,7 @@ inline void S9xRemasterInvalidateDungeonContinuity()
 	s.dungeonArtworkStates.clear();
 	s.staticRoomScene.reset();
 	s.dungeonBoundary={};
-	s.dungeonClassifiedArtworkStates.clear();s.dungeonClassificationInputs.reset();
+	s.dungeonClassifiedArtworkStates.clear();s.dungeonClassificationInputs.reset();s.dungeonSolvedClassificationInputs.reset();
 	s.runtimeDungeonHeightKey=0;s.runtimeDungeonObservedRoom=0xffff;
 	s.dungeonRoomSeed={};
 	s.previousRuntimeDungeonHeightMap.roomIndex=0xffff;
@@ -487,11 +506,50 @@ inline void S9xRemasterRetireOutgoingGeometry(const RemasterDungeonFloorContext 
 	s.outgoingGeometry={};s.outgoingGeometry.retired=true;s.previousRuntimeDungeonHeightMap.roomIndex=0xffff;s.previousRuntimeDungeonBg1HeightMap.roomIndex=0xffff;
 }
 
+// Native 07/02 phases 0/1 still carry the source inventory, even though A0
+// can already name the destination. Keep it separate from geometry inputs.
+struct RemasterDungeonDepartureInventory {
+	RemasterDungeonIngress ingress;
+	RemasterDungeonReplacementEvidence replacements;
+};
+
+inline bool S9xRemasterDungeonSupportInputsOwned(const RemasterDungeonFloorContext &c)
+{
+	return !(S9xRemasterDungeonResearchEnabled() && c.producerWrites) && !c.placements &&
+		!c.supportRelations && !c.wallSupportRelations && !c.doorwaySupportRelations && !c.seedExportReceiver &&
+		!c.peerProducerPlacements && !c.peerShellMap && !c.peerShellPlacements && !c.peerCrestMap && !c.peerCrestPlacements &&
+		!c.diagonalWriters && !c.diagonalFinalValueWriters && !c.reachability && !c.roomActorDatums && !c.roomActorSupport;
+}
+
+inline bool S9xRemasterDungeonSupportBytesMatch(const RemasterDungeonFloorContext &c,
+	const RemasterState::DungeonClassificationInputs &a,const RemasterDungeonReplacementEvidence &replacements)
+{
+	// Exact producer inputs close the classification dependency set, including
+	// both BGs and replacement words. Pointers to live RAM/VRAM are not proofs.
+	return S9xRemasterDungeonSupportInputsOwned(c) && c.constructedMaps && c.collisionAttributes && c.graphics &&
+		a.research==S9xRemasterDungeonResearchEnabled() && a.background==c.placementBackgroundIndex &&
+		a.graphicsBase==c.graphicsBase && a.bg1GraphicsBase==c.bg1GraphicsBase &&
+		a.replacementCollision==c.collisionMode && a.replacements==replacements &&
+		a.templates==bool(c.dungeonTemplateData) &&
+		!std::memcmp(a.maps.data(),c.constructedMaps,a.maps.size()) &&
+		!std::memcmp(a.attributes.data(),c.collisionAttributes,a.attributes.size()) &&
+		(!a.templates || !std::memcmp(a.templateBytes.data(),c.dungeonTemplateData,a.templateBytes.size())) &&
+		(!std::memcmp(a.graphics.data(),c.graphics,a.graphics.size()) || [&] {
+			auto graphicsContext=c;
+			graphicsContext.replacementEvidence=replacements;
+			if(!S9xRemasterDungeonResearchEnabled())graphicsContext.producerWrites=nullptr;
+			return S9xRemasterDungeonGraphicsMatch(graphicsContext,a.graphics.data());
+		}());
+}
+
+inline uint16_t S9xRemasterDungeonPpuWord(const RemasterDungeonFloorContext &c,unsigned bg,unsigned x,unsigned y);
+
 // Observe ordinary door scrolls only. Module07/02 constructs the next room;
 // stairs/falls/warps have distinct handlers and cannot imply a zero height delta.
-inline void S9xRemasterObserveDungeonTransition(const RemasterDungeonFloorContext &c)
+inline void S9xRemasterObserveDungeonTransition(const RemasterDungeonFloorContext &c,
+	const RemasterDungeonDepartureInventory *sourceInventory=nullptr)
 {
-	auto &s=S9xRemasterState();auto &t=s.transitionSupport;
+		auto &s=S9xRemasterState();auto &t=s.transitionSupport;
 	// Text suspends the dungeon without replacing its room. Discard a pending
 	// door observation, but retain an already consumed room-entry support anchor.
 	if(c.verifiedAlttpRom && c.indoors && c.module==14 && c.submodule==2 && c.savedModule==7 &&
@@ -505,9 +563,34 @@ inline void S9xRemasterObserveDungeonTransition(const RemasterDungeonFloorContex
 		else if(c.submodule==2) {
 			const int delta=int(c.roomIndex)-int(t.room);
 			const bool adjacent=((delta==1 || delta==-1) && (c.roomIndex>>4)==(t.room>>4)) || delta==16 || delta==-16;
-			if(c.roomIndex==t.room || (adjacent && c.previousRoomIndex==t.room)) {
+			const auto &ingress=sourceInventory?sourceInventory->ingress:c.ingress;
+			const auto &replacements=sourceInventory?sourceInventory->replacements:c.replacementEvidence;
+			// The first observed frame must still precede LoadNextRoom. After
+			// latching, destination bytes never participate in this comparison.
+			bool exactSource=c.constructionPhase<S9xRemasterDungeonRoomLoadedPhase(c.submodule) &&
+				!c.hasCompletedTransitionAttributes && !c.hasDestinationOrigin && !c.roomTransitionFlags &&
+				t.state && t.source && t.cell>=0 && t.cell<8192 && t.cell/4096==t.plane &&
+				s.runtimeDungeonHeightValid && s.runtimeDungeonHeightMap.roomIndex==t.room &&
+				(c.roomIndex==t.room || (adjacent && c.previousRoomIndex==t.room)) &&
+				c.attributeConstructionState==t.attributeState && c.hasLinkMovementSeed==t.hasLinkSeed &&
+				c.entrySupport==t.adapterEntry &&
+				(!c.roomSeed.valid() || std::tie(c.roomSeed.x,c.roomSeed.y,c.roomSeed.plane)==std::tie(t.seed.x,t.seed.y,t.seed.plane)) &&
+				c.structuralStairsAttested==t.stairsAttested && c.stairCount==t.stairCount &&
+				std::equal(t.stairs.begin(),t.stairs.begin()+t.stairCount,c.stairs.begin()) && ingress==t.ingress &&
+				S9xRemasterDungeonSupportBytesMatch(c,*t.source,replacements);
+			// EndFrame may use independently read PPU words for resident support.
+			// Re-read those exact registers/words, not a handler's raster flag.
+			if(exactSource && t.comparePresentedWords) {
+				exactSource=c.ppuMapBase==t.ppuMapBase && c.ppuMapSize==std::array<uint8_t,2>{3,3};
+				for(int i=0;exactSource && i<8192;++i) {
+					const auto *w=t.source->maps.data()+2*i;
+					exactSource=S9xRemasterDungeonPpuWord(c,i>=4096?0:1,i%64,(i%4096)/64)==(w[0]|w[1]<<8);
+				}
+			}
+			if(exactSource) {
 				t.pending=true;t.doorObserved=true;t.destination=c.roomIndex==t.room?0xffff:c.roomIndex;
 				t.event=++s.dungeonTransitionSequence;t.frames=0;
+				t.source.reset(); // the verified event, not mutable destination bytes, owns continuity now
 			} else t={};
 		} else if(c.submodule || c.roomIndex!=t.room)t={};
 	}
@@ -525,28 +608,54 @@ inline void S9xRemasterObserveDungeonTransition(const RemasterDungeonFloorContex
 }
 
 inline void S9xRemasterRecordGroundedDungeonSupport(const RemasterDungeonFloorContext &c,
-	const RemasterDungeonHeightMap *m,bool currentInputs)
+	const RemasterDungeonFloorContext &raw,const RemasterDungeonHeightMap *m,bool currentInputs,bool presentedWords,
+	const RemasterState::DungeonClassificationInputs *matchedSupportInputs)
 {
 	auto &s=S9xRemasterState();auto &t=s.transitionSupport;
+	using Datum=RemasterDungeonDatumProvenance;
+	// Continuity is a graph input for the next room. An override is a local
+	// placement/actor datum, not an automatically transported door constraint.
 	if(t.pending)return;
-	if(!currentInputs || !c.groundedEvidence || c.submodule || c.module!=7 || !c.romIdentity ||
-		s.runtimeDungeonObservedInputKey!=s.runtimeDungeonHeightKey ||
-		!m || !m->hasRoomGeometry || m->roomIndex!=c.roomIndex || !m->roomDiagnostics || !c.collisionAttributes) {
-		if(!c.groundedEvidence || c.module!=7)t={};return;
-	}
+	if(c.submodule)return; // Observation owns handler frames; record only settled contact.
+	t={}; // an unsuccessful current contact must not keep yesterday's proof
+	if(!currentInputs || !c.groundedEvidence || c.module!=7 || c.constructionPhase || !c.roomSeed.valid() ||
+		c.hasCompletedTransitionAttributes || c.hasDestinationOrigin || !c.romIdentity || !s.dungeonSnapshotValid ||
+		(c.attributeConstructionState!=0 && c.attributeConstructionState!=5 && c.attributeConstructionState!=255) ||
+		!s.runtimeDungeonHeightValid || s.runtimeDungeonHeightMap.roomIndex!=c.roomIndex ||
+		m!=&s.runtimeDungeonHeightMap || !s.runtimeDungeonHeightKey || !c.collisionAttributes)return;
+	if(m->withoutRoomOffsets)m=m->withoutRoomOffsets.get();
+	if(!m->hasRoomGeometry || !m->roomDiagnostics)return;
 	const int x=c.linkX&511,y=c.linkY&511,p=c.linkPlane&1;
 	if(x>496 || y>487){t={};return;}
-	int base=INT_MIN,id=-1,cell=-1;
+	int base=INT_MIN,id=-1,cell=-1;Datum datum=Datum::Unknown;
 	for(int yy=(y+8)/8;yy<=(y+23)/8;yy++)for(int xx=x/8;xx<=(x+15)/8;xx++) {
 		const int i=yy*64+xx;const auto &d=m->roomDiagnostics->cells[p*4096+i];
 		const int b=S9xRemasterDungeonActorDatum(c,*m,p,i,true);
+		const auto proof=m->floorDatumProvenance(p,i);
 		if(!m->producerZeroFloor[i] || c.collisionAttributes[p*4096+i]!=0 || b==255 || d.floorId<0 || d.heightConflict ||
-			(base!=INT_MIN && (base!=b || id!=d.floorId))) return;
-		base=b;id=d.floorId;cell=p*4096+i;
+			(proof!=Datum::LegacyRelative && proof!=Datum::RoomDatum) ||
+			(proof==Datum::RoomDatum && (m->planeOffsets[p][i]!=b || d.floorBase!=b || m->occupiedFloorOwners[p][i]!=d.floorId)) ||
+			(base!=INT_MIN && (base!=b || id!=d.floorId || datum!=proof)))return;
+		base=b;id=d.floorId;cell=p*4096+i;datum=proof;
 	}
-	t={};t.valid=true;t.room=c.roomIndex;t.x=c.linkX;t.y=c.linkY;t.plane=p;t.cell=cell;t.base=base;
+	const auto &a=s.dungeonSolvedClassificationInputs;
+	if(!a || !a->valid || a->room!=c.roomIndex || a->rom!=c.romIdentity || a->session!=s.dungeonSession ||
+		a->profile!=s.dungeonGeometryProfileKey || s.dungeonGeometryProfileDirty ||
+		!(s.dungeonObservedEntrySupport==c.entrySupport) || !(s.dungeonObservedBg1EntrySupport==s.runtimeBg1EntrySupport) ||
+		raw.hasLinkMovementSeed!=s.dungeonObservedHasLinkSeed || raw.structuralStairsAttested!=s.dungeonObservedStairsAttested ||
+		raw.stairCount!=s.dungeonObservedStairCount || raw.stairCount>raw.stairs.size() ||
+		!std::equal(raw.stairs.begin(),raw.stairs.begin()+raw.stairCount,s.dungeonObservedStairs.begin()) ||
+		!(raw.ingress==s.dungeonObservedIngress) ||
+		(a.get()!=matchedSupportInputs && !S9xRemasterDungeonSupportBytesMatch(raw,*a,raw.replacementEvidence)) ||
+		(presentedWords && std::memcmp(a->maps.data(),c.constructedMaps,a->maps.size())))return;
+	t.valid=true;t.room=c.roomIndex;t.x=c.linkX;t.y=c.linkY;t.plane=p;t.cell=cell;t.base=base;t.datum=datum;
 	t.state=s.runtimeDungeonHeightKey;t.profile=s.dungeonGeometryProfileKey;t.rom=c.romIdentity;t.session=s.dungeonSession;
 	t.rise=s.activeProfile.upperFloorHeight;
+	t.source=a;t.ingress=raw.ingress;t.seed=s.dungeonRoomSeed;t.stairs=raw.stairs;t.stairCount=raw.stairCount;
+	t.adapterEntry=raw.entrySupport;
+	t.attributeState=raw.attributeConstructionState;t.hasLinkSeed=raw.hasLinkMovementSeed;t.stairsAttested=raw.structuralStairsAttested;
+	t.comparePresentedWords=presentedWords && raw.roomRasterAligned && raw.ppuMapSize==std::array<uint8_t,2>{3,3};
+	t.ppuMapBase=raw.ppuMapBase;
 }
 
 inline bool S9xRemasterEnabled (void)
@@ -563,14 +672,16 @@ inline uint64_t S9xRemasterDungeonHeightInputKey (const RemasterDungeonFloorCont
 	for(int b=0;b<8;b++)mix(uint8_t(context.romIdentity>>(b*8)));
 	mix(context.collisionMode); mix(floorRise);
 	mix(context.linkPlane & 1);
+	if(!context.hasLinkMovementSeed)mix(0xff);
 	mix(context.placementBackgroundIndex);
 	mix(S9xRemasterDungeonResearchEnabled());
 	if(S9xRemasterDungeonResearchEnabled() && context.producerWrites)for(int b=0;b<8;b++)mix(uint8_t(context.producerWrites->revision>>(8*b)));
 	for(uint64_t v:{uint64_t(uint32_t(context.entrySupport.cell)),uint64_t(uint32_t(context.entrySupport.base)),
-		uint64_t(context.entrySupport.predecessorRoom),context.entrySupport.predecessorState,context.entrySupport.transitionEvidence,context.entrySupport.destinationState})
+		uint64_t(context.entrySupport.predecessorRoom),context.entrySupport.predecessorState,context.entrySupport.transitionEvidence,context.entrySupport.destinationState,
+		uint64_t(context.entrySupport.predecessorDatum),uint64_t(uint32_t(context.entrySupport.predecessorCell))})
 		for(int b=0;b<8;b++)mix(uint8_t(v>>(8*b)));
 	mix(context.dungeonTemplateData != nullptr);
-	if(context.ingress.available){mix(1);for(uint8_t b:context.ingress.slots)mix(b);}
+	context.ingress.mixInto(mix);
 	for(uint8_t b:S9xRemasterSerializeDungeonReplacementEvidence(context.replacementEvidence))mix(b);
 	if(context.dungeonTemplateData) {
 		for(int i=0;i<12876;i++)mix(context.dungeonTemplateData[i]);
@@ -669,6 +780,182 @@ inline bool S9xRemasterDungeonArtworkGeometryEquivalent(const RemasterProfile &p
 	return true;
 }
 
+inline auto S9xRemasterRoomOffsetBegin(const RemasterProfile &p,uint16_t room,uint8_t bg=0)
+{
+	return p.roomOffsets.lower_bound({room,0,0,bg});
+}
+
+inline bool S9xRemasterHasRoomOffsets(const RemasterProfile &p,uint16_t room)
+{
+	const auto first=S9xRemasterRoomOffsetBegin(p,room);
+	return first!=p.roomOffsets.end() && first->first.area==room;
+}
+
+// Occurrence-dependent: audit both directions even if old/new hashes share
+// equivalent global metadata. An unchanged guard result permits ink reuse.
+inline bool S9xRemasterRoomOffsetGuardChanges(const RemasterProfile &p,uint16_t room,int bg,int cell,
+	uint64_t oldHash,uint64_t newHash,uint16_t word)
+{
+	if(oldHash==newHash || p.roomOffsets.empty())return false;
+	const auto r=p.roomOffsets.find({room,uint16_t(cell%64),uint16_t(cell/64),uint8_t(bg)});
+	if(r==p.roomOffsets.end())return false;
+	return S9xRemasterRoomOffsetMatches(r->second,oldHash,word&0x4000,word&0x8000)!=
+		S9xRemasterRoomOffsetMatches(r->second,newHash,word&0x4000,word&0x8000);
+}
+
+inline uint16_t S9xRemasterDungeonPpuWord(const RemasterDungeonFloorContext &c,unsigned bg,unsigned x,unsigned y)
+{
+	const unsigned at=2*(c.ppuMapBase[bg]+1024*(2*(y/32)+x/32)+32*(y%32)+x%32);
+	return c.graphics[uint16_t(at)]|c.graphics[uint16_t(at+1)]<<8;
+}
+
+// Apply after the production topology and inter-BG constraint passes. A manual
+// datum can place an occurrence independently of its inferred base. It is not
+// a movement seed, stair landing witness, cross-plane edge, or wall/floor role.
+inline void S9xRemasterApplyRoomOffsets(const RemasterProfile &p,uint8_t bg,
+	const RemasterDungeonFloorContext::Placement *tiles,RemasterDungeonHeightMap &m,bool retainUnedited=false,bool surfaceOnly=false)
+{
+	if(!tiles || (!surfaceOnly && !m.hasRoomGeometry) || m.authoredRoomOffsets)return;
+	using Surface=RemasterDungeonFloorContext::Surface;
+	std::shared_ptr<std::array<uint8_t,4096>> accepted;
+	std::shared_ptr<RemasterRoomDiagnostics> diagnostics;
+	std::shared_ptr<RemasterDungeonHeightMap::PlacedFloorSupport> placed;
+	std::shared_ptr<std::array<RemasterOccurrenceGeometryStatus,4096>> status;
+	for(auto r=S9xRemasterRoomOffsetBegin(p,m.roomIndex,bg);r!=p.roomOffsets.end() &&
+		r->first.area==m.roomIndex && r->first.background==bg;++r) {
+		const auto &at=r->first;const auto &edit=r->second;
+		if(!S9xRemasterValidRoomOffset(at,edit))continue;
+		const int i=at.y*64+at.x;const auto &t=tiles[i];
+		if(!t.opaqueMask || !S9xRemasterRoomOffsetMatches(edit,t.tileHash,t.hflip,t.vflip) ||
+			m.producerHashes[i]!=t.tileHash || m.producerFlips[i]!=(t.hflip|(t.vflip<<1)))continue;
+		if(!accepted) {
+			if(retainUnedited)m.withoutRoomOffsets=std::make_shared<RemasterDungeonHeightMap>(m);
+			accepted=std::make_shared<std::array<uint8_t,4096>>();
+		}
+		(*accepted)[i]=1;
+		const int old=m.offsets[i];
+		const bool floor=t.surface==Surface::Floor || t.diagnosticAuthoredFloor;
+		int acceptedFloor=-1;
+		if(!surfaceOnly && m.roomDiagnostics && old!=255) {
+			unsigned floorMask=0,surfaceMask=0;bool conflict=false;
+			for(int plane=0;plane<2;++plane) {
+				const auto &d=m.roomDiagnostics->cells[plane*4096+i];
+				conflict|=d.heightConflict;
+				// Exact pre-existing placement base and occupied ownership; a
+				// visible edit must not write to a separate bridge/underpass.
+				if(floor && !t.structuralReplacement && !m.producerObstacle[i] && !m.producerOwnedStair[i] &&
+					m.hasPlaneOffsets && !d.wall && d.planeObserved && d.floorId>=0 &&
+					(t.structuralFloorPlaneMask&(1<<plane)) &&
+					m.occupiedFloorOwners[plane][i]>=0 && d.floorBase==old && m.planeOffsets[plane][i]==old)
+					floorMask|=1u<<plane;
+				if(m.structuralPlaneOffsets[plane][i]==old)surfaceMask|=1u<<plane;
+			}
+			if(!conflict && (floorMask==1 || floorMask==2)) {
+				const int plane=floorMask==2;
+				acceptedFloor=plane;
+				(*accepted)[i]|=2<<plane;
+				m.planeOffsets[plane][i]=edit.offset;
+				if(!diagnostics)diagnostics=std::make_shared<RemasterRoomDiagnostics>(*m.roomDiagnostics);
+				auto &d=diagnostics->cells[plane*4096+i];d.floorBase=edit.offset;
+				if(d.lowerFloorDistance==0 && d.lowerFloorId==d.floorId)d.lowerFloorBase=edit.offset;
+			}
+			if(!conflict && !floor && !m.producerOwnedStair[i] && (surfaceMask==1 || surfaceMask==2))
+				m.structuralPlaneOffsets[surfaceMask==2][i]=edit.offset;
+		}
+		if(!surfaceOnly && m.roomDiagnostics && m.placedFloorSupport && floor && m.acceptsPlacedFloorDatum(i,(*m.placedFloorSupport)[i]) && (*m.placedFloorSupport)[i].base==old) {
+			const auto &v=(*m.placedFloorSupport)[i];
+			const int witness=v.adjacentWitness>=0?v.adjacentWitness:i;
+			const auto &d=m.roomDiagnostics->cells[v.plane*4096+i];
+			if((acceptedFloor<0 || acceptedFloor==v.plane) && witness<4096 && v.placedOwner>=0 && v.placedOwner==m.occupiedFloorOwners[v.plane][witness] &&
+				!d.heightConflict && !m.roomDiagnostics->cells[(1-v.plane)*4096+i].heightConflict) {
+				if(!placed)placed=std::make_shared<RemasterDungeonHeightMap::PlacedFloorSupport>(*m.placedFloorSupport);
+				(*placed)[i].base=edit.offset; // retain the existing witness, not occupancy
+			}
+		}
+		if(m.currentOccurrenceStatus && (*m.currentOccurrenceStatus)[i]!=RemasterOccurrenceGeometryStatus::Inherit) {
+			if(!status)status=std::make_shared<std::array<RemasterOccurrenceGeometryStatus,4096>>(*m.currentOccurrenceStatus);
+			(*status)[i]=RemasterOccurrenceGeometryStatus::Inherit;
+		}
+		m.offsets[i]=edit.offset;
+	}
+	if(!accepted)return;
+	m.authoredRoomOffsets=std::move(accepted);
+	if(diagnostics)m.roomDiagnostics=std::move(diagnostics);
+	if(placed)m.placedFloorSupport=std::move(placed);
+	if(status)m.currentOccurrenceStatus=std::move(status);
+	// A whole occurrence pin supersedes the split frame datum, not local relief.
+	m.doorframeAttachments.erase(std::remove_if(m.doorframeAttachments.begin(),m.doorframeAttachments.end(),
+		[&](const auto &a){return m.hasAuthoredRoomOffset(a.cell);}),m.doorframeAttachments.end());
+}
+
+// Nonzero collision modes do not publish gameplay geometry. Only a stable,
+// attested loaded PPU raster can publish a manual BG datum in these modes.
+// This path never creates a height map, consumes actors, changes a local
+// channel, or exports support into a transition, stair or offscreen emitter.
+inline bool S9xRemasterProjectUnsupportedDungeonRoomBases(RemasterFrame &f,
+	const RemasterDungeonFloorContext &c,const RemasterProfile &p)
+{
+	if(!f.width || !c.collisionMode || !c.verifiedAlttpRom || !c.indoors || !c.romIdentity ||
+		c.module!=7 || c.submodule || c.constructionPhase || c.roomTransitionFlags || c.hasDestinationOrigin ||
+		!c.roomRasterAttested || !c.roomRasterAligned || c.ppuMapSize!=std::array<uint8_t,2>{3,3} ||
+		!c.graphics || p.romSha256!=f.profileRomSha256 || !S9xRemasterHasRoomOffsets(p,c.roomIndex))return false;
+	struct Pin { const RemasterRoomOffset *value=nullptr;uint64_t opaque=0;uint16_t word=0; };
+	auto pins=std::make_unique<std::array<std::array<Pin,4096>,2>>();
+	std::map<uint16_t,std::pair<uint64_t,uint64_t>> artwork;
+	bool any=false;
+	for(auto row=S9xRemasterRoomOffsetBegin(p,c.roomIndex);row!=p.roomOffsets.end() && row->first.area==c.roomIndex;++row) {
+		const auto &at=row->first;const auto &edit=row->second;
+		if(!S9xRemasterValidRoomOffset(at,edit))continue;
+		const uint16_t word=S9xRemasterDungeonPpuWord(c,at.background,at.x,at.y);
+		if(edit.hflip!=bool(word&0x4000) || edit.vflip!=bool(word&0x8000))continue;
+		const uint16_t graphicsBase=!at.background && c.bg1GraphicsBase!=0xffff?c.bg1GraphicsBase:c.graphicsBase;
+		const uint16_t addr=uint16_t(graphicsBase+(word&1023)*32);
+		auto found=artwork.find(addr);
+		if(found==artwork.end()) {
+			uint8_t ink[64];
+			uint64_t opaque=0;
+			for(unsigned y=0;y<8;++y)for(unsigned x=0;x<8;++x) {
+				unsigned v=0;for(unsigned b=0;b<4;++b)v|=((c.graphics[uint16_t(addr+(b/2)*16+y*2+b%2)]>>(7-x))&1)<<b;
+				ink[y*8+x]=v;if(v)opaque|=UINT64_C(1)<<(y*8+x);
+			}
+			found=artwork.emplace(addr,std::make_pair(S9xRemasterHashTile(4,ink),opaque)).first;
+		}
+		if(!found->second.second || found->second.first!=edit.tile.hash)continue;
+		(*pins)[at.background][at.y*64+at.x]={&edit,found->second.second,word};
+		any=true;
+	}
+	if(!any)return false;
+	const size_t original=f.tileInstances.size();
+	std::map<std::pair<uint32_t,unsigned>,uint32_t> clones;
+	for(auto *r:{&f.mainPixels,&f.subPixels,&f.scenePixels,&f.observedBgPixels[0],&f.observedBgPixels[1]})
+		for(size_t row=0,y=c.backgroundScrollY&511;row<r->size();row+=f.width,y=(y+1)&511)
+			for(size_t n=row,x=c.backgroundScrollX&511,end=row+std::min<size_t>(f.width,r->size()-row);n<end;++n,x=(x+1)&511) {
+				auto &px=(*r)[n];if(!px.instanceId || px.instanceId>original || px.tilePixel>=64)continue;
+				const auto &i=f.tileInstances[px.instanceId-1];const unsigned bg=i.sourceIndex;
+				if(i.source!=RemasterSourceType::Background || bg>1 || px.owner>>16!=((unsigned(RemasterSourceType::Background)<<8)|bg) ||
+					S9xRemasterInstanceGeometryUnresolved(i))continue;
+				const unsigned cell=(y/8)*64+x/8;const auto &pin=(*pins)[bg][cell];
+				if(!pin.value || !(pin.opaque&(UINT64_C(1)<<px.tilePixel)) || !(pin.value->tile==i.tileId) ||
+					pin.value->hflip!=i.hFlip || pin.value->vflip!=i.vFlip ||
+					i.tileNumber!=(pin.word&1023) || i.palette!=((pin.word>>10)&7) || i.ppuPriority!=((pin.word>>13)&1) ||
+					px.tilePixel!=(i.vFlip?7-y%8:y%8)*8+(i.hFlip?7-x%8:x%8))continue;
+				const auto key=std::make_pair(px.instanceId,bg*4096+cell);
+				auto hit=clones.find(key);
+				if(hit==clones.end()) {
+					auto copy=i;copy.heightOffset=pin.value->offset;copy.hasAuthoredRoomBase=true;
+					copy.supportedFloorBase=255;copy.visualClaim={};copy.shiftPlacementId=0;
+					const uint32_t id=uint32_t(f.tileInstances.size()+1);
+					f.contextLocations.emplace(id,RemasterContextLocation{c.roomIndex,uint16_t(x/8),uint16_t(y/8),uint8_t(bg)});
+					if(const auto g=f.contextGeometry.find(px.instanceId);g!=f.contextGeometry.end())f.contextGeometry.emplace(id,g->second);
+					f.tileInstances.push_back(std::move(copy));hit=clones.emplace(key,id).first;
+				}
+				px.instanceId=hit->second;
+			}
+	if(clones.empty())return false;
+	f.schemaVersion=std::max(f.schemaVersion,48u);
+	return true;
+}
+
 // Exact classifier dependency proof for artwork-only changes. The classifier
 // reads decoded identities only through profile metadata/group membership; ROM
 // assembly ownership reads final words, not palette-index pixels. Those complete
@@ -683,7 +970,7 @@ inline bool S9xRemasterRefreshDungeonArtworkGeometry(const RemasterDungeonFloorC
 	auto &stages=S9xRemasterDungeonCacheStages();RemasterDungeonStageTimer stage(stages.proofMs,stages.proofs);
 #endif
 	if(!c.constructedMaps || !c.graphics || !s.dungeonRetainedBg1 || !s.dungeonRetainedBg2)return false;
-	std::map<uint16_t,uint64_t> hashes;
+	std::map<uint16_t,std::pair<uint64_t,uint64_t>> ink;
 	std::map<std::pair<uint64_t,uint64_t>,bool> equal;
 	auto fresh=std::make_unique<std::array<std::array<uint64_t,4096>,2>>();
 	uint64_t changed=0;
@@ -691,22 +978,27 @@ inline bool S9xRemasterRefreshDungeonArtworkGeometry(const RemasterDungeonFloorC
 		const int offset=(bg?0:8192)+i*2;
 		const int word=c.constructedMaps[offset]|c.constructedMaps[offset+1]<<8;
 		const uint16_t address=uint16_t((!bg && c.bg1GraphicsBase!=0xffff?c.bg1GraphicsBase:c.graphicsBase)+(word&1023)*32);
-		auto found=hashes.find(address);
-		if(found==hashes.end()) {
+		auto found=ink.find(address);
+		if(found==ink.end()) {
 			uint8_t pixels[64];
+			uint64_t opaque=0;
 			for(int y=0;y<8;y++)for(int x=0;x<8;x++) {
 				int v=0;for(int b=0;b<4;b++) {
 					const uint16_t at=uint16_t(address+b/2*16+y*2+b%2);
 					v|=((c.graphics[at]>>(7-x))&1)<<b;
 				}
 				pixels[y*8+x]=v;
+				if(v)opaque|=UINT64_C(1)<<(y*8+x);
 			}
-			const auto freshHash=S9xRemasterHashTile(4,pixels);
-			found=hashes.emplace(address,freshHash).first;
+			found=ink.emplace(address,std::make_pair(S9xRemasterHashTile(4,pixels),opaque)).first;
 		}
-		const auto old=bg?(*s.dungeonRetainedBg2)[i].tileHash:(*s.dungeonRetainedBg1)[i].tileHash;
-		const auto hash=found->second;(*fresh)[bg][i]=hash;
+		const auto &placement=bg?(*s.dungeonRetainedBg2)[i]:(*s.dungeonRetainedBg1)[i];
+		// Activated roles alone cannot retain an opaque/partially covered
+		// landing witness when only the tile graphics bytes changed.
+		if(placement.opaqueMask!=found->second.second)return false;
+		const auto old=placement.tileHash,hash=found->second.first;(*fresh)[bg][i]=hash;
 		if(old==hash)continue;
+		if(S9xRemasterRoomOffsetGuardChanges(profile,c.roomIndex,bg,i,old,hash,word))return false;
 		changed++;
 		const auto pair=std::make_pair(old,hash);auto test=equal.find(pair);
 		if(test==equal.end())test=equal.emplace(pair,S9xRemasterDungeonArtworkGeometryEquivalent(profile,old,hash)).first;
@@ -722,11 +1014,15 @@ inline bool S9xRemasterRefreshDungeonArtworkGeometry(const RemasterDungeonFloorC
 
 inline std::unique_ptr<RemasterState::DungeonCaptureEvidence> S9xRemasterPinDungeonCaptureEvidence(
 	const RemasterDungeonFloorContext *c,const RemasterProfile &profile,
-	const RemasterDungeonHeightMap *map,uint64_t key,uint64_t epoch,bool publishable,bool copyProfile=true)
+	const RemasterDungeonHeightMap *map,uint64_t key,uint64_t epoch,bool publishable,bool copyProfile=true,
+	const RemasterDungeonHeightMap *bg1=nullptr)
 {
 	if(!c || !c->verifiedAlttpRom || !c->indoors)return nullptr;
 	auto evidence=std::make_unique<RemasterState::DungeonCaptureEvidence>();
+	if(bg1 && bg1->hasUnresolvedDoorDatums && bg1->roomIndex==c->roomIndex)
+		evidence->bg1DatumMap=std::make_unique<RemasterDungeonHeightMap>(*bg1);
 	evidence->context=*c;evidence->context.placements=nullptr;
+	evidence->context.diagonalWriters=nullptr;evidence->context.diagonalFinalValueWriters=nullptr; // borrowed reference-only evidence
 	evidence->context.producerWrites=nullptr; // live observer is mutable; never retain as capture proof
 	evidence->context.peerProducerPlacements=nullptr;
 	evidence->context.peerShellPlacements=nullptr;evidence->context.peerShellMap=nullptr;
@@ -755,7 +1051,8 @@ inline std::unique_ptr<RemasterState::DungeonCaptureEvidence> S9xRemasterPinDung
 
 inline void S9xRemasterWriteDungeonCaptureEvidence (const std::string &path,
 	const RemasterDungeonFloorContext &c, const RemasterProfile &profile,
-	const RemasterDungeonHeightMap *map, uint64_t key, uint64_t epoch, bool publishable)
+	const RemasterDungeonHeightMap *map, uint64_t key, uint64_t epoch, bool publishable,
+	const RemasterDungeonHeightMap *bg1=nullptr)
 {
 	// Independent sidecars preserve complete live inputs; the viewport packet
 	// alone cannot reproduce a solve. Never write to the loaded source profile.
@@ -773,10 +1070,11 @@ inline void S9xRemasterWriteDungeonCaptureEvidence (const std::string &path,
 		input.write(reinterpret_cast<const char *>(c.collisionAttributes), 8192);
 		input.write(reinterpret_cast<const char *>(c.graphics), 65536);
 		if(c.ingress.available) {
-			std::vector<uint8_t> bytes={'A','L','T','P','I','N','2',0};
+			std::vector<uint8_t> bytes={'A','L','T','P','I','N',uint8_t(c.ingress.hasToggleInventory?'3':'2'),0};
 			RemasterFrameSerialization::U16(bytes,c.roomIndex);
 			RemasterFrameSerialization::U64(bytes,S9xRemasterDungeonIngressInput(c.constructedMaps,c.collisionAttributes));
 			bytes.insert(bytes.end(),c.ingress.slots.begin(),c.ingress.slots.end());
+			if(c.ingress.hasToggleInventory)bytes.insert(bytes.end(),c.ingress.toggles.begin(),c.ingress.toggles.end());
 			std::ofstream ingress(path+".dungeon-ingress.bin",std::ios::binary);
 			ingress.write(reinterpret_cast<const char *>(bytes.data()),bytes.size());
 		}
@@ -853,7 +1151,8 @@ inline void S9xRemasterWriteDungeonCaptureEvidence (const std::string &path,
 	out << "],\"applied_map_room\":" << (map ? map->roomIndex : 65535);
 	out << ",\"entry_support\":{\"cell\":" << c.entrySupport.cell << ",\"base\":" << c.entrySupport.base
 		<< ",\"predecessor_room\":" << c.entrySupport.predecessorRoom << ",\"predecessor_state\":" << c.entrySupport.predecessorState
-		<< ",\"transition_evidence\":" << c.entrySupport.transitionEvidence << ",\"destination_state\":" << c.entrySupport.destinationState << '}';
+		<< ",\"transition_evidence\":" << c.entrySupport.transitionEvidence << ",\"destination_state\":" << c.entrySupport.destinationState
+		<< ",\"predecessor_cell\":" << c.entrySupport.predecessorCell << ",\"predecessor_datum_provenance\":" << unsigned(c.entrySupport.predecessorDatum) << '}';
 	const auto &session=S9xRemasterState();
 	out << ",\"continuity_session\":" << session.dungeonSession << ",\"rom_identity\":" << c.romIdentity
 		<< ",\"grounded_evidence\":" << (c.groundedEvidence?"true":"false");
@@ -861,10 +1160,17 @@ inline void S9xRemasterWriteDungeonCaptureEvidence (const std::string &path,
 	out << ",\"layout_evidence\":";
 	S9xRemasterWriteDungeonLayoutEvidenceJson(out,c.layoutEvidence);
 	if(map) {
+		out<<",\"door_seeds\":";
+		S9xRemasterWriteDungeonDoorSeeds(out,map->reachability?&map->reachability->doorSeeds:nullptr);
+		out<<",\"unresolved_door_room_datums\":";S9xRemasterWriteDoorRelativeDatums(out,*map);
+		if(bg1 && bg1->roomIndex==map->roomIndex) {
+			out<<",\"bg1_unresolved_door_room_datums\":";S9xRemasterWriteDoorRelativeDatums(out,*bg1);
+		}
 		out << ",\"configured_stair_fallbacks\":" << map->configuredStairFallbacks
 			<< ",\"persistent_support_required\":["<<map->persistentSupportRequired[0]<<','<<map->persistentSupportRequired[1]<<']'
 			<< ",\"persistent_support_missing\":["<<map->persistentSupportMissing[0]<<','<<map->persistentSupportMissing[1]<<']'
-			<< ",\"entry_support_consumed\":" << (map->entrySupportConsumed?"true":"false");
+			<< ",\"entry_support_consumed\":" << (map->entrySupportConsumed?"true":"false")
+			<< ",\"entry_relative_connection\":" << (map->entryRelativeConnection?"true":"false");
 		out << ",\"required_planes\":[" << map->requiredPlaneCells[0] << ',' << map->requiredPlaneCells[1]
 			<< "],\"missing_planes\":[" << map->unknownPlaneCells[0] << ',' << map->unknownPlaneCells[1]
 			<< "],\"solved_walls\":" << map->solvedWallCells << ",\"unknown_walls\":" << map->unknownWallCells
@@ -1018,7 +1324,7 @@ inline void S9xRemasterBeginFrame (size_t pixelCount, size_t pitch = 0, size_t w
 				state.dungeonSnapshotValid && !state.dungeonGeometryProfileDirty &&
 				S9xRemasterProfilePublicationEqual(state.activeProfile,state.requestedProfile);
 			if(!unchangedResidentProfile) {
-				state.dungeonClassifiedArtworkStates.clear();state.dungeonClassificationInputs.reset();
+				state.dungeonClassifiedArtworkStates.clear();state.dungeonClassificationInputs.reset();state.dungeonSolvedClassificationInputs.reset();
 				state.recordingProfile.reset();
 				state.runtimeDungeonHeightValid=false;state.outgoingGeometry={};
 				state.previousRuntimeDungeonHeightMap.roomIndex=0xffff;state.previousRuntimeDungeonBg1HeightMap.roomIndex=0xffff;
@@ -1053,7 +1359,7 @@ inline void S9xRemasterBeginFrame (size_t pixelCount, size_t pitch = 0, size_t w
 		}
 		if (state.sceneSettingsPending)
 		{
-			state.dungeonClassifiedArtworkStates.clear();state.dungeonClassificationInputs.reset();
+			state.dungeonClassifiedArtworkStates.clear();state.dungeonClassificationInputs.reset();state.dungeonSolvedClassificationInputs.reset();
 			state.recordingProfile.reset();
 			state.runtimeDungeonHeightValid=false;
 			state.outgoingGeometry={};state.previousRuntimeDungeonHeightMap.roomIndex=0xffff;state.previousRuntimeDungeonBg1HeightMap.roomIndex=0xffff;
@@ -1282,7 +1588,7 @@ inline bool S9xRemasterRestoreDungeonClassification(const RemasterDungeonFloorCo
 		auto &a=*s.dungeonClassifiedArtworkStates[i];
 		if(!S9xRemasterDungeonClassificationInputsMatch(c,s,&a.inputs))continue;
 		*s.dungeonRetainedBg1=a.bg1;*s.dungeonRetainedBg2=a.bg2;
-		*s.dungeonClassificationInputs=a.inputs;
+		s.dungeonClassificationInputs=std::make_shared<RemasterState::DungeonClassificationInputs>(a.inputs);
 		// LRU promotion moves ownership only; placement arrays stay heap-backed.
 		auto hit=std::move(s.dungeonClassifiedArtworkStates[i]);
 		s.dungeonClassifiedArtworkStates.erase(s.dungeonClassifiedArtworkStates.begin()+i);
@@ -1310,11 +1616,11 @@ inline void S9xRemasterRememberDungeonClassification(const RemasterDungeonFloorC
 	// its classification, even when final artwork happens to be byte-identical.
 	if(S9xRemasterDungeonResearchEnabled() && c.producerWrites) {
 		s.dungeonClassifiedArtworkStates.clear();
-		if(s.dungeonClassificationInputs)s.dungeonClassificationInputs->valid=false;
+		s.dungeonClassificationInputs.reset();
 		return;
 	}
-	if(!s.dungeonClassificationInputs)s.dungeonClassificationInputs=std::make_unique<RemasterState::DungeonClassificationInputs>();
-	auto &a=*s.dungeonClassificationInputs;
+	auto snapshot=std::make_shared<RemasterState::DungeonClassificationInputs>();
+	auto &a=*snapshot;
 	a.valid=true;a.profile=s.dungeonGeometryProfileKey;a.verified=c.verifiedAlttpRom;
 	a.rom=c.romIdentity;a.session=s.dungeonSession;a.research=S9xRemasterDungeonResearchEnabled();
 	a.room=c.roomIndex;
@@ -1325,6 +1631,7 @@ inline void S9xRemasterRememberDungeonClassification(const RemasterDungeonFloorC
 	std::copy_n(c.constructedMaps,16384,a.maps.begin());std::copy_n(c.collisionAttributes,8192,a.attributes.begin());
 	std::copy_n(c.graphics,65536,a.graphics.begin());
 	if(c.dungeonTemplateData)std::copy_n(c.dungeonTemplateData,12876,a.templateBytes.begin());
+	s.dungeonClassificationInputs=std::move(snapshot);
 	if(!s.dungeonRetainedBg1 || !s.dungeonRetainedBg2)return;
 	// Most calls simply refresh the current entry. Comparisons are exact, never
 	// hash-only and never metadata equivalence between different artwork states.
@@ -1441,6 +1748,15 @@ inline void S9xRemasterDungeonPlacements (const RemasterDungeonFloorContext &con
 			}
 			placed.diagnosticAuthoredFloor=role==RemasterTileRole::Floor;
 			placed.authoredFloorContextDependent=placed.diagnosticAuthoredFloor && asset->second.tileSemanticContextDependent;
+			const auto &semantic=asset->second;
+			if(role==RemasterTileRole::Wall && semantic.hasTileSemantics && !semantic.tileSemanticContextDependent &&
+				semantic.tileSemanticNormals.size()==1) {
+				const auto &f=semantic.tileSemanticNormals.front();
+				if(f=="north")placed.wallDownhill=RemasterSupportDirection::North;
+				else if(f=="south")placed.wallDownhill=RemasterSupportDirection::South;
+				else if(f=="east")placed.wallDownhill=RemasterSupportDirection::East;
+				else if(f=="west")placed.wallDownhill=RemasterSupportDirection::West;
+			}
 		}
 		if (asset != profile.assets.end() && asset->second.hasHeight)
 		{ placed.hasHeight = true; placed.height = asset->second.height; }
@@ -1451,18 +1767,14 @@ inline void S9xRemasterDungeonPlacements (const RemasterDungeonFloorContext &con
 		// require an exact area/BG/cell binding; a single context is global, just
 		// as in ApplyContextBindings. Until compiled here, only ACTIVE alternatives
 		// veto a proof from the default source. Foreign-world bindings do not.
-		bool contextSource=false;
-		const auto contexts=profile.tileContexts.find(id);
-		if(contexts!=profile.tileContexts.end() && !contexts->second.empty()) {
-			contextSource=contexts->second.size()==1;
-			if(!contextSource) {
-				RemasterContextLocation location;location.area=context.roomIndex;
-				location.background=context.placementBackgroundIndex;location.x=i%64;location.y=i/64;
-				const auto binding=profile.contextBindings.find(location);
-				contextSource=binding!=profile.contextBindings.end() && binding->second.tile==id && contexts->second.count(binding->second.name);
-			}
-		}
-		placed.stairSourceAmbiguous=contextSource ||
+		auto activeContext=[&](const RemasterTileContentId &tile, uint8_t bg) {
+			const auto contexts=profile.tileContexts.find(tile);
+			if(contexts==profile.tileContexts.end() || contexts->second.empty())return false;
+			if(contexts->second.size()==1)return true;
+			const auto binding=profile.contextBindings.find({context.roomIndex,uint16_t(i%64),uint16_t(i/64),bg});
+			return binding!=profile.contextBindings.end() && binding->second.tile==tile && contexts->second.count(binding->second.name);
+		};
+		placed.stairSourceAmbiguous=activeContext(id,context.placementBackgroundIndex) ||
 			(asset!=profile.assets.end() && (asset->second.geometryByFacing || asset->second.geometryByFlip));
 		// A semantic plateau is an explicitly marked opaque sheet. Transparent
 		// artwork cannot bridge two regions through a missing geometric edge.
@@ -1524,6 +1836,22 @@ inline void S9xRemasterDungeonPlacements (const RemasterDungeonFloorContext &con
 			coverage[lowerAddress]=opaque;
 		}
 		const auto lowerId=hashes[lowerAddress];const auto lowerAsset=profile.assets.find(lowerId);
+		// The exact dual-BG LOW rule only accepts the same visible ink/transform
+		// or a fully transparent peer. Identical ink shares global asset/group
+		// metadata, but not occurrence bindings. An invisible peer may still
+		// have authored structural meaning, so veto such conflicting semantics
+		// rather than treating all blank words as empty ownership.
+		if(context.placementBackgroundIndex==1 && context.dungeonTemplateData && context.collisionAttributes &&
+			(context.collisionAttributes[i]==0 || context.collisionAttributes[4096+i]==0 || placed.wallDownhill!=RemasterSupportDirection::Unknown)) {
+			const auto role=asset==profile.assets.end()?RemasterTileRole::Unknown:asset->second.tileRole;
+			placed.lowWallContactBlocked=role!=RemasterTileRole::Unknown && role!=RemasterTileRole::Floor && role!=RemasterTileRole::Wall;
+			if(lowerId==id)placed.lowWallContactBlocked|=activeContext(lowerId,0);
+			else if(!coverage.at(lowerAddress)) {
+				placed.lowWallContactBlocked|=surfaces.count(lowerId) || activeContext(lowerId,0) ||
+					(lowerAsset!=profile.assets.end() && (lowerAsset->second.hasHeight || lowerAsset->second.geometryByFlip ||
+					lowerAsset->second.geometryByFacing || lowerAsset->second.hasTileSemantics || lowerAsset->second.tileRole!=RemasterTileRole::Unknown));
+			}
+		}
 		if(lowerAsset!=profile.assets.end() &&
 			(lowerAsset->second.tileRole==RemasterTileRole::Floor ||
 			 (lowerAsset->second.tileRole==RemasterTileRole::Unknown && surfaces.count(lowerId) && surfaces[lowerId]==Surface::Floor)) &&
@@ -2619,6 +2947,27 @@ inline void S9xRemasterDungeonPlacements (const RemasterDungeonFloorContext &con
 		// Three unit-slope eight-pixel bands must agree in canonical space.
 		// The stepped ROM column owns the diagonal coordinate x+y; the fourth
 		// band is its clipped cap, not another stair or door opening.
+		struct BandClaim { uint16_t writer=0,phase=0,localPhase=0; bool composite=false,conflict=false; };
+		auto bands=std::make_unique<std::array<BandClaim,4096>>();
+		auto bandWord=[&](int i,int source) {
+			const auto *w=context.constructedMaps+2*i,*s=context.dungeonTemplateData+source;
+			return w[0]==s[0] && w[1]==s[1];
+		};
+		auto bandOwner=[&](int cell,int &owner) {
+			if(!context.diagonalWriters)return true; // ordered words only in live inputs
+			const int observed=(*context.diagonalWriters)[context.placementBackgroundIndex*4096+cell];
+			if(!observed || (owner && owner!=observed))return false;
+			owner=observed;return true;
+		};
+		auto bandClaim=[&](int i,int writer,int phase,int localPhase,bool composite) {
+			auto &b=(*bands)[i];
+			// A complete composed cross section supersedes a short-section
+			// hypothesis, never a different composed owner or phase.
+			if(b.phase && b.composite && !composite)return;
+			const bool conflict=b.phase && b.composite==composite &&
+				(b.conflict || b.writer!=writer || b.phase!=phase || b.localPhase!=localPhase);
+			b={uint16_t(writer),uint16_t(phase),uint16_t(localPhase),composite,conflict};
+		};
 		int foot=0;bool footSet=false,section=true,localSection=true;
 		// A canonical band can carry its phase intrinsically, or each placed
 		// band can carry only local relief. Require one coherent representation
@@ -2687,6 +3036,32 @@ inline void S9xRemasterDungeonPlacements (const RemasterDungeonFloorContext &con
 			t.diagonalPreviewRow=row;t.diagonalPreviewFoot=foot;
 			t.diagonalIntercept=foot+31-row*8;t.diagonalMinimum=foot;t.diagonalMaximum=foot+24;
 			t.groundedFloorMask=0; // no authored +Z mask was inferred from preview
+		}
+		// Require two intact ordered stepped columns for a short-band transfer.
+		// Do not promote a partial cap/foot match merely because the legacy
+		// preview can render it. Non-geometric trim is outside this proof (the
+		// room loader can recolor its palette without replacing the wall face).
+		if(section)for(int kind=0;kind<12;kind++) {
+			const int off=0x420+kind*10, step=(kind%4==0 || kind%4==3)?-1:1;
+			const bool reverse=context.dungeonTemplateData[off+1]&0x80;
+			const auto *center=context.dungeonTemplateData+off+4;
+			const auto origins=cornerWords->origins(0,center[0]|center[1]<<8,2,5,0,2);
+			for(int n=0;n<origins.count();n++) {
+				const int i=origins[n],y=i/64;
+				if(i<0)continue;
+				if(y+step<0 || y+step+4>=64)continue;
+				bool exact=true;int owner=0;
+				for(int c=0;c<2;c++)for(int r=reverse?1:0;r<(reverse?5:4);r++) {
+					const int cell=i+c*(64*step+1)+64*r;
+					if(!bandWord(cell,off+2*r) || !bandOwner(cell,owner))exact=false;
+				}
+				if(!exact)continue;
+				for(int c=0;c<2;c++)for(int r=0;r<5;r++) {
+					const int row=reverse?4-r:r,cell=i+c*(64*step+1)+64*r;
+					if(row<3 && output[cell].diagonalHeightPreview && output[cell].wallTemplateOffset==off)
+						bandClaim(cell,owner,8*(3-row),8*(3-row),false);
+				}
+			}
 		}
 		// Complementary HIGH/LOW dispatches overwrite each other's trim/foot.
 		// Their FINAL seven-word cross section is one face, not two independent
@@ -2792,12 +3167,145 @@ inline void S9xRemasterDungeonPlacements (const RemasterDungeonFloorContext &con
 				}
 			}
 		}
-	}
+		auto finishBands=[&] {
+		if(std::none_of(output.begin(),output.end(),[](const auto &t){return t.diagonalHeightPreview;}))return;
+		struct Section { int origin,step,extent; bool reverse,composite; std::array<int,2> owners; std::array<int,8> words,slots; };
+		std::vector<Section> rooted;
+		// Use the same rooted interruption proof for short HIGH and composed
+		// HIGH/LOW sections. A short section consumes only HIGH dispatch slots;
+		// it cannot borrow a LOW owner. The roots include the ordered feet, but
+		// only independently selected and claimed face bands can seed transfer.
+		for(int kind=0;kind<12;kind++)for(int shift=0;shift<=4;shift++) {
+			const bool composite=shift!=0;
+			if(!composite && (!section || !context.diagonalWriters || !context.diagonalFinalValueWriters))continue;
+			const int high=0x420+kind*10,low=high+120,extent=4+shift,step=(kind%4==0 || kind%4==3)?-1:1;
+			const bool reverse=context.dungeonTemplateData[high+1]&0x80;
+			auto writerAt=[&](int r){return composite && (reverse?r<4:r>=shift)?low:high;};
+			auto rowAt=[&](int r){return !composite?r+int(reverse):reverse?(r<4?r+1:r-shift+1):(r<shift?r:r-shift);};
+			std::array<int,8> sources{},slots{};bool unique=true;
+			for(int r=0;r<extent;r++) {
+				const int k=rowAt(r);if(k<0 || k>=5){unique=false;break;}
+				slots[r]=(writerAt(r)==high?1:0)*5+k;
+				const auto *w=context.dungeonTemplateData+writerAt(r)+2*k;
+				sources[r]=w[0]|w[1]<<8;
+				for(int j=0;j<r;j++)if(sources[j]==sources[r])unique=false;
+			}
+			if(!unique)continue;
+			const int anchor=reverse?2:extent-3;
+			const auto origins=cornerWords->origins(0,sources[anchor],2,extent,0,anchor);
+			for(int n=0;n<origins.count();n++) {
+				const int i=origins[n],y=i/64;
+				if(i<0 || y+step<0 || y+step+extent>64)continue;
+				int owners[2]={};bool exact=true;
+				for(int c=0;exact && c<2;c++)for(int r=0;exact && r<extent;r++) {
+					const int cell=i+c*(64*step+1)+64*r,phase=8*(reverse?r:extent-1-r);
+					const auto &t=output[cell];
+					exact=bandWord(cell,writerAt(r)+2*rowAt(r)) && bandOwner(cell,owners[writerAt(r)==high]) && t.hasHeight;
+					if(phase)exact &= t.diagonalHeightPreview && t.diagonalMaximum-t.diagonalMinimum==8*(extent-1) &&
+						t.diagonalIntercept-t.diagonalMinimum==phase+7;
+					else exact &= t.groundedFloorMask || t.diagonalHeightPreview;
+				}
+				if(!exact || (composite && context.diagonalWriters && owners[0]==owners[1]))continue;
+				if(context.diagonalWriters && context.diagonalFinalValueWriters)
+					rooted.push_back({i,step,extent,reverse,composite,{owners[0],owners[1]},sources,slots});
+				if(!composite)continue; // short roots cannot create new independent claims
+				for(int c=0;c<2;c++)for(int r=0;r<extent;r++) {
+					const int row=reverse?4-rowAt(r):rowAt(r),owner=owners[writerAt(r)==high];
+					if(row<3)bandClaim(i+c*(64*step+1)+64*r,owner,8*(reverse?r:extent-1-r),8*(3-row),true);
+				}
+			}
+		}
+		// Do not change the legacy recognition or seam graph. A band pair is
+		// published only if the existing selected geometry is exactly the authored
+		// source plus the contextual continuation, on all 64 canonical samples.
+		// Mixed feet, trim, alternate channels and unmatched artwork stay legacy.
+		auto selected=[&](int i,const BandClaim &b) {
+			const auto &t=output[i];
+			if(b.conflict || !b.phase || !t.diagonalHeightPreview ||
+				!t.semanticSoutheastWall || t.groundedFloorMask || t.stairSourceAmbiguous)return false;
+			const auto a=profile.assets.find({t.tileHash,1,4});
+			if(a==profile.assets.end() || !a->second.hasHeight || a->second.heightSampling!=RemasterHeightSampling::Nearest)return false;
+			for(int k=0;k<64;k++)if(int(t.height[k])-b.phase!=int(a->second.height[k])-b.localPhase)return false;
+			return true;
+		};
+		for(int i=0;i<4096;i++)if(selected(i,(*bands)[i]))output[i].diagonalBandPhase=(*bands)[i].phase;
+		if(rooted.empty())return;
+		// The editor adapter attests per-cell ROM dispatch footprints. No-trace
+		// inputs retain the legacy complete-column proofs; matching partial art
+		// cannot establish that the same writer survived. This is a publication
+		// witness only; never use it to generate previews or join support graphs.
+		struct Extension { const Section *section=nullptr; uint16_t witness=0,phase=0; bool conflict=false; };
+		auto extensions=std::make_unique<std::array<Extension,4096>>();
+		auto wordAt=[&](int cell){return context.constructedMaps[cell*2]|context.constructedMaps[cell*2+1]<<8;};
+		const auto *valueWriters=context.diagonalFinalValueWriters->data()+4096*context.placementBackgroundIndex;
+		for(const auto &s:rooted)for(int dir:{-1,1}) {
+			const int top=s.reverse?s.extent-1:0,up=s.reverse?1:-1;
+			bool intactRoot=true;
+			for(int c=0;c<2;c++)for(int r=0;r<s.extent;r++)
+				intactRoot &= valueWriters[s.origin+c*(64*s.step+1)+64*r]==s.owners[s.slots[r]/5];
+			if(!intactRoot)continue;
+			int count=s.extent-1; // number of face rows, excluding the mixed foot
+			for(int col=dir<0?-1:2;;col+=dir) {
+				const int x=s.origin%64+col,y=s.origin/64+col*s.step;
+				if(x<0 || x>=64 || y<0 || y+s.extent>64 || y+top+up<0 || y+top+up>=64)break;
+				const auto &end=output[(y+top+up)*64+x];
+				if(end.semanticSoutheastWall || !end.semanticBoundaryKnown)break;
+				const int origin=y*64+x,delta=dir*(64*s.step+1);
+				int survived=0;
+				for(;survived<count;survived++) {
+					const int r=top-survived*up,cell=origin+r*64,witness=cell-delta;
+					const auto &t=output[cell],&n=output[witness];
+					const int slot=s.slots[r],owner=s.owners[slot/5],phase=8*(s.extent-1-survived);
+					const int localPhase=8*(3-(s.reverse?4-slot%5:slot%5));
+					int observed=owner;
+					if(wordAt(cell)!=s.words[r] || valueWriters[cell]!=owner || !bandOwner(cell,observed) || t.tileHash!=n.tileHash ||
+						t.hflip!=n.hflip || t.vflip!=n.vflip || t.opaqueMask!=n.opaqueMask || t.height!=n.height ||
+						t.diagonalAuthoredPreserved!=n.diagonalAuthoredPreserved ||
+						t.diagonalMinimum!=n.diagonalMinimum || t.diagonalMaximum!=n.diagonalMaximum ||
+						t.diagonalIntercept!=n.diagonalIntercept || localPhase<=0 ||
+						!selected(cell,{uint16_t(owner),uint16_t(phase),uint16_t(localPhase),s.composite,false}))break;
+					if((col==-1 || col==2) && (output[witness].diagonalBandPhase!=phase ||
+						(*bands)[witness].composite!=s.composite || (*bands)[witness].writer!=owner))break;
+				}
+				if(!survived)break;
+				// A truncated prefix must end at an explicit different surface,
+				// not a stale, competing, missing-channel, or ambiguous face.
+				if(survived<s.extent-1 || !s.composite) {
+					const int r=top-survived*up,cell=origin+r*64;
+					const int interruptedOwner=s.owners[s.slots[r+up]/5];
+					int observed=interruptedOwner;
+					const bool intactFoot=survived==s.extent-1 && wordAt(cell)==s.words[r] &&
+						valueWriters[cell]==interruptedOwner && bandOwner(cell,observed);
+					// The complementary dispatch need not reach this column. The
+					// overwrite must be later than the adjacent surviving dispatch.
+					if(!intactFoot && (output[cell].semanticSoutheastWall || !output[cell].semanticBoundaryKnown ||
+						wordAt(cell)==s.words[r] || valueWriters[cell]<=interruptedOwner || valueWriters[cell]==0xffff))break;
+				}
+				for(int k=0;k<survived;k++) {
+					const int cell=origin+(top-k*up)*64,phase=8*(s.extent-1-k);
+					if(output[cell].diagonalBandPhase || (*bands)[cell].conflict)continue;
+					auto &claim=(*extensions)[cell];
+					if(!claim.section)claim={&s,uint16_t(cell-delta+1),uint16_t(phase),false};
+					else if(claim.phase!=phase || claim.witness!=cell-delta+1 || claim.section->owners!=s.owners ||
+						claim.section->words!=s.words || claim.section->slots!=s.slots || claim.section->step!=s.step ||
+						claim.section->composite!=s.composite)claim.conflict=true;
+				}
+				count=survived; // do not cross a hole along any band
+			}
+		}
+		for(int i=0;i<4096;i++) {
+			const auto &claim=(*extensions)[i];
+			if(claim.section && !claim.conflict) {
+				output[i].diagonalBandPhase=claim.phase;
+				output[i].diagonalBandWitness=claim.witness;
+			}
+		}
+		};
 	// Subtype0 DC's chest platform emits two wings around a four-cell aisle.
 	// Recognize the complete ordered perimeter, not its reusable individual art.
 	// Interior floor words may have been overwritten by furniture; they do not
 	// contribute to ownership. The variable dimensions are the handler's range.
-	if(context.verifiedAlttpRom && context.dungeonTemplateData && context.placementBackgroundIndex==1) {
+	if(context.placementBackgroundIndex==1) {
 		auto word=[&](int col,int row){const auto *s=context.dungeonTemplateData+0xab4+2*(col*3+row);return int(s[0]|s[1]<<8);};
 		for(int y=0;y<58;y++)for(int x=0;x<55;x++) {
 			const int first=y*64+x;
@@ -2819,7 +3327,9 @@ inline void S9xRemasterDungeonPlacements (const RemasterDungeonFloorContext &con
 		}
 		}
 	}
-	S9xRemasterSemanticDiagonalExtents(output);
+		S9xRemasterSemanticDiagonalExtents(output);
+		finishBands();
+	} else S9xRemasterSemanticDiagonalExtents(output);
 	if(!profile.obstacleGroups.empty()) {
 		std::vector<RemasterProfileDiagnostic> errors;
 		if(!S9xRemasterValidateObstacleGroups(profile.obstacleGroups,errors))return;
@@ -2834,15 +3344,18 @@ inline void S9xRemasterDungeonPlacements (const RemasterDungeonFloorContext &con
 			// editing the asset or manufacturing missing local geometry.
 			const auto asset=profile.assets.find({t.tileHash,1,4});
 			const uint64_t hash=t.tileHash;const bool hf=t.hflip,vf=t.vflip;
+			const uint64_t opaque=t.opaqueMask;
 			const bool distinct=t.distinctLowerUsage;const uint8_t floorMask=t.floorPlaneMask;
 			t=RemasterDungeonFloorContext::Placement{};t.tileHash=hash;t.hflip=hf;t.vflip=vf;
+			t.opaqueMask=opaque;
 			t.distinctLowerUsage=distinct;t.floorPlaneMask=floorMask;
 			t.surface=Surface::Obstacle;t.authoredObstacle=true;
 			if(asset!=profile.assets.end() && asset->second.hasHeight){t.hasHeight=true;t.height=asset->second.height;}
 		}
 		struct Candidate { uint16_t group;uint8_t flip;std::vector<int> cells; };
 		std::vector<Candidate> candidates;
-		std::set<std::vector<std::tuple<int,int,bool,int>>> equivalentClaims;
+		using ClaimMembers=std::vector<std::tuple<int,int,bool>>; // room cell, member Z, contact
+		std::set<std::tuple<bool,uint8_t,ClaimMembers>> equivalentClaims;
 		auto claims=std::make_unique<std::array<int,4096>>();claims->fill(-1);
 		// One-to-many placement index. Seed each complete footprint from its
 		// rarest identity, not all room origins or combinations of shared tiles.
@@ -2866,14 +3379,17 @@ inline void S9xRemasterDungeonPlacements (const RemasterDungeonFloorContext &con
 					candidate.cells.push_back(cell);
 				}
 				if(!exact)continue;
-				// Collapse only exact semantic symmetry of the SAME group. Repeated
-				// artwork with differing Z/contact ownership is not equivalent.
-				std::vector<std::tuple<int,int,bool,int>> semanticClaim;
-				semanticClaim.emplace_back(-1,int(gi),false,0);
-				for(size_t m=0;m<candidate.cells.size();m++)semanticClaim.emplace_back(candidate.cells[m],g.members[m].z,
-					g.members[m].supportContact,g.members[m].supportContact?S9xRemasterObstacleSupportDirection(g,flip):0);
-				std::sort(semanticClaim.begin(),semanticClaim.end());
-				if(!equivalentClaims.insert(semanticClaim).second)continue;
+				// Every member already matches the final room identity and flip.
+				// Equivalent transformed examples (including a group's own symmetry)
+				// make one physical claim. Keep the first representative for diagnostic
+				// group/flip reporting. Movable claims have distinct ownership rules.
+				ClaimMembers members;
+				members.reserve(candidate.cells.size());
+				for(size_t m=0;m<candidate.cells.size();m++)
+					members.emplace_back(candidate.cells[m],g.members[m].z,g.members[m].supportContact);
+				std::sort(members.begin(),members.end());
+				const auto direction=S9xRemasterObstacleSupportDirection(g,flip);
+				if(!equivalentClaims.emplace(g.movable,direction,std::move(members)).second)continue;
 				const int index=int(candidates.size());
 				for(int cell:candidate.cells){auto &claim=(*claims)[cell];claim=claim==-1?index:-2;}
 				candidates.push_back(std::move(candidate));
@@ -3054,15 +3570,53 @@ inline void S9xRemasterDungeonPlacements (const RemasterDungeonFloorContext &con
 	rejectUnprovenMovables();
 }
 
+inline RemasterDungeonFloorContext S9xRemasterDungeonBg1Context(const RemasterDungeonFloorContext &bg2,
+	std::array<uint8_t,16384> &words, const RemasterDungeonFloorContext::EntrySupport &entry={})
+{
+	std::copy_n(bg2.constructedMaps+8192,8192,words.begin());
+	std::copy_n(bg2.constructedMaps,8192,words.begin()+8192);
+	auto bg1=bg2;bg1.constructedMaps=words.data();bg1.placementBackgroundIndex=0;bg1.entrySupport=entry;
+	bg1.graphicsBase=bg2.bg1GraphicsBase==0xffff?bg2.graphicsBase:bg2.bg1GraphicsBase;
+	bg1.bg1GraphicsBase=bg2.graphicsBase;
+	return bg1;
+}
+
+inline bool S9xRemasterDungeonImportBg1(RemasterDungeonFloorContext &bg2,const RemasterDungeonFloorContext &bg1,
+	const RemasterDungeonHeightMap &lower)
+{
+	if(lower.crestSupportPaths.empty() && lower.authoredSupportRelations.empty() &&
+		lower.authoredWallSupportRelations.empty() && lower.doorwaySupportRelations.empty())return false;
+	bg2.supportRelations=&lower.authoredSupportRelations;
+	bg2.wallSupportRelations=&lower.authoredWallSupportRelations;
+	bg2.peerShellPlacements=bg1.placements;
+	bg2.peerShellMap=&lower;
+	bg2.doorwaySupportRelations=&lower.doorwaySupportRelations;
+	return true;
+}
+
+inline bool S9xRemasterSolveIndependentDungeonBg2(const RemasterDungeonFloorContext &bg2,uint8_t rise,
+	RemasterDungeonHeightMap &map)
+{
+	return S9xRemasterBuildDungeonHeightMap(bg2,rise,map) && map.roomIndex==bg2.roomIndex;
+}
+
+inline bool S9xRemasterSolveDungeonBg1FromBg2(RemasterDungeonFloorContext &bg1,const RemasterDungeonFloorContext &bg2,
+	const RemasterDungeonHeightMap &upper,uint8_t rise,RemasterDungeonHeightMap &lower)
+{
+	bg1.peerShellPlacements=bg2.placements;
+	bg1.peerShellMap=&upper;
+	return S9xRemasterBuildDungeonHeightMap(bg1,rise,lower);
+}
+
 inline void S9xRemasterReadDungeonPresentationWords(const RemasterDungeonFloorContext &c,uint8_t *words)
 {
 	if(!c.roomRasterAligned || c.ppuMapSize!=std::array<uint8_t,2>{3,3}) {
 		std::copy_n(c.constructedMaps,16384,words);return;
 	}
 	for(int bg=0;bg<2;++bg)for(int y=0;y<64;++y)for(int x=0;x<64;++x) {
-		const unsigned w=c.ppuMapBase[bg]+1024*(2*(y/32)+x/32)+32*(y%32)+x%32;
 		const unsigned at=(bg?0:8192)+2*(64*y+x);
-		words[at]=c.graphics[uint16_t(2*w)];words[at+1]=c.graphics[uint16_t(2*w+1)];
+		const uint16_t word=S9xRemasterDungeonPpuWord(c,bg,x,y);
+		words[at]=uint8_t(word);words[at+1]=uint8_t(word>>8);
 	}
 }
 
@@ -3109,6 +3663,8 @@ inline bool S9xRemasterRefreshDungeonInk(RemasterState &s,const RemasterDungeonF
 			}
 			if(checked[slot]!=2)continue;
 			const auto &t=tiles[cell];const auto &v=changed.at(a);
+			const uint16_t word=w[0]|w[1]<<8;
+			if(S9xRemasterRoomOffsetGuardChanges(s.activeProfile,c.roomIndex,bg,cell,v.oldHash,v.newHash,word))return false;
 			if(t.tileHash!=v.oldHash || t.structuralReplacement || t.authoredObstacle || t.obstacleAssembly ||
 				t.doorAssembly || t.diagonalHeightPreview || t.doorwayColumnContact)return false;
 			if(!v.equivalent) {
@@ -3262,7 +3818,7 @@ inline void S9xRemasterRefreshDungeonDoorRegions(const RemasterDungeonFloorConte
 			}
 			int visibleBase=255;bool conflict=false;
 			for(auto landing=first;landing!=it;++landing) {
-				if(landing->direction!=direction || landing->base==255)continue;
+				if(landing->direction!=direction || landing->base==255 || m.needsDoorPlacementDatum(landing->plane,cell))continue;
 				const auto a=opening ? RemasterDungeonHeightMap::DoorframeAttachment{cell,landing->plane,landing->base,
 					UINT64_MAX,t.doorTemplateOffset,landing->visible,landing->base} :
 					S9xRemasterDoorFrameRegion(cell,landing->plane,landing->base,landing->visible,band,t);
@@ -3343,6 +3899,7 @@ inline void S9xRemasterRefreshDungeonAppearance(RemasterState &s,const RemasterD
 				for(int p=0;p<2;++p)if(planes&(1<<p)) {
 					const auto &a=d.floor[p];
 					conflict|=a.status==Status::Conflict;
+					if(a.status==Status::UnresolvedRoomDatum){base=255;break;}
 					if(a.status==Status::Solved) {conflict|=base!=255 && base!=a.base;base=a.base;}
 				}
 				m.producerZeroFloor[i]=!conflict && base!=255 && t.hasHeight &&
@@ -3359,6 +3916,12 @@ inline void S9xRemasterRefreshDungeonAppearance(RemasterState &s,const RemasterD
 		}
 		const auto stale=[&](const auto &v){return !unchanged[v.cell];};
 		m.localHeightPreviews.erase(std::remove_if(m.localHeightPreviews.begin(),m.localHeightPreviews.end(),stale),m.localHeightPreviews.end());
+		// The band guard includes palette and priority; the inherited legacy
+		// seam datum remains valid when only presentation bits change.
+		m.diagonalBands.erase(std::remove_if(m.diagonalBands.begin(),m.diagonalBands.end(),[&](const auto &b){
+			const auto *w=context.constructedMaps+2*b.cell;
+			return stale(b) || b.word!=(w[0]|w[1]<<8);
+		}),m.diagonalBands.end());
 		m.doorframeAttachments.erase(std::remove_if(m.doorframeAttachments.begin(),m.doorframeAttachments.end(),stale),m.doorframeAttachments.end());
 		S9xRemasterRefreshDungeonDoorRegions(context,structure.doorLandings[bg],structure,tiles->data(),unchanged,aliasedInk,*status,m);
 		m.currentOccurrenceStatus=std::move(status);
@@ -3367,6 +3930,7 @@ inline void S9xRemasterRefreshDungeonAppearance(RemasterState &s,const RemasterD
 			for(int i=0;i<4096;++i)if(!unchanged[i])(*support)[i]={};
 			m.placedFloorSupport=std::move(support);
 		}
+		S9xRemasterApplyRoomOffsets(s.activeProfile,bg,tiles->data(),m,true);
 	}
 	const RemasterDungeonFloorContext::Placement *tiles[]={s.dungeonRetainedBg1->data(),s.dungeonRetainedBg2->data()};
 	const RemasterDungeonHeightMap *maps[]={&s.runtimeDungeonBg1HeightMap,&s.runtimeDungeonHeightMap};
@@ -3884,7 +4448,8 @@ inline uint8_t S9xRemasterEndFrame (const uint16_t *screen = nullptr, size_t scr
 	const std::array<int,4> *recordingScrollX = nullptr, const std::array<int,4> *recordingScrollY = nullptr,
 	const std::array<int,4> *worldLineX = nullptr, const std::array<int,4> *worldLineY = nullptr, size_t worldLineCount = 0,
 	const std::array<int,4> *roomComposition = nullptr, bool dungeonWallOrderAligned = true,
-	int8_t dungeonWallSplitMain = -1)
+	int8_t dungeonWallSplitMain = -1,
+	const RemasterDungeonDepartureInventory *sourceInventory=nullptr)
 {
 	RemasterLightingTrace::Frame lightingTrace=RemasterLiveTrace::refreshFrame();
 	if (RemasterLightingTrace::legacyEnabled() && !lightingTrace.id) {
@@ -4166,12 +4731,14 @@ inline uint8_t S9xRemasterEndFrame (const uint16_t *screen = nullptr, size_t scr
 			state.transitionSupport={};state.runtimeEntrySupport={};state.runtimeBg1EntrySupport={};state.runtimeEntryRoom=0xffff;
 			state.outgoingGeometry={};state.previousRuntimeDungeonHeightMap.roomIndex=0xffff;state.previousRuntimeDungeonBg1HeightMap.roomIndex=0xffff;
 			state.dungeonRoomSeed={};state.dungeonSnapshotValid=false;
+			state.dungeonSolvedClassificationInputs.reset();
 			S9xRemasterDropDungeonStructure(state);
 		}
 		if (dungeonFloor)
 		{
 			RemasterLightingTrace::Scope roomTimer(&lightingTrace,RemasterLightingTrace::Room);
-			S9xRemasterObserveDungeonTransition(*dungeonFloor);
+			const auto &rawContext=*dungeonFloor;
+			S9xRemasterObserveDungeonTransition(rawContext,sourceInventory);
 			S9xRemasterObserveOutgoingGeometry(*dungeonFloor);
 			liveContext=*dungeonFloor;
 			if(!S9xRemasterDungeonResearchEnabled())liveContext.producerWrites=nullptr;
@@ -4179,7 +4746,8 @@ inline uint8_t S9xRemasterEndFrame (const uint16_t *screen = nullptr, size_t scr
 				liveContext.previousRoomIndex=state.outgoingGeometry.room;
 			if(state.runtimeEntryRoom==liveContext.roomIndex) {
 				liveContext.entrySupport=state.runtimeEntrySupport;
-				if(!liveContext.submodule)liveContext.previousRoomIndex=state.runtimeEntrySupport.predecessorRoom;
+				if(!liveContext.submodule)liveContext.previousRoomIndex=(state.runtimeEntrySupport.cell>=0?
+					state.runtimeEntrySupport:state.runtimeBg1EntrySupport).predecessorRoom;
 			}
 			else {state.runtimeEntrySupport={};state.runtimeBg1EntrySupport={};state.runtimeEntryRoom=0xffff;}
 			dungeonFloor=&liveContext;
@@ -4200,7 +4768,8 @@ inline uint8_t S9xRemasterEndFrame (const uint16_t *screen = nullptr, size_t scr
 			// classification-only cache; all existing solve invalidations below do.
 			if(roomChanged || state.dungeonObservedRomIdentity!=dungeonFloor->romIdentity) {
 				state.dungeonClassifiedArtworkStates.clear();
-				if(state.dungeonClassificationInputs)state.dungeonClassificationInputs->valid=false;
+				state.dungeonClassificationInputs.reset();
+				state.dungeonSolvedClassificationInputs.reset();
 				state.dungeonRoomSeed={};
 			}
 			if (roomChanged)
@@ -4217,8 +4786,9 @@ inline uint8_t S9xRemasterEndFrame (const uint16_t *screen = nullptr, size_t scr
 				state.dungeonSnapshotValid = false;
 			}
 			const RemasterDungeonHeightMap *reviewMap = nullptr;
+			const bool hasRoomOffsets=S9xRemasterHasRoomOffsets(state.activeProfile,dungeonFloor->roomIndex);
 			for (const RemasterDungeonHeightMap &map : state.activeDungeonHeightMaps)
-				if (map.roomIndex == dungeonFloor->roomIndex)
+				if ((!hasRoomOffsets || dungeonFloor->collisionMode) && map.roomIndex == dungeonFloor->roomIndex)
 				{
 					reviewMap = &map;
 					break;
@@ -4250,6 +4820,7 @@ inline uint8_t S9xRemasterEndFrame (const uint16_t *screen = nullptr, size_t scr
 				(liveContext.module==14 && liveContext.submodule==2 && liveContext.savedModule==7);
 			const bool newStructuralEvidence=state.dungeonStructure && (
 				!(liveContext.entrySupport==state.dungeonStructure->entry) ||
+				!(state.runtimeBg1EntrySupport==state.dungeonStructure->bg1Entry) ||
 				(liveContext.structuralStairsAttested && (!state.dungeonStructure->stairsAttested ||
 					liveContext.stairCount!=state.dungeonStructure->stairCount ||
 					(liveContext.stairCount<=liveContext.stairs.size() &&
@@ -4301,7 +4872,7 @@ inline uint8_t S9xRemasterEndFrame (const uint16_t *screen = nullptr, size_t scr
 			}
 			// Native ingress is captured at settled boundaries. Handler frames can
 			// omit it without changing the loaded room's doorway inventory.
-			if(!shutterCandidate && !geometryContext.ingress.available && state.dungeonSnapshotValid &&
+			if(!shutterCandidate && !geometryContext.ingress.available && state.dungeonSnapshotValid && !roomChanged &&
 				state.dungeonObservedRomIdentity==geometryContext.romIdentity)
 				geometryContext.ingress=state.dungeonObservedIngress;
 			liveContext.ingress=geometryContext.ingress;
@@ -4331,14 +4902,13 @@ inline uint8_t S9xRemasterEndFrame (const uint16_t *screen = nullptr, size_t scr
 				S9X_REMASTER_OBSERVED_REASON(dungeonFloor->supportRelations || dungeonFloor->wallSupportRelations ||
 					dungeonFloor->doorwaySupportRelations || dungeonFloor->peerShellMap || dungeonFloor->peerShellPlacements ||
 					dungeonFloor->peerCrestMap || dungeonFloor->peerCrestPlacements ||
-					dungeonFloor->peerProducerPlacements || dungeonFloor->placements || dungeonFloor->seedExportReceiver,roomReasons,ProducerChange) ||
+				dungeonFloor->peerProducerPlacements || dungeonFloor->placements || dungeonFloor->seedExportReceiver ||
+				dungeonFloor->diagonalWriters || dungeonFloor->diagonalFinalValueWriters || dungeonFloor->reachability,roomReasons,ProducerChange) ||
 				S9X_REMASTER_OBSERVED_REASON(state.dungeonObservedRomIdentity != dungeonFloor->romIdentity,roomReasons,RomChange) ||
-				S9X_REMASTER_OBSERVED_REASON(state.dungeonObservedEntrySupport.cell != dungeonFloor->entrySupport.cell ||
-					state.dungeonObservedEntrySupport.base != dungeonFloor->entrySupport.base ||
-					state.dungeonObservedEntrySupport.predecessorRoom != dungeonFloor->entrySupport.predecessorRoom ||
-					state.dungeonObservedEntrySupport.predecessorState != dungeonFloor->entrySupport.predecessorState ||
-					state.dungeonObservedEntrySupport.transitionEvidence != dungeonFloor->entrySupport.transitionEvidence ||
-					state.dungeonObservedEntrySupport.destinationState != dungeonFloor->entrySupport.destinationState,roomReasons,EntryChange) ||
+				S9X_REMASTER_OBSERVED_REASON(!(state.dungeonObservedEntrySupport==dungeonFloor->entrySupport) ||
+					!(state.dungeonObservedBg1EntrySupport==state.runtimeBg1EntrySupport),roomReasons,EntryChange) ||
+				S9X_REMASTER_OBSERVED_REASON(state.dungeonObservedHasLinkSeed!=dungeonFloor->hasLinkMovementSeed ||
+					state.dungeonObservedStairsAttested!=dungeonFloor->structuralStairsAttested,roomReasons,ProducerChange) ||
 				S9X_REMASTER_OBSERVED_REASON(state.dungeonObservedCollisionMode != dungeonFloor->collisionMode,roomReasons,CollisionChange) ||
 				S9X_REMASTER_OBSERVED_REASON(state.dungeonObservedRise != state.activeProfile.upperFloorHeight,roomReasons,ProfileChange) ||
 				S9X_REMASTER_OBSERVED_REASON(state.dungeonObservedGraphicsBase != dungeonFloor->graphicsBase,roomReasons,GraphicsBaseChange) ||
@@ -4347,7 +4917,47 @@ inline uint8_t S9xRemasterEndFrame (const uint16_t *screen = nullptr, size_t scr
 				S9X_REMASTER_OBSERVED_REASON(state.dungeonObservedStairCount != dungeonFloor->stairCount,roomReasons,StairChange);
 			const bool ingressChanged=!(state.dungeonObservedIngress==dungeonFloor->ingress);
 			inputChanged |= S9X_REMASTER_OBSERVED_REASON(ingressChanged,roomReasons,AttributeChange);
+			const bool settledEntryBoundary=runtimeInputsPublishable && liveContext.module==7 && !liveContext.submodule &&
+				!liveContext.constructionPhase && !liveContext.roomTransitionFlags && !liveContext.hasCompletedTransitionAttributes &&
+				!liveContext.hasDestinationOrigin && (liveContext.attributeConstructionState==0 ||
+					liveContext.attributeConstructionState==5 || liveContext.attributeConstructionState==255);
+			const bool pendingArrival=settledEntryBoundary && state.transitionSupport.pending &&
+				state.transitionSupport.destination==liveContext.roomIndex;
+			inputChanged |= pendingArrival; // a cold construction solve cannot consume this event
+			// One current comparison can serve retained-entry invalidation and
+			// departure recording. Reuse it only for the identical owned solve
+			// snapshot; a rebuild in this frame publishes a different object.
+			std::shared_ptr<const RemasterState::DungeonClassificationInputs> matchedSupportInputs;
 			bool residentStructure=state.dungeonStructure && residentPhase;
+			// A retained pin depends on completed structural producers, not just
+			// the resident live-appearance epoch. Reclassify changed input before
+			// publishing either BG's replacement structure.
+			const bool hasRetainedEntry=state.runtimeEntryRoom==dungeonFloor->roomIndex &&
+				(state.runtimeEntrySupport.cell>=0 || state.runtimeBg1EntrySupport.cell>=0);
+			// A solve run on a handler frame did not get to expire a pin.
+			inputChanged |= settledEntryBoundary && hasRetainedEntry && !state.dungeonObservedSettledEntry;
+			if(residentStructure && settledEntryBoundary && hasRetainedEntry && state.dungeonSolvedClassificationInputs &&
+				S9xRemasterDungeonSupportBytesMatch(rawContext,*state.dungeonSolvedClassificationInputs,rawContext.replacementEvidence))
+				matchedSupportInputs=state.dungeonSolvedClassificationInputs;
+			if(residentStructure && settledEntryBoundary && hasRetainedEntry &&
+				(!matchedSupportInputs ||
+					dungeonFloor->stairCount!=state.dungeonObservedStairCount ||
+					!std::equal(dungeonFloor->stairs.begin(),dungeonFloor->stairs.begin()+dungeonFloor->stairCount,state.dungeonObservedStairs.begin()))) {
+				S9xRemasterDropDungeonStructure(state);residentStructure=false;
+				state.dungeonSnapshotValid=false;inputChanged=true;
+				// Resident artwork may have overwritten the retained classified arrays.
+				state.dungeonClassificationInputs.reset();
+			}
+			// Opening the leaf does not change a seed. Do not discard the room's
+			// initial structure for an aperture-only edit, but do re-solve when its
+			// independently proved inside landing changes on a completed boundary.
+			bool doorLandingChanged=false;
+			if(residentStructure && completeSettled && !ingressChanged && dungeonFloor->ingress.available &&
+				std::memcmp(state.dungeonStructure->attributes.data(),dungeonFloor->collisionAttributes,8192)) {
+				const auto &old=state.runtimeDungeonHeightMap.reachability;
+				doorLandingChanged=old && !S9xRemasterDungeonDoorSeedEquivalent(old->doorSeeds,
+					S9xRemasterBuildDungeonDoorSeeds(dungeonFloor->ingress,dungeonFloor->collisionAttributes));
+			}
 			if(residentStructure && roomTrace) {
 				// A room-height request is not a mutation. Report the initial
 				// structural proof and current appearances without cold-solving.
@@ -4356,10 +4966,11 @@ inline uint8_t S9xRemasterEndFrame (const uint16_t *screen = nullptr, size_t scr
 			}
 			// Loss of a required live witness disables publication, not a fresh
 			// structural solve in the middle of a handler.
-			if(residentStructure && (ingressChanged || dungeonFloor->producerWrites || dungeonFloor->placements ||
+			if(residentStructure && (ingressChanged || doorLandingChanged || dungeonFloor->producerWrites || dungeonFloor->placements ||
 				dungeonFloor->supportRelations || dungeonFloor->wallSupportRelations || dungeonFloor->doorwaySupportRelations ||
 				dungeonFloor->peerShellMap || dungeonFloor->peerShellPlacements || dungeonFloor->peerCrestMap || dungeonFloor->peerCrestPlacements ||
-				dungeonFloor->peerProducerPlacements || dungeonFloor->seedExportReceiver ||
+					dungeonFloor->peerProducerPlacements || dungeonFloor->seedExportReceiver ||
+					dungeonFloor->diagonalWriters || dungeonFloor->diagonalFinalValueWriters || dungeonFloor->reachability ||
 				(dungeonFloor->replacementEvidence.available && dungeonFloor->replacementEvidence.room!=dungeonFloor->roomIndex))) {
 				S9xRemasterDropDungeonStructure(state);residentStructure=false;roomTraceSolved=false;
 				state.dungeonSnapshotValid=false;inputChanged=true;
@@ -4383,6 +4994,7 @@ inline uint8_t S9xRemasterEndFrame (const uint16_t *screen = nullptr, size_t scr
 				!dungeonFloor->doorwaySupportRelations && !dungeonFloor->peerShellMap && !dungeonFloor->peerShellPlacements &&
 				!dungeonFloor->peerCrestMap && !dungeonFloor->peerCrestPlacements &&
 					!dungeonFloor->peerProducerPlacements && !dungeonFloor->placements && !dungeonFloor->producerWrites &&
+				!dungeonFloor->diagonalWriters && !dungeonFloor->diagonalFinalValueWriters && !dungeonFloor->reachability &&
 				dungeonFloor->placementBackgroundIndex==1;
 			if(dungeonFloor->dungeonTemplateData)
 				inputChanged |= S9X_REMASTER_OBSERVED_REASON(std::memcmp(state.dungeonObservedTemplates.data(),dungeonFloor->dungeonTemplateData,12876)!=0,roomReasons,TemplateChange);
@@ -4422,10 +5034,14 @@ inline uint8_t S9xRemasterEndFrame (const uint16_t *screen = nullptr, size_t scr
 				// Crest transfer additionally consumes exact edge coverage,
 				// including new cover at a previously transparent placement.
 				artworkOnlyEligible && state.runtimeDungeonBg1HeightMap.crestSupportPaths.empty() &&
-				!replacementGraphicsChanged &&
+				!replacementGraphicsChanged && !hasRoomOffsets &&
 				dungeonFloor->constructedMaps && dungeonFloor->collisionAttributes &&
 				!std::memcmp(state.dungeonObservedMaps.data(),dungeonFloor->constructedMaps,16384) &&
-				!std::memcmp(state.dungeonObservedAttributes.data(),dungeonFloor->collisionAttributes,8192))inputChanged=false;
+				!std::memcmp(state.dungeonObservedAttributes.data(),dungeonFloor->collisionAttributes,8192) &&
+				// A LOW contact can gain or lose coverage with unchanged words.
+				// Let the exact artwork-reuse proof examine those graphics changes.
+				(!inputChanged || !dungeonFloor->dungeonTemplateData || std::none_of(dungeonFloor->collisionAttributes,
+					dungeonFloor->collisionAttributes+8192,[](uint8_t a){return a>=0x28 && a<=0x2b;})))inputChanged=false;
 			// A validated solve input change revokes projection even when the
 			// keyed solver restores a previous artwork state or an equal profile.
 			if((inputChanged && !residentStructure) || !state.runtimeDungeonHeightValid)
@@ -4435,7 +5051,7 @@ inline uint8_t S9xRemasterEndFrame (const uint16_t *screen = nullptr, size_t scr
 			{
 			state.staticRoomScene.reset();
 			// Do not rely on a digest for profile equality (including new fields).
-			if(state.dungeonClassificationInputs)state.dungeonClassificationInputs->valid=false;
+			state.dungeonClassificationInputs.reset();
 			state.dungeonClassifiedArtworkStates.clear();
 			state.dungeonGeometryProfileKey = UINT64_C(1469598103934665603);
 			for (const auto &asset : state.activeProfile.assets)
@@ -4501,6 +5117,11 @@ inline uint8_t S9xRemasterEndFrame (const uint16_t *screen = nullptr, size_t scr
 				for(const auto &m:g.members){mix(m.tileId.hash);mix(m.tileId.hashVersion);mix(m.tileId.bitDepth);
 					mix(m.x);mix(m.y);mix(m.z);mix(m.hflip);mix(m.vflip);mix(m.supportContact);}
 			}
+			for(const auto &e:state.activeProfile.roomOffsets) {
+				auto mix=[&](uint64_t v){state.dungeonGeometryProfileKey=(state.dungeonGeometryProfileKey^v)*UINT64_C(1099511628211);};
+				mix(e.first.area);mix(e.first.background);mix(e.first.x);mix(e.first.y);
+				mix(e.second.tile.hash);mix(e.second.hflip);mix(e.second.vflip);mix(uint16_t(e.second.offset));
+			}
 			state.dungeonGeometryProfileDirty = false;
 			}
 			if (inputChanged && runtimeInputsPublishable && !residentStructure)
@@ -4521,6 +5142,10 @@ inline uint8_t S9xRemasterEndFrame (const uint16_t *screen = nullptr, size_t scr
 				}
 				state.dungeonObservedStairs = dungeonFloor->stairs;
 				state.dungeonObservedEntrySupport = dungeonFloor->entrySupport;
+				state.dungeonObservedBg1EntrySupport = state.runtimeBg1EntrySupport;
+				state.dungeonObservedHasLinkSeed = dungeonFloor->hasLinkMovementSeed;
+				state.dungeonObservedStairsAttested = dungeonFloor->structuralStairsAttested;
+				state.dungeonObservedSettledEntry = settledEntryBoundary;
 				state.dungeonObservedRomIdentity = dungeonFloor->romIdentity;
 				state.dungeonObservedReplacements=dungeonFloor->replacementEvidence;
 				state.dungeonObservedReplacementModule=dungeonFloor->module;state.dungeonObservedReplacementSubmodule=dungeonFloor->submodule;
@@ -4547,11 +5172,12 @@ inline uint8_t S9xRemasterEndFrame (const uint16_t *screen = nullptr, size_t scr
 				(needsEmitterSupport?16u:0u)|(runtimeInputsPublishable?32u:0u)|(inputChanged?64u:0u);
 			if ((roomTrace || !reviewMap || needsSpriteSupport || needsEmitterSupport || completeSettled) && runtimeInputsPublishable && !residentStructure)
 			{
-				const uint64_t key = state.runtimeDungeonObservedInputKey;
+				uint64_t key = state.runtimeDungeonObservedInputKey;
 				// Profile publication (including unchanged editor metadata on resume)
 				// revokes the solve. Equal input keys do not restore validity.
 				if (roomTrace || inputChanged || !state.runtimeDungeonHeightValid || key != state.runtimeDungeonHeightKey)
 				{
+					state.dungeonSolvedClassificationInputs.reset(); // publish again only on successful solve/reuse
 					for(auto &p:state.dungeonProjection)if(p)p->invalidate();
 					bool exactStateReuse=false;
 #ifndef ALTTP_TEST_DISABLE_GEOMETRY_REUSE
@@ -4601,9 +5227,11 @@ inline uint8_t S9xRemasterEndFrame (const uint16_t *screen = nullptr, size_t scr
 					if(exactStateReuse) {
 						// Distinct state, exact existing solve, no classifier/solver work.
 						S9xRemasterRememberDungeonClassification(*dungeonFloor,state);
+						if(S9xRemasterDungeonSupportInputsOwned(*dungeonFloor))state.dungeonSolvedClassificationInputs=state.dungeonClassificationInputs;
 					} else if(dependencyReuse) {
 						state.runtimeDungeonHeightKey=key;state.dungeonGeometryReuseCount++;
 						S9xRemasterRememberDungeonClassification(*dungeonFloor,state);
+						if(S9xRemasterDungeonSupportInputsOwned(*dungeonFloor))state.dungeonSolvedClassificationInputs=state.dungeonClassificationInputs;
 					} else {
 					// Both buffers remain alive through the solve, but must not share
 					// the emulation thread's small stack with solver scratch.
@@ -4615,7 +5243,8 @@ inline uint8_t S9xRemasterEndFrame (const uint16_t *screen = nullptr, size_t scr
 #ifdef ALTTP_TEST_DISABLE_CLASSIFICATION_REUSE
 					bool reuseClassification=false;
 #else
-					bool reuseClassification=!roomTrace && S9xRemasterRestoreDungeonClassification(constructed,state);
+					bool reuseClassification=!roomTrace && !dungeonFloor->diagonalWriters && !dungeonFloor->diagonalFinalValueWriters &&
+						S9xRemasterRestoreDungeonClassification(constructed,state);
 #endif
 #if S9X_REMASTER_PROFILING
 					if(lightingTrace.id)lightingTrace.classificationOutcome=reuseClassification?1:2;
@@ -4632,19 +5261,49 @@ inline uint8_t S9xRemasterEndFrame (const uint16_t *screen = nullptr, size_t scr
 					auto lowerPlacements = std::make_unique<std::array<RemasterDungeonFloorContext::Placement,4096>>();
 					auto lower = constructed;
 					if(constructed.constructedMaps && constructed.graphics) {
-						std::copy_n(constructed.constructedMaps+8192,8192,lowerMaps->begin());
-						std::copy_n(constructed.constructedMaps,8192,lowerMaps->begin()+8192);
-						lower.placementBackgroundIndex=0;
-						lower.entrySupport=state.runtimeEntryRoom==lower.roomIndex?state.runtimeBg1EntrySupport:RemasterDungeonFloorContext::EntrySupport{};
-						lower.constructedMaps=lowerMaps->data();
-						lower.graphicsBase=constructed.bg1GraphicsBase==0xffff?constructed.graphicsBase:constructed.bg1GraphicsBase;
-						lower.bg1GraphicsBase=constructed.graphicsBase;
+						lower=S9xRemasterDungeonBg1Context(constructed,*lowerMaps,
+							state.runtimeEntryRoom==constructed.roomIndex?state.runtimeBg1EntrySupport:RemasterDungeonFloorContext::EntrySupport{});
 						if(roomTrace)roomTrace->stage("BG1: classify complete placed map");
 						if(reuseClassification)*lowerPlacements=*state.dungeonRetainedBg1;
 						else S9xRemasterDungeonPlacements(lower,state.activeProfile,*lowerPlacements);
 						lower.placements=lowerPlacements->data();
 						constructed.peerProducerPlacements=lowerPlacements->data();
 						lower.peerProducerPlacements=placements->data();
+					}
+					// Check each completed BG against its own classified entry proof
+					// before either graph can import relations from the other. An
+					// expired token is destroyed, not merely ignored by this solve.
+					if(settledEntryBoundary && state.runtimeEntryRoom==constructed.roomIndex) {
+						auto expire=[&](auto &retained,auto &context) {
+							if(retained.cell<0 || !context.placements || !context.collisionAttributes ||
+								(retained.destinationState && retained.destinationState==S9xRemasterDungeonEntryStateKey(context,state.activeProfile.upperFloorHeight)))return false;
+							retained={};context.entrySupport={};return true;
+						};
+						const bool bg2Expired=expire(state.runtimeEntrySupport,constructed);
+						const bool bg1Expired=expire(state.runtimeBg1EntrySupport,lower);
+						if(bg1Expired || bg2Expired) {
+							if(state.runtimeEntrySupport.cell<0 && state.runtimeBg1EntrySupport.cell<0)state.runtimeEntryRoom=0xffff;
+							liveContext.entrySupport=geometryContext.entrySupport=constructed.entrySupport;
+							state.dungeonObservedEntrySupport=constructed.entrySupport;
+							state.dungeonObservedBg1EntrySupport=lower.entrySupport;
+							if(state.runtimeEntryRoom==0xffff) {
+								const auto previous=state.outgoingGeometry.valid && state.outgoingGeometry.room!=liveContext.roomIndex?
+									state.outgoingGeometry.room:rawContext.previousRoomIndex;
+								liveContext.previousRoomIndex=geometryContext.previousRoomIndex=previous;
+								constructed.previousRoomIndex=lower.previousRoomIndex=previous;
+							}
+							if(bg2Expired) {
+								key=S9xRemasterDungeonHeightInputKey(geometryContext,state.activeProfile.upperFloorHeight)^state.dungeonGeometryProfileKey;
+#ifdef ALTTP_TEST_FORCE_DUNGEON_INPUT_COLLISION
+								key=42;
+#endif
+								state.runtimeDungeonObservedInputKey=key;
+							}
+							state.dungeonArtworkStates.clear();
+							state.staticRoomScene.reset();state.visibleFaceTemplateCache.reset();
+							state.runtimeDungeonHeightValid=false;
+							state.runtimeDungeonSolveGeometryKey=0;
+						}
 					}
 					const bool stabilizeBg2Exports=constructed.placementBackgroundIndex==1 && !state.transitionSupport.pending &&
 						constructed.entrySupport.cell<0 && lower.entrySupport.cell<0 &&
@@ -4661,7 +5320,7 @@ inline uint8_t S9xRemasterEndFrame (const uint16_t *screen = nullptr, size_t scr
 					// required by that path. Do not repeat the failed metadata comparisons.
 					bool equivalent=false;
 #ifdef ALTTP_TEST_CLASSIFY_ARTWORK_REUSE
-					equivalent=!roomTrace && artworkOnlyEligible && constructed.placements && lower.placements &&
+					equivalent=!roomTrace && !hasRoomOffsets && artworkOnlyEligible && constructed.placements && lower.placements &&
 						state.runtimeDungeonBg1HeightMap.crestSupportPaths.empty();
 #endif
 					state.dungeonClassifiedChangedCells=0;
@@ -4696,10 +5355,9 @@ inline uint8_t S9xRemasterEndFrame (const uint16_t *screen = nullptr, size_t scr
 						state.dungeonRetainedBg2=std::move(placements);
 						state.dungeonRetainedBg1=std::move(lowerPlacements);
 						S9xRemasterRememberDungeonClassification(*dungeonFloor,state);
+						if(S9xRemasterDungeonSupportInputsOwned(*dungeonFloor))state.dungeonSolvedClassificationInputs=state.dungeonClassificationInputs;
 					}
-					else if (S9xRemasterBuildDungeonHeightMap(constructed,
-						state.activeProfile.upperFloorHeight, *candidate) &&
-						candidate->roomIndex == dungeonFloor->roomIndex)
+					else if (S9xRemasterSolveIndependentDungeonBg2(constructed,state.activeProfile.upperFloorHeight,*candidate))
 					{
 						state.runtimeDungeonHeightMap = std::move(*candidate);
 						state.runtimeDungeonHeightKey = key;
@@ -4720,21 +5378,12 @@ inline uint8_t S9xRemasterEndFrame (const uint16_t *screen = nullptr, size_t scr
 							auto lowerMap = std::make_unique<RemasterDungeonHeightMap>();
 							// Reverse-BG transport uses the independent first BG2 solve.
 							// Exports precede shell imports, so this is not iterative feedback.
-							lower.peerShellPlacements=placements->data();
-							lower.peerShellMap=&state.runtimeDungeonHeightMap;
-							if (S9xRemasterBuildDungeonHeightMap(lower,state.activeProfile.upperFloorHeight,*lowerMap))
+							if (S9xRemasterSolveDungeonBg1FromBg2(lower,constructed,state.runtimeDungeonHeightMap,
+								state.activeProfile.upperFloorHeight,*lowerMap))
 								state.runtimeDungeonBg1HeightMap = std::move(*lowerMap);
 							else state.runtimeDungeonBg1HeightMap = std::move(*std::make_unique<RemasterDungeonHeightMap>());
 							// Transport signed support relationships, not BG1 art bases.
-							if(!state.runtimeDungeonBg1HeightMap.crestSupportPaths.empty() ||
-								!state.runtimeDungeonBg1HeightMap.authoredSupportRelations.empty() ||
-								!state.runtimeDungeonBg1HeightMap.authoredWallSupportRelations.empty() ||
-								!state.runtimeDungeonBg1HeightMap.doorwaySupportRelations.empty()) {
-								constructed.supportRelations=&state.runtimeDungeonBg1HeightMap.authoredSupportRelations;
-								constructed.wallSupportRelations=&state.runtimeDungeonBg1HeightMap.authoredWallSupportRelations;
-								constructed.peerShellPlacements=lowerPlacements->data();
-								constructed.peerShellMap=&state.runtimeDungeonBg1HeightMap;
-								constructed.doorwaySupportRelations=&state.runtimeDungeonBg1HeightMap.doorwaySupportRelations;
+							if(S9xRemasterDungeonImportBg1(constructed,lower,state.runtimeDungeonBg1HeightMap)) {
 								if(S9xRemasterBuildDungeonHeightMap(constructed,state.activeProfile.upperFloorHeight,*candidate)) {
 									if(stabilizeBg2Exports)S9xRemasterStabilizeDungeonBg2Exports(*candidate,placements->data());
 									// BG1 already consumed the first BG2 solve. The final pass
@@ -4753,32 +5402,35 @@ inline uint8_t S9xRemasterEndFrame (const uint16_t *screen = nullptr, size_t scr
 									state.runtimeDungeonHeightMap=std::move(*candidate);
 								}
 							}
-							if(state.runtimeEntryRoom==constructed.roomIndex &&
-								state.runtimeEntrySupport.destinationState!=S9xRemasterDungeonEntryStateKey(constructed,state.activeProfile.upperFloorHeight)) {
-								state.runtimeEntrySupport={};state.runtimeBg1EntrySupport={};state.runtimeEntryRoom=0xffff;
-								liveContext.entrySupport={};state.dungeonSnapshotValid=false;
-							}
 							// Complete an observed level-door transition only after the
 							// destination's full support solve and signed relations exist.
 							const auto &t=state.transitionSupport;
-							if(t.pending && t.doorObserved && t.destination==constructed.roomIndex &&
+							if(pendingArrival && t.doorObserved &&
+								t.state && t.rise==state.activeProfile.upperFloorHeight && t.cell>=0 && t.cell<8192 &&
 								constructed.groundedEvidence && t.profile==state.dungeonGeometryProfileKey &&
 								std::abs(int(liveContext.linkX)-int(t.x))<=128 && std::abs(int(liveContext.linkY)-int(t.y))<=128 &&
 								t.rom==constructed.romIdentity && t.session==state.dungeonSession) {
 								const int p=liveContext.linkPlane&1,x=liveContext.linkX&511,y=liveContext.linkY&511;
-								int cell=-1,id=-1;bool legal=x<=496 && y<=487;
-								const auto &dest=state.runtimeDungeonHeightMap;
-								legal &= bool(dest.roomDiagnostics);
-								for(int yy=(y+8)/8;legal && yy<=(y+23)/8;yy++)for(int xx=x/8;xx<=(x+15)/8;xx++) {
-									const int i=yy*64+xx;const auto &d=dest.roomDiagnostics->cells[p*4096+i];
-									if(!dest.producerZeroFloor[i] || constructed.collisionAttributes[p*4096+i]!=0 || d.floorId<0 || d.heightConflict ||
-										dest.planeOffsets[p][i]==255 || (id>=0 && id!=d.floorId))legal=false;
-									id=d.floorId;cell=p*4096+i;
-								}
-								if(legal && cell>=0) {
+								const auto contact=[&](const RemasterDungeonHeightMap &dest) {
+									if(x>496 || y>487 || !dest.roomDiagnostics)return -1;
+									int cell=-1,owner=-1;
+									for(int yy=(y+8)/8;yy<=(y+23)/8;yy++)for(int xx=x/8;xx<=(x+15)/8;xx++) {
+										const int i=yy*64+xx;const auto &d=dest.roomDiagnostics->cells[p*4096+i];
+										const bool validDestination=dest.planeOffsets[p][i]!=255 ||
+											(dest.unresolvedDoorFloor(p,i) && d.relativeFloorBase!=INT32_MIN);
+										const int occupied=dest.occupiedFloorOwners[p][i];
+										if(!dest.producerZeroFloor[i] || constructed.collisionAttributes[p*4096+i]!=0 || d.heightConflict ||
+											occupied<0 || d.floorId!=occupied || !validDestination || (owner>=0 && owner!=occupied))return -1;
+										owner=occupied;cell=p*4096+i;
+									}
+									return cell;
+								};
+								const int cell=contact(state.runtimeDungeonHeightMap);
+								if(cell>=0) {
 									constructed.previousRoomIndex=t.room;
-									constructed.entrySupport={cell,t.base,t.room,t.state,t.event,S9xRemasterDungeonEntryStateKey(constructed,state.activeProfile.upperFloorHeight)};
-									if(S9xRemasterBuildDungeonHeightMap(constructed,state.activeProfile.upperFloorHeight,*candidate) && candidate->entrySupportConsumed) {
+									constructed.entrySupport={cell,t.base,t.room,t.state,t.event,S9xRemasterDungeonEntryStateKey(constructed,state.activeProfile.upperFloorHeight),t.datum,t.cell};
+									if(S9xRemasterBuildDungeonHeightMap(constructed,state.activeProfile.upperFloorHeight,*candidate) && contact(*candidate)==cell &&
+										(candidate->entrySupportConsumed || candidate->entryRelativeConnection)) {
 										state.runtimeDungeonHeightMap=std::move(*candidate);
 										state.runtimeEntrySupport=constructed.entrySupport;state.runtimeEntryRoom=constructed.roomIndex;
 										liveContext.entrySupport=constructed.entrySupport;
@@ -4787,9 +5439,15 @@ inline uint8_t S9xRemasterEndFrame (const uint16_t *screen = nullptr, size_t scr
 										lower.entrySupport=constructed.entrySupport;
 										lower.previousRoomIndex=constructed.previousRoomIndex;
 										lower.entrySupport.destinationState=S9xRemasterDungeonEntryStateKey(lower,state.activeProfile.upperFloorHeight);
-										state.runtimeBg1EntrySupport=lower.entrySupport;
-										if(S9xRemasterBuildDungeonHeightMap(lower,state.activeProfile.upperFloorHeight,*candidate) && candidate->entrySupportConsumed)
+										state.runtimeBg1EntrySupport={}; // only this BG's accepted solve may install its new token
+										if(contact(state.runtimeDungeonBg1HeightMap)==cell &&
+											S9xRemasterBuildDungeonHeightMap(lower,state.activeProfile.upperFloorHeight,*candidate) && contact(*candidate)==cell &&
+											(candidate->entrySupportConsumed || candidate->entryRelativeConnection)) {
+											state.runtimeBg1EntrySupport=lower.entrySupport;
 											state.runtimeDungeonBg1HeightMap=std::move(*candidate);
+										} else lower.entrySupport={};
+									} else {
+										constructed.entrySupport={}; // do not retain a rejected event or its candidate
 									}
 								}
 								state.transitionSupport={};
@@ -4798,16 +5456,22 @@ inline uint8_t S9xRemasterEndFrame (const uint16_t *screen = nullptr, size_t scr
 							// Use the FINAL independently solved BG2 map (including any
 							// imported structural relations or verified entry datum).
 							S9xRemasterWitnessLowerWallAprons(lower,state.runtimeDungeonBg1HeightMap);
+							S9xRemasterApplyRoomOffsets(state.activeProfile,0,lower.placements,state.runtimeDungeonBg1HeightMap,true);
+							S9xRemasterApplyRoomOffsets(state.activeProfile,1,constructed.placements,state.runtimeDungeonHeightMap,true);
 							state.dungeonRetainedBg2=std::move(placements);
 							state.dungeonRetainedBg1=std::move(lowerPlacements);
 							const RemasterDungeonFloorContext::Placement *bothPlacements[]={state.dungeonRetainedBg1->data(),state.dungeonRetainedBg2->data()};
 							const RemasterDungeonHeightMap *bothMaps[]={&state.runtimeDungeonBg1HeightMap,&state.runtimeDungeonHeightMap};
 							state.dungeonBoundary=S9xRemasterVisibleFace::roomBoundaryDatum(constructed.roomIndex,bothPlacements,bothMaps);
 							roomTraceSolved=roomTrace && state.runtimeDungeonBg1HeightMap.roomIndex==constructed.roomIndex;
-							S9xRemasterRememberDungeonClassification(*dungeonFloor,state);
+							if(dungeonFloor->diagonalWriters || dungeonFloor->diagonalFinalValueWriters) {
+								state.dungeonClassificationInputs.reset();state.dungeonClassifiedArtworkStates.clear();
+							} else S9xRemasterRememberDungeonClassification(*dungeonFloor,state);
+							if(S9xRemasterDungeonSupportInputsOwned(*dungeonFloor))state.dungeonSolvedClassificationInputs=state.dungeonClassificationInputs;
 #if !defined(ALTTP_TEST_PRE_ARTWORK_CACHE) && !defined(ALTTP_TEST_CLASSIFY_ARTWORK_REUSE) && !defined(ALTTP_TEST_DISABLE_GEOMETRY_REUSE)
 							if(!state.transitionSupport.pending && constructed.entrySupport.cell<0 && lower.entrySupport.cell<0 &&
 								!state.runtimeDungeonHeightMap.entrySupportConsumed && !state.runtimeDungeonBg1HeightMap.entrySupportConsumed &&
+								!state.runtimeDungeonHeightMap.entryRelativeConnection && !state.runtimeDungeonBg1HeightMap.entryRelativeConnection &&
 								state.dungeonClassificationInputs && state.dungeonClassificationInputs->valid &&
 								!dungeonFloor->producerWrites && !dungeonFloor->placements && !dungeonFloor->peerProducerPlacements &&
 								!dungeonFloor->peerShellMap && !dungeonFloor->peerShellPlacements && !dungeonFloor->supportRelations &&
@@ -4839,13 +5503,17 @@ inline uint8_t S9xRemasterEndFrame (const uint16_t *screen = nullptr, size_t scr
 				!dungeonFloor->wallSupportRelations && !dungeonFloor->doorwaySupportRelations && !dungeonFloor->peerShellMap &&
 				!dungeonFloor->peerShellPlacements && !dungeonFloor->peerCrestMap && !dungeonFloor->peerCrestPlacements &&
 				!dungeonFloor->peerProducerPlacements && !dungeonFloor->seedExportReceiver && state.dungeonRetainedBg1 && state.dungeonRetainedBg2 &&
+				!dungeonFloor->diagonalWriters && !dungeonFloor->diagonalFinalValueWriters && !dungeonFloor->reachability &&
 				state.runtimeDungeonBg1HeightMap.roomIndex==dungeonFloor->roomIndex && state.runtimeDungeonHeightMap.roomIndex==dungeonFloor->roomIndex &&
 				state.runtimeDungeonBg1HeightMap.roomDiagnostics && state.runtimeDungeonHeightMap.roomDiagnostics) {
 				auto structure=std::make_unique<RemasterDungeonRoomStructure>();
-				const RemasterDungeonHeightMap *maps[]={&state.runtimeDungeonBg1HeightMap,&state.runtimeDungeonHeightMap};
+				const auto &bg1=state.runtimeDungeonBg1HeightMap,&bg2=state.runtimeDungeonHeightMap;
+				const RemasterDungeonHeightMap *maps[]={bg1.withoutRoomOffsets?bg1.withoutRoomOffsets.get():&bg1,
+					bg2.withoutRoomOffsets?bg2.withoutRoomOffsets.get():&bg2};
 				const auto *tiles1=state.dungeonRetainedBg1->data(),*tiles2=state.dungeonRetainedBg2->data();
 				const RemasterDungeonFloorContext::Placement *tiles[]={tiles1,tiles2};
 				structure->publish(liveContext,state.dungeonSession,maps,tiles);
+				structure->bg1Entry=state.runtimeBg1EntrySupport;
 				for(int bg=0;bg<2;++bg) {
 					state.dungeonInitialAppearance[bg]=std::make_unique<RemasterDungeonHeightMap>(*maps[bg]);
 					state.dungeonInitialTiles[bg]=std::make_unique<std::array<RemasterDungeonFloorContext::Placement,4096>>(
@@ -4862,18 +5530,20 @@ inline uint8_t S9xRemasterEndFrame (const uint16_t *screen = nullptr, size_t scr
 			if(residentStructure && runtimeInputsPublishable) {
 				liveContext.roomActorDatums=&state.dungeonStructure->actor;
 				presentationContext=liveContext;
-				residentActorSupport=state.dungeonInitialAppearance[1].get();
+				residentActorSupport=hasRoomOffsets?&state.runtimeDungeonHeightMap:state.dungeonInitialAppearance[1].get();
 				presentationContext.roomActorSupport=residentActorSupport;
 				if(roomTrace || state.requestedRoomDiagnostics.load(std::memory_order_relaxed) || RemasterRecording::Global().Accepting()) {
 					const RemasterDungeonRoomSeed current{liveContext.linkX,liveContext.linkY,uint8_t(liveContext.linkPlane&1)};
 					const uint32_t node=(unsigned(current.plane)*488+(current.y&511))*497+(current.x&511);
 					const bool sameOrigin=std::tie(current.x,current.y,current.plane)==
 						std::tie(state.dungeonMovementSeed.x,state.dungeonMovementSeed.y,state.dungeonMovementSeed.plane);
-					if(!state.dungeonMovementValid || std::memcmp(state.dungeonMovementAttributes.data(),liveContext.collisionAttributes,8192) ||
+					if(!state.dungeonMovementValid || !(state.dungeonMovementIngress==liveContext.ingress) ||
+						std::memcmp(state.dungeonMovementAttributes.data(),liveContext.collisionAttributes,8192) ||
 						(!sameOrigin && (!state.dungeonLiveReachability || (current.x&511)>496 || (current.y&511)>487 ||
 						 !state.dungeonLiveReachability->equivalent(node)))) {
 						state.dungeonLiveReachability=S9xRemasterBuildDungeonReachability(liveContext);
 						state.dungeonMovementSeed=current;state.dungeonMovementValid=true;
+						state.dungeonMovementIngress=liveContext.ingress;
 						std::copy_n(liveContext.collisionAttributes,8192,state.dungeonMovementAttributes.begin());
 					}
 					presentationContext.reachability=state.dungeonLiveReachability;
@@ -4903,6 +5573,9 @@ inline uint8_t S9xRemasterEndFrame (const uint16_t *screen = nullptr, size_t scr
 					for(auto &p:state.dungeonProjection)if(p)p->invalidate();
 					}
 					state.dungeonAppearanceValid=true;
+					// Retained tiles now describe appearance, not the classifier
+					// cache's old input. Keep the solved proof separate and immutable.
+					state.dungeonClassificationInputs.reset();
 				}
 				// Keep departure's final observed producers and live evidence current.
 				state.dungeonObservedMaps=state.dungeonAppearanceWords;
@@ -5011,9 +5684,9 @@ inline uint8_t S9xRemasterEndFrame (const uint16_t *screen = nullptr, size_t scr
 			}
 			// Continuity has the same ordering relative to BG1 application as on
 			// full frames; inspection-only frames must maintain it too.
-			if(!dungeonFloor->submodule && state.transitionSupport.pending &&
-				state.transitionSupport.destination==dungeonFloor->roomIndex)state.transitionSupport={};
-			S9xRemasterRecordGroundedDungeonSupport(*dungeonFloor,reviewMap,runtimeInputsPublishable);
+			if(pendingArrival)state.transitionSupport={};
+			S9xRemasterRecordGroundedDungeonSupport(*dungeonFloor,rawContext,reviewMap,runtimeInputsPublishable,immutableAppearance,
+				matchedSupportInputs.get());
 			if(fullGeometry && !useStaticRoom && !projectedResident) {
 			const bool departingCurrent=state.outgoingGeometry.valid && state.outgoingGeometry.room==dungeonFloor->roomIndex;
 			RemasterDungeonFloorContext renderContext=*dungeonFloor;
@@ -5110,6 +5783,8 @@ inline uint8_t S9xRemasterEndFrame (const uint16_t *screen = nullptr, size_t scr
 				}
 			}
 		}
+		if(fullGeometry && dungeonFloor && dungeonFloor->collisionMode)
+			S9xRemasterProjectUnsupportedDungeonRoomBases(frame,*dungeonFloor,state.activeProfile);
 		RemasterLightingTrace::Scope actorTimer(&lightingTrace,RemasterLightingTrace::Actors);
 		if(immutableAppearance)dungeonFloor=&liveContext; // actor/capture context is the live game, not the projected producer map
 		float overworldLinkBase=0;
@@ -5186,7 +5861,9 @@ inline uint8_t S9xRemasterEndFrame (const uint16_t *screen = nullptr, size_t scr
 					reviewTraceScene.reset();
 			}
 			roomTrace->stage("Complete: compare placements, coverage and metadata");
-			roomHeightJson=S9xRemasterRoomHeightReport(*roomTrace,*dungeonFloor,state.activeProfile,
+			auto reportContext=*dungeonFloor;
+			if(immutableAppearance)reportContext.reachability=state.dungeonLiveReachability;
+			roomHeightJson=S9xRemasterRoomHeightReport(*roomTrace,reportContext,state.activeProfile,
 				state.dungeonRetainedBg1->data(),state.dungeonRetainedBg2->data(),state.runtimeDungeonBg1HeightMap,
 				state.runtimeDungeonHeightMap,useStaticRoom?state.staticRoomScene.get():reviewTraceScene.get(),emulatedFrame,roomTraceReviewMap,
 				roomHeightRequest.roles,state.activeLayerView?nullptr:&frame,contextScrollX,contextScrollY,roomComposition,state.dungeonBoundary,
@@ -5280,7 +5957,9 @@ inline uint8_t S9xRemasterEndFrame (const uint16_t *screen = nullptr, size_t scr
 				// Snapshot pointer-backed inputs/profile/map at that same boundary.
 				state.animationDungeonEvidence=S9xRemasterPinDungeonCaptureEvidence(dungeonFloor,
 					state.activeProfile,appliedDungeonHeightMap,state.runtimeDungeonHeightKey,
-					state.runtimeDungeonHeightEpoch,runtimeInputsPublishable);
+					state.runtimeDungeonHeightEpoch,runtimeInputsPublishable,true,
+					appliedDungeonHeightMap==&state.runtimeDungeonHeightMap?&state.runtimeDungeonBg1HeightMap:
+					appliedDungeonHeightMap==&state.previousRuntimeDungeonHeightMap?&state.previousRuntimeDungeonBg1HeightMap:nullptr);
 				if(overworldCapture)state.animationOverworldEvidence=std::make_unique<RemasterOverworldCapture>(*overworldCapture);
 			}
 			S9xRemasterAddAnimationCaptureFrame(state.animationCapture, frame);
@@ -5299,7 +5978,7 @@ inline uint8_t S9xRemasterEndFrame (const uint16_t *screen = nullptr, size_t scr
 						std::fprintf(stderr,"Overworld input sidecar write failed: %s\n",state.lastWrittenCapturePath.c_str());
 					if (state.animationDungeonEvidence){const auto &e=*state.animationDungeonEvidence;
 						S9xRemasterWriteDungeonCaptureEvidence(state.lastWrittenCapturePath,e.context,e.profile,
-							e.map.get(),e.key,e.epoch,e.publishable);}
+							e.map.get(),e.key,e.epoch,e.publishable,e.bg1DatumMap.get());}
 				}
 				state.frameCaptureActive = false;
 				state.animationDungeonEvidence.reset();
@@ -5326,7 +6005,9 @@ inline uint8_t S9xRemasterEndFrame (const uint16_t *screen = nullptr, size_t scr
 					if(!RemasterSpriteSupportPacket::write(written,bytes,frame,state.activeProfile))
 						std::fprintf(stderr,"Resident actor evidence write failed: %s\n",written.c_str());
 					S9xRemasterWriteDungeonCaptureEvidence(written,*dungeonFloor,state.activeProfile,
-						appliedDungeonHeightMap,state.runtimeDungeonHeightKey,state.runtimeDungeonHeightEpoch,runtimeInputsPublishable);
+						appliedDungeonHeightMap,state.runtimeDungeonHeightKey,state.runtimeDungeonHeightEpoch,runtimeInputsPublishable,
+						appliedDungeonHeightMap==&state.runtimeDungeonHeightMap?&state.runtimeDungeonBg1HeightMap:
+						appliedDungeonHeightMap==&state.previousRuntimeDungeonHeightMap?&state.previousRuntimeDungeonBg1HeightMap:nullptr);
 				}
 				if(count==120)armed=false;
 			}

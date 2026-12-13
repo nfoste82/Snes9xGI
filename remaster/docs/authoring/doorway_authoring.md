@@ -20,6 +20,13 @@ infer assembly ownership. Height/normal layers remain independent.
 
 ## Directional support contacts
 
+In the browser **Map and Room Tile Editor**, select a Doorway tile and use
+**Doorway support direction** in the right panel. North/East/South/West marks
+the tile as a support contact and sets its direction in one edit; **None (not a
+support contact)** disables support and clears its direction. Changes auto-save
+once the required canonical facing is set. This edits shared artwork metadata,
+not a room-placement override. Recalculate room heights to refresh the preview.
+
 In the inspector's **Metadata** layer:
 
 1. Choose the **doorway** role.

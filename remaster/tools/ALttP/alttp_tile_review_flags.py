@@ -20,7 +20,7 @@ class ReviewProfileConflict(ValueError):
     pass
 
 
-def append_review_flag(store, catalog, world_cache, request):
+def append_review_flag(store, catalog, world_cache, request, room_workspace=None):
     """Append one selection snapshot. The handler serializes profile switches."""
     if not isinstance(request, dict):
         raise ValueError('Expected a review flag object')
@@ -52,6 +52,25 @@ def append_review_flag(store, catalog, world_cache, request):
                       for y, x in sorted(coordinates)]
         group.update(world=world, locations=placements,
                      content_ids=sorted({at['content_id'] for at in placements if at['content_id']}))
+    elif source == 'room':
+        if room_workspace is None:
+            raise ValueError('Room workspace unavailable')
+        room = room_workspace.room_id(request.get('room'))
+        locations = request.get('locations')
+        if not isinstance(locations, list) or not 0 < len(locations) <= 8192:
+            raise ValueError('Select one or more room placements')
+        coordinates = set()
+        for at in locations:
+            if (not isinstance(at, dict) or type(at.get('background')) is not int or at['background'] not in (0, 1) or
+                    any(type(at.get(k)) is not int or not 0 <= at[k] < 64 for k in ('x', 'y'))):
+                raise ValueError('Room placements require background 0/1 and coordinates 0..63')
+            coordinates.add((at['background'], at['y'], at['x']))
+        with room_workspace.lock:
+            _, snapshot = room_workspace._snapshot(room)
+        placements = [dict(background=bg, x=x, y=y, content_id=snapshot.cell(bg, x, y).tile_hash)
+                      for bg, y, x in sorted(coordinates)]
+        group.update(room=room, state='rom-default', locations=placements,
+                     content_ids=sorted({at['content_id'] for at in placements}))
     else:
         raise ValueError('Unknown review selection source')
 

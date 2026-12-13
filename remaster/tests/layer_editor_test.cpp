@@ -56,6 +56,34 @@ int main()
 		require(normals == metadata.normalXyz, "variant helper matches metadata normal flip");
 	}
 	RemasterAssetMetadata empty;
+	{
+		const std::array<uint8_t, 3> right{{255, 128, 128}}, down{{128, 255, 128}};
+		RemasterGeometryLayers missing;
+		require(S9xRemasterPaintNormalPixel(missing, 9, right) && missing.hasNormals,
+			"first pixel edit authors a missing normal layer");
+		for (size_t p = 0; p < 64; p++)
+			require(std::equal(right.begin(), right.end(), missing.normalXyz.begin() + p * 3),
+				"first pixel edit fills all samples with the chosen encoded vector");
+		const auto filled = missing.normalXyz;
+		require(S9xRemasterPaintNormalPixel(missing, 20, down), "second normal edit changes the selected pixel");
+		auto expected = filled;
+		std::copy(down.begin(), down.end(), expected.begin() + 20 * 3);
+		require(missing.normalXyz == expected && !S9xRemasterPaintNormalPixel(missing, 20, down),
+			"existing layer changes only at the selected pixel and repeat is a no-op");
+
+		RemasterGeometryLayers zero, captured;
+		zero.hasNormals = true;
+		require(S9xRemasterPaintNormalPixel(zero, 9, right, &source.normalXyz),
+			"authored zero array takes precedence over captured normals");
+		expected = {};
+		std::copy(right.begin(), right.end(), expected.begin() + 9 * 3);
+		require(zero.normalXyz == expected, "authored zero samples outside the edit remain zero");
+		require(S9xRemasterPaintNormalPixel(captured, 9, right, &source.normalXyz) && captured.hasNormals,
+			"retain eligible captured normals when bringing them into the profile");
+		expected = source.normalXyz;
+		std::copy(right.begin(), right.end(), expected.begin() + 9 * 3);
+		require(captured.normalXyz == expected, "captured normals outside the edit are preserved");
+	}
 	for (bool clockwise : {false, true})
 		for (int layer : {RemasterEditorMaterial, RemasterEditorOcclusion, RemasterEditorHeight, RemasterEditorNormal, RemasterEditorEmission, RemasterEditorDoorframe})
 		{

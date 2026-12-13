@@ -132,6 +132,24 @@ if (data.events.some(e => e[0] === E.Stage && e[6] === 'Experimental wall solver
 }
 if (data.reviewMapActive) ui.info.textContent += ' A compiled review map was active; the trace shows the regenerated runtime maps.';
 if (data.truncated) { ui.info.textContent += ' Event limit reached: late decisions and visit coverage are incomplete.'; ui.info.classList.add('warn'); }
+const retainedPhysical = data.physicalHistory === 'retained' ||
+  (data.physicalHistory == null && data.datumScope?.startsWith('initial completed-room'));
+if (retainedPhysical) ui.info.textContent += ' Physical solve history is not replayed; missing visit events are not negative evidence.';
+if (data.doorSeeds) {
+  const wrap=document.createElement('details'), summary=document.createElement('summary');
+  const names=['north','south','west','east'];
+  const records=data.doorSeeds.records;
+  summary.textContent=!data.doorSeeds.available?'Physical door seed inventory unavailable':
+    `Physical door starts (${retainedPhysical?'retained':'this solve'}): ${records.filter(r=>r.status==='admitted').length} admitted, ${records.filter(r=>r.status==='coalesced').length} aliases, ${records.filter(r=>!['admitted','coalesced'].includes(r.status)).length} unresolved`;
+  wrap.append(summary);
+  if (data.doorSeeds.available && !data.doorSeeds.completeInventory) wrap.append('Legacy or incomplete door inventory. ');
+  for (const r of records) {
+    const row=document.createElement('div');
+    row.textContent=`Record ${r.record} · ${names[r.direction] ?? 'unknown direction'} · type ${r.type} · ${r.address<0?'unknown address':`$${r.address.toString(16)}`} · plane ${r.plane<0?'?':r.plane} · landing ${r.landing[0]<0?'?':r.landing.join(', ')} · ${r.status.replaceAll('_',' ')}${r.alias<0?'':` (${r.alias})`}`;
+    wrap.append(row);
+  }
+  ui.info.after(wrap);
+}
 ui.step.max = last;
 ui.stages.add(new Option('Start of trace',0));
 for (const [index,e] of data.events.entries()) {
@@ -177,7 +195,7 @@ for (const [pos,tile] of data.tiles.entries()) {
   // Empty tiles have no surface to solve. They stay selectable but do not
   // inflate the unvisited count. Classification alone is not a solver visit.
   flags[pos] = (tile[5] & ~32) | (tile[4] && !metadataRole(tile) ? 32 : 0) |
-    (tile[4] && !everReached[pos] && !data.truncated ? 1 : 0);
+    (tile[4] && !everReached[pos] && !data.truncated && !retainedPhysical ? 1 : 0);
 }
 ui.filter.add(new Option('All problems',0));
 for (const [bit,label] of problems) ui.filter.add(new Option(label,bit));
@@ -255,7 +273,7 @@ const placementAt = pixel => (pixel>>18)*4096+((pixel>>12)&63)*64+((pixel>>3)&63
 const gameplay = viewport ? ctx[0].createImageData(viewport.width,viewport.height) : null;
 
 const reachClasses = [
-  ['Reached', '#35c894'], ['Open, not reached', '#e3a454'],
+  ['Reached by support model', '#35c894'], ['Open, not reached by support model', '#e3a454'],
   ['No open floor support', '#6b7484'], ['Floor ownership unclear', '#b48be0'],
   ['Connected floor support', '#4ab6e5']
 ];
@@ -536,7 +554,7 @@ function drawMaps() {
       ui.legend.append(swatch);
     }
     const scope=reachability?.scope ?? `Captured Link start on plane ${data.link[2]} · cardinal walking and open passage lanes only. This report has no other doorway starts or stair transitions.`;
-    ui.legend.append(`${scope} Each BG shows its own floor status, including beneath overlapping floors. Open, not reached does not prove unreachable. In the raw preview, opaque BG2 pixels cover BG1.`);
+    ui.legend.append(`${scope} Independent door starts are not routes from Link. Each BG shows its own floor status, including beneath overlapping floors. Open, not reached does not prove unreachable. In the raw preview, opaque BG2 pixels cover BG1.`);
   } else ui.legend.innerHTML=(legends[overlay] || '')+(live?(overlay==='height' && viewport.heightField?' · Inspect solver paths in the room maps.':' · Dark gray: no matched BG owner. Inspect solver paths in the room maps.'):'');
 }
 
@@ -545,6 +563,7 @@ function describeTile() {
   const t=data.tiles[selected], word=t[0];
   const list=problems.filter(([bit])=>flags[selected]&bit).map(([,label])=>label);
   const nonFlatFloor=t[2]===0 && t[3]===1 && t[21]?.some(h=>h!==t[21][0]);
+  const relative=(data.unresolvedDoorRoomDatumsByBg?.[selected>>12] ?? []).filter(v=>v.cell===(selected&4095));
   ui.detail.textContent=[`${where(selected)} · pixels (${selected%64*8},${((selected>>6)%64)*8})–(${selected%64*8+7},${((selected>>6)%64)*8+7})`,
     `v1:4bpp:${t[1]} · tile ${hex(word&1023)} · word ${hex(word)} · ${word&0x4000?'H ':''}${word&0x8000?'V ':''}flip flags`,
     `Metadata role: ${roles[metadataRole(t)]}${t[29]?' (sidecar)':t[3]?' (profile)':''} · ${t[4]}/64 nontransparent pixels`,
@@ -552,6 +571,7 @@ function describeTile() {
     `Active solver relief: ${t[21]?`${Math.min(...t[21])}…${Math.max(...t[21])}`:'absent'} · authored height/normals: ${t[26]?'yes':'no'}/${t[22]?'yes':'no'} · source: ${['default','flip variant','named context'][t[19]]}`,
     `Base at cursor: ${value(bases[selected])} · final physical placement base: ${value(t[6])}`,
     `Collision bases: plane 0 ${value(t[7])}, plane 1 ${value(t[8])} · attributes ${hex(t[14])}/${hex(t[15])}`,
+    ...relative.flatMap(v=>['floor','surface'].filter(k=>v[k]).map(k=>`Plane ${v.plane} ${k}: room datum unresolved · local group ${v[k].group} · ${v.conflict?'conflict':value(v[k].relative_base)} (relative only)`)),
     ...(ui.overlay.value!=='reachability'?[]:[`Floor reachability on this BG: ${reachClasses[placementReachability(selected)]?.[0] ?? 'not a placed floor'}`]),
     `Floor IDs: ${t[16]}/${t[17]} · uphill mask ${hex(t[18])} · wall template ${hex(t[13])} · fallback directions ${hex(t[27])}`,
     `Visual claim: ${claims[t[9]]}, base ${value(t[10])}, component ${t[11]} · ${t[12]?'published on eligible pixels':'not published'}`,

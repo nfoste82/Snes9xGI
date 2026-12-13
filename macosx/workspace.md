@@ -7,7 +7,7 @@ game's paused/running state is remembered. This opens the ROM normally; it does
 not create or restore an emulator save state or unsaved profile edits.
 
 Use **Refresh From File** beside the profile name in **Profile Controls** after
-your external tile semantics editor updates the loaded TOML profile. Refresh
+your external Map and Room Tile Editor updates the loaded TOML profile. Refresh
 reopens the same file without writing to it. If you have unsaved Snes9x profile
 edits, you can cancel or discard them; if the file fails validation, the current
 profile and edits are kept.

@@ -135,26 +135,28 @@ Capture/report output is normally written under
 ## Inspection and authoring tools
 
 **Work on a copy of the profile when experimenting.** Native editors keep changes
-in the editing session until **Save Profile**; the browser-based Tile Semantics
+in the editing session until **Save Profile**; the browser-based Map and Room Tile Editor
 editor autosaves completed annotations to disk. Reload the profile in Snes9x after
 browser edits. Avoid editing the same data simultaneously in both tools, and read
 any save-conflict warnings before overwriting anything.
 
-### Tile Semantics editor
+### Map and Room Tile Editor
 
 Use this browser tool to classify background artwork as floors, walls, corners,
 stairs, obstacles, doorways, and other surface types, and inspect where it is used.
 It is separate from per-pixel height/normal painting.
 
 **Open from the app:** click a background tile in the game to open the Pixel
-Inspector, then click **Open in HTML Metadata Tool**. The app opens the focused
+Inspector, then click **Map and Room Tile Editor**. The app opens the focused
 tile at `http://127.0.0.1:8765/`, starting a server in a visible Terminal window if
 needed. It may ask you to locate the project folder.
 
 **Local data is required:** this is a source-checkout development tool, not a
 self-contained feature of a copied `.app`. It needs Python 3.11+ (for `tomllib`),
-the generated atlas database, room images, and room occurrence data/reference
-renderer. Building the world cache also requires Pillow and your matching ROM.
+the generated atlas database and room occurrence data/reference renderer. Legacy
+tile-context thumbnails additionally use generated room images; the full Rooms
+workspace renders directly from reconstructed tilemaps. Building the world cache
+also requires Pillow and your matching ROM.
 These ROM-derived inputs are not included in Git; merely compiling the app does
 not generate them. See [ALttP tooling](remaster/tools/ALttP/README.md) and the
 `--help` output of `alttp_atlas.py`, `build_alttp_room_renderer.py`, and
@@ -193,7 +195,12 @@ for a manually launched instance (the app's launcher expects 8765).
    supply finished per-pixel geometry.
 5. Use **World map** to browse Light/Dark World placements and their height
    overlays. Experimental height calculations are proposals, not validated
-   geometry; review them before publishing or baking values.
+    geometry; review them before publishing or baking values.
+   Use **Rooms** to choose any of the 320 ROM room slots without visiting it in
+   gameplay. The editor reconstructs both complete tilemaps, calculates heights,
+   and lets you select placements to **Save offset**, **Bake selected current
+   offsets**, or **Clear authored offsets**. BG1/BG2 isolation exposes hidden
+   placements. Unknown room geometry remains marked, not silently filled in.
 6. For issues you do not want to edit, select tiles (`⌘`/Ctrl-click adds to the
    grid selection), choose **Flag for review**, enter a description, and **Save
    flag**. Flags are stored separately from runtime metadata. **Export JSON**

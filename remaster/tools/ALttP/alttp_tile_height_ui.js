@@ -140,7 +140,7 @@ if (typeof document !== 'undefined') (() => {
        <label title="Show height traversal arrows at zoom 2× or higher"><input id="worldHeightArrows" type="checkbox"><span>Traversal arrows (≥2×)</span></label>
        <span>Scope: Visible area</span>
        <label for="heightAlgorithm"><span>Height algorithm</span></label>
-        <select id="heightAlgorithm"><option value="directional">Directional walk</option><option value="ground-anchored">Ground-anchored (preview)</option><option value="ground-anchored-walk">Ground-anchored walk (preview)</option></select>
+        <select id="heightAlgorithm"><option value="ground-anchored-walk">Ground-anchored walk (preview)</option><option value="directional">Directional walk</option></select>
           <button id="heightRun">Recalculate heights</button><button id="heightRunPrevious" disabled>Recalc previous area</button><button id="heightCancel" disabled>Cancel</button>
          <button id="heightPublish" type="button" disabled title="Replace the selected profile's calculated layer in the preview area. Keeps baked offsets.">Publish calculated heights</button></div>
         <div id="heightActivity" role="status" aria-live="polite" style="height:1.4em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex-shrink:0;font-weight:bold">Idle — no calculation yet</div>
@@ -440,12 +440,12 @@ if (typeof document !== 'undefined') (() => {
         const sameFloor=floors.every(v=>v===floors[0]);
         el('backdropFloorOffset').value=sameFloor && floors[0]!==undefined?String(floors[0]):'';
         el('backdropFloorOffset').placeholder=!sameFloor?'Mixed':backdrop.length?'Not authored':'Unavailable';
-        el('backdropFloorStatus').textContent=backdropUnsupported?'Restart the Tile Semantics server to enable backdrop-floor editing.':
+        el('backdropFloorStatus').textContent=backdropUnsupported?'Restart the Map and Room Tile Editor server to enable backdrop-floor editing.':
             backdrop.length?`${backdrop.length} selected backdrop cell(s). Without a floor override, the runtime may borrow the BG2 height.`:'';
         if (background) {
             el('heightOffsetCell').textContent=locations.length>1?`${worldName} · ${locations.length} selected locations`:
                 locations.length?`${worldName} cell (${locations[0].x}, ${locations[0].y})`:'Select a tile with a background layer';
-            el('heightOffsetState').textContent=backdropUnsupported?'Restart the Tile Semantics server to edit background heights.':
+            el('heightOffsetState').textContent=backdropUnsupported?'Restart the Map and Room Tile Editor server to edit background heights.':
                 mixed?'Mixed background heights.':value===undefined?'No authored background height.':'Only background offsets are edited in this mode.';
             return;
         }
@@ -520,6 +520,12 @@ if (typeof document !== 'undefined') (() => {
             }
         }
         if(!bake){
+            if (pendingId) {
+                offsetBusy=true; showOffset();
+                try { await flushSemantics(); }
+                catch(error) { el('heightOffsetState').textContent='Not saved: '+error.message; return; }
+                finally { offsetBusy=false; showOffset(); }
+            }
             const edit={background,world,values:locations.map(({x,y})=>({x,y,offset}))};
             pendingOffsets.push(edit);applyOffsetEdit(edit);invalidate();refreshHeightImage();showOffset(true);showOffsetQueue();
             const job=async()=>{
@@ -592,14 +598,14 @@ if (typeof document !== 'undefined') (() => {
     el('heightOffsetDelta').onkeydown = event => {
         if(event.key==='Enter'&&!event.isComposing){event.preventDefault();return saveOffset(false,true,true);}
     };
-    let running = false, worker = null, saveQueue = Promise.resolve(), semanticQueue = Promise.resolve();
+    let running = false, worker = null, saveQueue = Promise.resolve();
     let runID = 0, runTimer = null, started = 0, phase = '';
     const workspace=window.tileSemanticWorkspace;
     const heightView=workspace?.getHeightView() ?? {};
     const checkboxes=['worldHeight','worldWeights','worldCalculatedHeights','worldHeightArrows','showNorthWallTileBases'];
     for(const id of checkboxes)if(heightView[id]!==undefined)el(id).checked=heightView[id];
     if(heightView.heightOpacity!==undefined)el('heightOpacity').value=String(heightView.heightOpacity);
-    if(heightView.heightAlgorithm!==undefined)el('heightAlgorithm').value=heightView.heightAlgorithm;
+    el('heightAlgorithm').value=heightView.heightAlgorithm==='directional'?'directional':'ground-anchored-walk';
     if(heightView.heightViewControls!==undefined)el('heightViewControls').open=heightView.heightViewControls;
     const previousAreas = Object.fromEntries(['light','dark'].map(name=>[name,workspace?.getWorld(name)?.previousArea||null]));
     let restoreWorld = worldActive && previousAreas[worldName] ? worldName : null;
@@ -615,7 +621,7 @@ if (typeof document !== 'undefined') (() => {
     }
     function publishable() {
         return !backgroundMode() && !running && worldActive && result?.world === worldName && el('worldChoice').value === worldName &&
-            resultGeneration === generation && result.stats.algorithm === (el('heightAlgorithm').value || 'directional') &&
+            resultGeneration === generation && result.stats.algorithm === (el('heightAlgorithm').value || 'ground-anchored-walk') &&
             !result.persisted && !!result.publication;
     }
     function updatePublishButton() { el('heightPublish').disabled = !publishable(); }
@@ -636,83 +642,8 @@ if (typeof document !== 'undefined') (() => {
         runID++; worker?.terminate(); worker = null;
         finishRun('Cancelled'); status('Calculation cancelled. Previous overlay, if any, is unchanged.');
     };
-    let semanticError = null;
-    const batchPending = new Set();
-    let batchFlush = null;
     const multiSelection = () => typeof worldSelection !== 'undefined' && worldActive && worldSelection.size > 1;
     const selectionTiles = () => multiSelection() ? worldSelectedTiles() : [byId.get(selected)].filter(Boolean);
-    function renderBatchPanel() {
-        const targets = selectionTiles(), annotations = targets.map(t => t.annotation || {role:'unknown',normals:[]});
-        detail.replaceChildren();
-        const heading=document.createElement('label');heading.className='cap';heading.textContent='Selected locations';detail.append(heading);
-        const hint=document.createElement('div');hint.className='hint';
-        hint.textContent=`${worldSelection.size} locations · ${targets.length} tile types. Role/weight edits affect all copies of these tile types. Authored offsets above apply to all selected locations only.`;detail.append(hint);
-        const commonRole=annotations.every(a=>a.role===annotations[0]?.role)?annotations[0]?.role:null;
-        const cap=document.createElement('label');cap.className='cap';cap.textContent='Tile role';detail.append(cap);
-        const buttons=document.createElement('div');buttons.className='roleButtons';
-        for(const role of roles){const b=document.createElement('button');b.textContent=labels[role];b.className=role===commonRole?'on':'';b.onclick=()=>batchEdit('role',role);buttons.append(b);}detail.append(buttons);
-        if(['wall','wall_corner','door','doorway'].includes(commonRole)) {
-            const normals=annotations.every(a=>JSON.stringify(a.normals)===JSON.stringify(annotations[0].normals))?annotations[0].normals:[];
-            const corner=annotations.every(a=>a.corner_type===annotations[0].corner_type)?annotations[0].corner_type:'unknown';
-            renderNormals({role:commonRole,normals});
-            if(commonRole==='wall_corner')renderCornerType({role:commonRole,normals,corner_type:corner});
-        }
-        const state=document.createElement('div');state.id='saveState';state.className='saveState';
-        state.textContent=batchPending.size?'Choose required facing/corner metadata to save all selected tiles.':'';detail.append(state);
-    }
-    function batchEdit(field,value) {
-        if(pendingOffsets.length){el('saveState').textContent='Wait for background height saves before editing shared metadata.';return;}
-        const targets=selectionTiles();
-        for(const tile of targets) {
-            const a={...(tile.annotation||{role:'unknown',normals:[],note:'',context_dependent:false})};
-            if(field==='role') {
-                if(a.role!==value){a.role=value;a.normals=[];delete a.corner_type;
-                    if(value==='wall_corner')a.corner_type='unknown';
-                    if(value!=='floor')delete a.water;
-                    if(value!=='doorway'){delete a.doorframe_mask;delete a.doorway_support;delete a.doorway_support_direction;}}
-            } else if(field==='normal') {
-                const count=a.role==='wall_corner'?2:1;
-                a.normals=a.normals.includes(value)?a.normals.filter(n=>n!==value):[...a.normals,value].slice(-count);
-            } else a.corner_type=value;
-            tile.annotation=a;batchPending.add(tile.content_id);
-        }
-        invalidate();renderDetail();
-        if([...batchPending].every(id=>complete(byId.get(id).annotation))) {
-            flushBatch().then(()=>{if(multiSelection())renderDetail();}).catch(error=>{el('saveState').textContent=error.message;});
-        }
-    }
-    async function flushBatch() {
-        if(batchFlush)return batchFlush;
-        if([...batchPending].some(id=>!complete(byId.get(id).annotation)))throw Error('Complete facing/corner metadata for all selected tiles first.');
-        batchFlush=(async()=>{
-            while(batchPending.size){
-                const job=async()=>{
-                    const entries=[...batchPending].map(id=>({content_id:id,annotation:byId.get(id).annotation}));
-                    if(entries.some(entry=>!complete(entry.annotation)))throw Error('Complete facing/corner metadata for all selected tiles first.');
-                    const snapshots=new Map(entries.map(entry=>[entry.content_id,entry.annotation]));
-                    saving=true;
-                    try{
-                        const response=await fetch('/api/annotations',{method:'PUT',headers:{'Content-Type':'application/json','If-Match':meta.revision},body:JSON.stringify({entries})});
-                        const value=await response.json();if(!response.ok)throw Error(value.error);
-                        meta.revision=value.revision;
-                        for(const [id,annotation] of Object.entries(value.annotations)){
-                            const tile=byId.get(id);if(!tile)continue;
-                            if(!snapshots.has(id)||tile.annotation===snapshots.get(id))tile.annotation=annotation;
-                        }
-                        for(const [id,sent] of snapshots){
-                            if(byId.get(id).annotation===sent||JSON.stringify(byId.get(id).annotation)===JSON.stringify(value.annotations[id]))batchPending.delete(id);
-                            if(pendingId===id&&!batchPending.has(id))pendingId=null;
-                        }
-                        semanticError=null;renderGrid();drawWorld();
-                    }catch(error){semanticError='Semantic edits not saved: '+error.message;throw error;}
-                    finally{saving=false;}
-                };
-                semanticQueue=semanticQueue.then(job,job);semanticQueue.catch(()=>{});
-                await semanticQueue;
-            }
-        })();
-        try{await batchFlush;}finally{batchFlush=null;}
-    }
     const references = Object.fromEntries(['light','dark'].map(name=>[name,workspace?.getWorld(name)?.reference||null]));
     const referenceValues = Object.fromEntries(['light','dark'].map(name=>[name,workspace?.getWorld(name)?.referenceHeight||'0']));
     let viewBounds = null, viewWorld = null;
@@ -781,54 +712,10 @@ if (typeof document !== 'undefined') (() => {
         el('heightStorage').textContent = `Experimental weights save separately to: ${value.path} (not runtime profile geometry)`;
         return value;
     }
-    // Serialize semantic writes and retain newer local edits if a response arrives late.
-    save = id => {
-        const job = async () => {
-            if (!id) return;
-            if(pendingOffsets.length)throw Error('Wait for background height saves before saving shared metadata.');
-            const tile = byId.get(id), sent = tile.annotation;
-            if (!sent || !complete(sent)) { semanticError = 'Complete the pending semantic annotation first.'; return; }
-            saving = true;
-            try {
-                const response = await fetch('/api/annotation/' + encodeURIComponent(id), {
-                    method: 'PUT', headers: {'Content-Type': 'application/json', 'If-Match': meta.revision},
-                    body: JSON.stringify(sent)
-                });
-                const value = await response.json();
-                if (!response.ok) throw Error(value.error);
-                meta.revision = value.revision;
-                const newer = tile.annotation !== sent;
-                for (const alias of value.content_ids) {
-                    if (byId.has(alias) && !(alias === id && newer)) byId.get(alias).annotation = value.annotation;
-                }
-                if (pendingId === id && !newer) pendingId = null;
-                semanticError = null;
-                const state = id === selected ? el('saveState') : null;
-                if (state) state.textContent = newer ? 'Unsaved newer edits…' : `Saved to ${value.content_ids.length} runtime identities`;
-                renderGrid(); drawWorld();
-            } catch (error) {
-                semanticError = 'Semantic edits not saved: ' + error.message;
-                const state = id === selected ? el('saveState') : null;
-                if (state) state.textContent = 'Not saved: ' + error.message;
-                throw error;
-            } finally { saving = false; }
-        };
-        semanticQueue = semanticQueue.then(job, job);
-        semanticQueue.catch(() => {});
-        return semanticQueue;
-    };
-    async function flushSemantics() {
-        clearTimeout(saveTimer);
-        await semanticQueue.catch(() => {});
-        if (pendingId) await save(pendingId);
-        await flushBatch();
-        if (semanticError || pendingId || selected && !complete(annotation())) {
-            throw Error(semanticError || 'Complete and save the pending semantic annotation first.');
-        }
-    }
+    const flushSemantics = () => flushSharedMetadata();
     function renderWeightPanel() {
-        if (!selected || !detailData) return;
         el('experimentalWeightPanel')?.remove();
+        if (window.roomTileEditor?.active || !selected || !detailData) return;
         const targets = selectionTiles(), tile = targets[0], box = document.createElement('div');
         box.id = 'experimentalWeightPanel'; box.className = 'normalBox';
         const cap = document.createElement('label'); cap.className = 'cap';
@@ -888,20 +775,7 @@ if (typeof document !== 'undefined') (() => {
         box.append(message); detail.append(box);
     }
     const originalRender = renderDetail;
-    renderDetail = function () { if(multiSelection())renderBatchPanel();else originalRender(); renderWeightPanel(); showReference(); drawWorld(); };
-    const originalChangeRole=changeRole,originalToggleNormal=toggleNormal,originalUpdate=update;
-    changeRole=role=>multiSelection()?batchEdit('role',role):originalChangeRole(role);
-    toggleNormal=normal=>multiSelection()?batchEdit('normal',normal):originalToggleNormal(normal);
-    update=a=>multiSelection()?batchEdit('corner_type',a.corner_type):originalUpdate(a);
-    // These hooks cover incomplete role/normal changes too, not just saved edits.
-    for (const name of ['changeRole', 'toggleNormal', 'update', 'scheduleSave']) {
-        const original = {changeRole, toggleNormal, update, scheduleSave}[name];
-        const wrapped = (...args) => { invalidate(); return original(...args); };
-        if (name === 'changeRole') changeRole = wrapped;
-        if (name === 'toggleNormal') toggleNormal = wrapped;
-        if (name === 'update') update = wrapped;
-        if (name === 'scheduleSave') scheduleSave = wrapped;
-    }
+    renderDetail = function () { originalRender(); renderWeightPanel(); showReference(); drawWorld(); };
     function showPlacement() {
         if(backgroundMode()) {
             showOffset();
@@ -1042,7 +916,7 @@ if (typeof document !== 'undefined') (() => {
         wallMismatchAudit = {world,matches};
         el('heightFindWallMismatches').textContent = 'Clear wall–ground highlights';
         el('heightFindWallMismatches').setAttribute('aria-pressed', 'true');
-        const stale = active && (resultEditGeneration !== editGeneration || active.stats.algorithm !== (el('heightAlgorithm').value || 'directional'));
+        const stale = active && (resultEditGeneration !== editGeneration || active.stats.algorithm !== (el('heightAlgorithm').value || 'ground-anchored-walk'));
         note.textContent = `${matches.size} green highlights / ${compared} contacts checked · ${active ? `${stale ? 'STALE ' : ''}${algorithmLabels[active.stats.algorithm]} in calculated area; saved heights elsewhere` : 'Saved heights'}.` +
             (compared ? '' : ' Recalculate an area with wall–floor contacts to check for mismatches.');
         drawWorld();
@@ -1329,7 +1203,7 @@ if (typeof document !== 'undefined') (() => {
     async function recalculate(usePreviousArea = false, {restoring = false} = {}) {
         if(backgroundMode())return;
         if (running) return;
-        const algorithm = el('heightAlgorithm').value || 'directional';
+        const algorithm = el('heightAlgorithm').value || 'ground-anchored-walk';
         const previousArea = usePreviousArea ? previousAreas[worldName] : null;
         if (usePreviousArea && !previousArea) return;
         const requestID = ++runID;
@@ -1354,7 +1228,7 @@ if (typeof document !== 'undefined') (() => {
             const authoredHeights = Object.entries(offsets.heights).filter(([key]) => key.startsWith(worldName + ':'))
                 .map(([key,height]) => { const [,x,y] = key.split(':'); return {x:Number(x),y:Number(y),height}; });
             if (requestID !== runID) return;
-            if (pendingId || saving || selected && !complete(annotation())) throw Error('Semantic edits changed while preparing the snapshot. Finish saving, then recalculate.');
+            if (pendingId || saving) throw Error('Semantic edits changed while preparing the snapshot. Finish saving, then recalculate.');
             if (config.semantic_revision !== meta.revision) throw Error('Semantics/profile changed externally; reload the page.');
             if (!worldActive || el('worldChoice').value !== worldName) throw Error('Wait for the selected world map to load.');
             viewChanged();
@@ -1523,6 +1397,8 @@ if (typeof document !== 'undefined') (() => {
         invalidate();
     });
     window.experimentalHeightUI = {drawHeight, drawHeightLabels, drawWallMismatches, drawTraversal, showPlacement, weight, viewChanged,
+        metadataChanged:()=>{invalidate();renderWeightPanel();},
+        get placementBusy(){return offsetBusy;},
         layerChanged:()=>{
             gradientA=gradientB=null;clearGradientPreview();editGeneration++;
             el('gradientStatus').textContent='Capture two disjoint tile sets for this layer.';
@@ -1538,9 +1414,6 @@ if (typeof document !== 'undefined') (() => {
             await flushSemantics();
         },
         selectionChanging:async()=>{
-            clearTimeout(saveTimer);await semanticQueue;await flushBatch();
-            if(pendingId)await save(pendingId);
-            if(pendingId||semanticError)throw Error(semanticError||'Complete pending metadata before changing selection.');
             if(!pendingOffsets.length)await saveQueue;
         },
         selectionChanged:()=>{offsetSelection='';}};

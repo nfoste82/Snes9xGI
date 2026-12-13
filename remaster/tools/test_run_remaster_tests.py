@@ -12,6 +12,147 @@ import run_remaster_tests as runner
 
 
 class RunnerTests(unittest.TestCase):
+    def test_incremental_build_reuses_but_rebuilds_changed_inputs(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            header = root / "header with spaces.h"
+            header.write_text("first")
+            slot = root / "cache"
+            compiles = []
+
+            def compile_command(command, log, timeout, env):
+                compiles.append(command)
+                Path(command[-1]).write_bytes(b"executable")
+                Path(command[command.index("-MF") + 1]).write_text(
+                    "test: " + str(header).replace(" ", "\\ ") + "\n")
+                log.write_text("compiled\n")
+                return {"status": "passed", "seconds": 1, "returncode": 0}
+
+            def build(identity=None, rebuild=False):
+                directory = root / f"run-{len(list(root.glob('run-*')))}"
+                directory.mkdir()
+                binary = directory / "test"
+                with patch.object(runner, "command_to_log", side_effect=compile_command):
+                    result = runner.incremental_compile(
+                        ["c++", "source.cpp", "-o", str(binary)], binary, directory, slot,
+                        identity or {"flags": "O0"}, 10, {}, rebuild)
+                self.assertTrue(binary.is_file())
+                return result
+
+            self.assertFalse(build()["cache_hit"])
+            self.assertTrue(build()["cache_hit"])
+            header.write_text("second")
+            self.assertFalse(build()["cache_hit"])
+            self.assertFalse(build({"flags": "O2"})["cache_hit"])
+            self.assertTrue(build({"flags": "O2"})["cache_hit"])
+            self.assertFalse(build({"flags": "O2"}, rebuild=True)["cache_hit"])
+            (slot / "test").write_bytes(b"corrupt executable")
+            self.assertFalse(build({"flags": "O2"})["cache_hit"])
+            (slot / "manifest.json").write_text("not json")
+            self.assertFalse(build({"flags": "O2"})["cache_hit"])
+            self.assertEqual(len(compiles), 6)
+
+    def test_dependency_file_continuations_and_missing_headers(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            first, second = root / "one.h", root / "two.h"
+            first.write_text("one")
+            second.write_text("two")
+            depfile = root / "test.d"
+            depfile.write_text(f"test: {first} \\\n {second}\n")
+            self.assertEqual(set(runner.dependency_snapshot(depfile)),
+                             {str(first), str(second)})
+            second.unlink()
+            with self.assertRaises(OSError):
+                runner.dependency_snapshot(depfile)
+
+    def test_failed_rebuild_invalidates_old_executable(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            slot = root / "cache"
+            slot.mkdir()
+            (slot / "test").write_bytes(b"stale")
+            (slot / "manifest.json").write_text("{}")
+            directory = root / "run"
+            directory.mkdir()
+            binary = directory / "test"
+            with patch.object(runner, "command_to_log", return_value={"status": "failed"}):
+                result = runner.incremental_compile(
+                    ["c++", "source.cpp", "-o", str(binary)], binary, directory, slot,
+                    {}, 10, {}, rebuild=True)
+            self.assertEqual(result["status"], "failed")
+            self.assertFalse(binary.exists())
+            self.assertFalse((slot / "manifest.json").exists())
+
+    def test_headers_changed_during_compilation_are_not_cached(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            header = root / "changed.h"
+            header.write_text("before")
+            directory, slot = root / "run", root / "cache"
+            directory.mkdir()
+            binary = directory / "test"
+
+            def compile_command(command, log, timeout, env):
+                header.write_text("during compilation")
+                Path(command[command.index("-MF") + 1]).write_text(f"test: {header}\n")
+                binary.write_bytes(b"binary")
+                return {"status": "passed"}
+
+            with patch.object(runner, "command_to_log", side_effect=compile_command):
+                result = runner.incremental_compile(
+                    ["c++", "source.cpp", "-o", str(binary)], binary, directory, slot, {}, 10, {})
+            self.assertIn("changed during compilation", result["cache_note"])
+            self.assertFalse((slot / "manifest.json").exists())
+
+    def test_timing_summary_includes_failures_and_overhead(self):
+        report = {"seconds": 20, "tests": [
+            {"name": "slow", "kind": "portable", "status": "run_failed",
+             "compile": {"seconds": 3}, "run": {"seconds": 8}},
+            {"name": "compile_failure", "kind": "metal", "status": "compile_failed",
+             "compile": {"seconds": 4}},
+            {"name": "setup_failure", "kind": "portable", "status": "error"}]}
+        summary = runner.timing_summary(report)
+        self.assertEqual(summary["compile_seconds"], 7)
+        self.assertEqual(summary["run_seconds"], 8)
+        self.assertEqual(summary["overhead_seconds"], 5)
+        self.assertEqual(summary["groups"]["portable"]["tests"], 2)
+        self.assertEqual([t["name"] for t in summary["slowest"]],
+                         ["slow", "compile_failure", "setup_failure"])
+        self.assertIsNone(runner.timing_summary({})["overhead_seconds"])
+
+    def test_existing_timings_do_not_execute_or_rewrite_report(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "results.json"
+            original = json.dumps({"status": "failed", "tests": [], "seconds": 1})
+            path.write_text(original)
+            output = io.StringIO()
+            with patch.object(runner, "command_to_log") as command, \
+                    contextlib.redirect_stdout(output):
+                self.assertEqual(runner.main(["--timings", str(path)]), 0)
+            command.assert_not_called()
+            self.assertEqual(path.read_text(), original)
+            self.assertIn("failed:", output.getvalue())
+            self.assertIn("overhead: 1.00s", output.getvalue())
+
+    def test_partial_timing_report_is_labeled(self):
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            runner.print_timings({"status": "running", "tests": []})
+        self.assertIn("Partial report", output.getvalue())
+
+    def test_timing_top_limit(self):
+        tests = [{"name": str(i), "status": "passed", "compile": {"seconds": i}}
+                 for i in range(3)]
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            runner.print_timings({"tests": tests}, top=1)
+        self.assertIn("Slowest 1 tests", output.getvalue())
+        self.assertEqual(output.getvalue().count("passed"), 1)
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error:
+            runner.main(["--top", "0", "--list"])
+        self.assertEqual(error.exception.code, 2)
+
     def test_corner_parity_is_optimized_without_disabling_checks(self):
         args = runner.argparse.Namespace(suite="full", legacy_smoke=False, metal=False)
         specs = runner.test_specs(args)
@@ -89,6 +230,7 @@ class RunnerTests(unittest.TestCase):
         self.assertIn("-UNDEBUG", compile_command)
         self.assertIn("-fsanitize=address,undefined", compile_command)
         self.assertIn("-fno-sanitize-recover=all", compile_command)
+        self.assertEqual(report["timing_summary"]["groups"]["portable"]["tests"], 2)
 
     def test_compile_failure_continues_without_running_stale_binary(self):
         code, report, calls = self.exercise(failure="compile")

@@ -13,7 +13,9 @@ function readWorldWorkspace() {
     if(state.heightView.worldCalculatedHeights&&state.heightView.worldWeights)state.heightView.worldWeights=false;
     if(Number.isFinite(heightView?.heightOpacity)&&heightView.heightOpacity>=0&&heightView.heightOpacity<=1)
         state.heightView.heightOpacity=heightView.heightOpacity;
-    if(['directional','ground-anchored','ground-anchored-walk'].includes(heightView?.heightAlgorithm))state.heightView.heightAlgorithm=heightView.heightAlgorithm;
+    // Retired ground-anchored previews migrate to the walk variant. Preserve an
+    // explicitly remembered directional selection; new workspaces default to walk.
+    state.heightView.heightAlgorithm=heightView?.heightAlgorithm==='directional'?'directional':'ground-anchored-walk';
     for(const name of ['light','dark']) {
         const saved=raw?.worlds?.[name],at={};
         if(saved?.view&&[saved.view.x,saved.view.y,saved.view.scale].every(Number.isFinite)&&saved.view.scale>=.03&&saved.view.scale<=16)
@@ -158,8 +160,8 @@ function restoreWorldView(){
     else fitWorld();
     worldWorkspace.world=worldName;saveWorldWorkspace();
 }
-async function loadWorld(){let token=++worldLoading;wi.textContent='Loading world…';try{if(!worldManifest){let r=await fetch('/api/world');worldManifest=await r.json();if(!r.ok)throw Error(worldManifest.error)}let name=document.getElementById('worldChoice').value;let [buffer,image]=await Promise.all([fetch('/world/'+name+'.bin').then(r=>{if(!r.ok)throw Error('Placement grid unavailable');return r.arrayBuffer()}),new Promise((resolve,reject)=>{let im=new Image();im.onload=()=>resolve(im);im.onerror=()=>reject(Error('World image unavailable'));im.src='/world/'+name+'.png'})]);if(token!==worldLoading)return;worldName=name;worldGrid=new DataView(buffer);worldImage=image;worldCell=null;worldSelection.clear();worldLocationMode=false;wi.textContent='Click any 8×8 cell to inspect its placement and edit shared metadata.';document.getElementById('worldLimit').textContent=worldManifest.limitations;restoreWorldView()}catch(e){wi.textContent='World map unavailable: '+e.message}}
-switcher.onclick=()=>{worldActive=!worldActive;worldWorkspace.tab=worldActive?'world':'grid';saveWorldWorkspace();grid.style.display=worldActive?'none':'';worldPane.style.display=worldActive?'flex':'none';document.getElementById('worldHeightSidebar').style.display=worldActive?'block':'none';switcher.textContent=worldActive?'Tile grid':'World map';window.updateReviewSelection?.();if(worldActive){if(worldGrid)drawWorld();else loadWorld()}};
+async function loadWorld(){let token=++worldLoading;wi.textContent='Loading world…';if(worldActive)clearTileDetail('Select map cells to edit shared metadata.');try{if(!worldManifest){let r=await fetch('/api/world');worldManifest=await r.json();if(!r.ok)throw Error(worldManifest.error)}let name=document.getElementById('worldChoice').value;let [buffer,image]=await Promise.all([fetch('/world/'+name+'.bin').then(r=>{if(!r.ok)throw Error('Placement grid unavailable');return r.arrayBuffer()}),new Promise((resolve,reject)=>{let im=new Image();im.onload=()=>resolve(im);im.onerror=()=>reject(Error('World image unavailable'));im.src='/world/'+name+'.png'})]);if(token!==worldLoading)return;worldName=name;worldGrid=new DataView(buffer);worldImage=image;worldCell=null;worldSelection.clear();worldLocationMode=false;wi.textContent='Click any 8×8 cell to inspect its placement and edit shared metadata.';document.getElementById('worldLimit').textContent=worldManifest.limitations;restoreWorldView()}catch(e){wi.textContent='World map unavailable: '+e.message}}
+switcher.onclick=()=>{worldActive=!worldActive;worldWorkspace.tab=worldActive?'world':'grid';saveWorldWorkspace();grid.style.display=worldActive?'none':'';worldPane.style.display=worldActive?'flex':'none';document.getElementById('worldHeightSidebar').style.display=worldActive?'block':'none';switcher.textContent=worldActive?'Tile grid':'World map';window.updateReviewSelection?.();if(worldActive){if(worldGrid)void showWorldSelection();else void loadWorld()}else showGridSelection();};
 document.getElementById('worldChoice').onchange=async()=>{
     window.updateReviewSelection?.();
     try { await window.experimentalHeightUI?.selectionChanging(); }
@@ -302,14 +304,15 @@ async function filterWorldSelectionBox(a,b,mode) {
     finally{worldSelecting=false;}
 }
 async function showWorldSelection() {
+        if(!worldActive)return;
         window.experimentalHeightUI?.selectionChanged();
-        if(!worldCell){selected=null;detailData=null;detail.replaceChildren();wi.textContent='No locations selected.';drawWorld();return;}
+        if(!worldCell){clearTileDetail('Select map cells to edit shared metadata.');wi.textContent='No locations selected.';drawWorld();return;}
         const cell=worldRecord(worldCell.x,worldCell.y),key=worldManifest.content_ids[cell.id],target=worldTarget(key);
         const count=target?target.aliases.reduce((sum,a)=>sum+(worldManifest.counts[worldName][a]||0),0):0;
         wi.textContent=worldLocationMode?`${worldSelection.size} exact selected locations · Offsets/baking affect only these locations. Role and weight edits still affect all copies of their artwork. Use box drag modes to keep/remove locations; Cmd+Option-drag to toggle.`:
             `${worldName} cell (${worldCell.x}, ${worldCell.y}) · content_id ${key||'unresolved'} · ${count} placements share these semantics. Cmd-click to add/remove locations.`;
         if(target)await select(target.content_id,{world:worldName,x:worldCell.x,y:worldCell.y});
-        else {selected=null;detailData=null;detail.replaceChildren();wi.textContent+=' No editable catalog entry for this cell.';}
+        else {clearTileDetail('No editable catalog entry for this cell.');renderSharedMetadata(detail);wi.textContent+=' No editable catalog entry for this cell.';}
         drawWorld();
 }
 new ResizeObserver(drawWorld).observe(vp);

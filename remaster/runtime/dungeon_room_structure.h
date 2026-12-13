@@ -30,7 +30,7 @@ struct RemasterDungeonRoomStructure {
 	uint64_t rom=0,session=0;
 	RemasterDungeonRoomSeed seed;
 	RemasterDungeonIngress ingress;
-	RemasterDungeonFloorContext::EntrySupport entry;
+	RemasterDungeonFloorContext::EntrySupport entry,bg1Entry;
 	std::array<RemasterDungeonFloorContext::Stair,32> stairs;
 	uint8_t stairCount=0;
 	bool stairsAttested=false;
@@ -49,7 +49,7 @@ struct RemasterDungeonRoomStructure {
 			const auto &m=*maps[bg];const auto &t=tiles[bg][i];auto &out=cells[bg][i];
 			const auto *w=c.constructedMaps+(bg?0:8192)+2*i;
 			out.initialHash=t.tileHash;out.initialWord=w[0]|w[1]<<8;out.role=t.surface;
-			out.attachment=m.offsets[i];
+			out.attachment=m.unresolvedDoorPlacement(i)?255:m.offsets[i];
 			if(t.structuralReplacement) {
 				out.underlayHash=t.structuralReplacement->tileHash;
 				out.underlayPlanes=t.replacementPlaneMask;
@@ -63,25 +63,29 @@ struct RemasterDungeonRoomStructure {
 			}
 			for(int p=0;p<2;++p) {
 				const auto &d=m.roomDiagnostics->cells[p*4096+i];
-				auto assign=[&](Datum &dest,int32_t base,bool empty) {
+				auto assign=[&](Datum &dest,int32_t base,bool empty,bool missingRoomDatum) {
 					if(d.heightConflict)dest={255,d.floorId,Status::Conflict};
+					else if(missingRoomDatum && !empty)dest={255,d.floorId,Status::UnresolvedRoomDatum};
 					else if(base!=255)dest={base,d.floorId,Status::Solved};
 					else if(empty)dest.status=Status::NonGeometric;
 				};
 				const uint8_t attr=attributes[p*4096+i];
 				// USA exact pit attribute: it is not an opaque ground plane.
 				const bool pit=attr==0x20 && !(out.underlayPlanes&(1<<p));
-				assign(out.floor[p],pit?255:m.planeOffsets[p][i],pit);
+				assign(out.floor[p],pit?255:m.planeOffsets[p][i],pit,m.unresolvedDoorFloor(p,i));
 				if(bg==1) {
 					actor.floor[p][i]=out.floor[p];
 					const int owner=m.actorThresholdOwners[p][i],base=m.actorThresholdBases[p][i];
 					if(owner==-2)actor.threshold[p][i]={255,owner,Status::Conflict};
+					else if(m.unresolvedDoorThresholds && (*m.unresolvedDoorThresholds)[p][i])
+						actor.threshold[p][i]={255,owner,Status::UnresolvedRoomDatum};
 					else if(owner>=0 && base!=255)actor.threshold[p][i]={base,owner,Status::Solved};
 				}
 				const auto visibleFloor=(t.surface==RemasterDungeonFloorContext::Surface::Floor || t.diagnosticAuthoredFloor) &&
 					!t.structuralReplacement && !m.producerObstacle[i];
-				const int32_t surface=!t.opaqueMask?255:visibleFloor?m.planeOffsets[p][i]:m.structuralPlaneOffsets[p][i];
-				assign(out.surface[p],surface,!t.opaqueMask);
+				const bool placed=visibleFloor && m.hasProvenPlacementFloor(i,p);
+				const int32_t surface=!t.opaqueMask?255:visibleFloor?(placed?m.offsets[i]:m.planeOffsets[p][i]):m.structuralPlaneOffsets[p][i];
+				assign(out.surface[p],surface,!t.opaqueMask,visibleFloor?(m.unresolvedDoorFloor(p,i) && !placed):m.unresolvedDoorSurface(p,i));
 			}
 		}
 	}

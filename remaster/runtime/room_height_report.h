@@ -26,7 +26,12 @@ inline std::string S9xRemasterRoomHeightReport(const RemasterRoomHeightTrace::Tr
 		<<",\"fallbackRise\":"<<int(profile.upperFloorHeight)
 		<<",\"wallScope\":"<<(trace.wallsRan?(trace.completeRoomProjection?2:1):0)
 		<<",\"reviewMapActive\":"<<reviewMapActive<<",\"truncated\":"<<trace.truncated;
+	out<<",\"physicalHistory\":\""<<(structure?"retained":"traced")<<'"';
 	if(structure)out<<",\"datumScope\":\"initial completed-room immutable BG and gameplay planes\"";
+	out<<",\"doorSeeds\":";
+	S9xRemasterWriteDungeonDoorSeeds(out,map2.reachability?&map2.reachability->doorSeeds:nullptr);
+	out<<",\"unresolvedDoorRoomDatumsByBg\":[";S9xRemasterWriteDoorRelativeDatums(out,map1);
+	out<<',';S9xRemasterWriteDoorRelativeDatums(out,map2);out<<']';
 	out<<",\"outOfBoundsDatum\":{\"status\":\""<<S9xRemasterVisualClaimName(boundary.status)
 		<<"\",\"placements\":"<<boundary.sheets<<",\"eligibleWalls\":"<<boundary.walls<<",\"offset\":";
 	if(boundary.status==RemasterVisualClaimStatus::Solved)out<<boundary.base;else out<<"null";
@@ -41,8 +46,8 @@ inline std::string S9xRemasterRoomHeightReport(const RemasterRoomHeightTrace::Tr
 		out<<']';
 	}
 	if(const auto &reach=structure?c.reachability:map2.reachability) {
-		out<<",\"reachability\":{\"scope\":\"Runtime cardinal model: Link and "<<reach->doors
-			<<" doorway starts, "<<reach->usedStairArcs<<'/'<<reach->stairArcs<<" directed stair transitions used. "
+		out<<",\"reachability\":{\"scope\":\"Cardinal support model on current collision: Link and "<<reach->doors
+			<<" independent door interior starts, "<<reach->usedStairArcs<<'/'<<reach->stairArcs<<" directed stair transitions used. "
 			<<(reach->qualified?"Other special movement is not modeled.":"Some room transitions are unmodeled; existing support votes may be retained.")
 			<<"\",\"bodyCells\":[";
 		for(int p=0;p<2;p++) {
@@ -142,7 +147,7 @@ inline std::string S9xRemasterRoomHeightReport(const RemasterRoomHeightTrace::Tr
 				const auto &px=f.scenePixels[(bg*512+cell/64*8+y)*512+cell%64*8+x];
 				if(!px.instanceId || px.tilePixel>=64 || !ink[px.tilePixel])continue;
 				const auto &i=f.tileInstances[px.instanceId-1];const auto &local=scene->local[px.instanceId-1];
-				if(local.hasHeight && (local.role!=RemasterTileRole::OutOfBounds || i.visualClaim.published))heights[y*8+x]=i.heightOffset+local.height[px.tilePixel];
+				if(local.hasHeight && (local.role!=RemasterTileRole::OutOfBounds || i.hasAuthoredRoomBase || i.visualClaim.published))heights[y*8+x]=i.heightOffset+local.height[px.tilePixel];
 				else if(i.supportedFloorBase!=255)heights[y*8+x]=i.supportedFloorBase;
 				if(local.hasNormals) {
 					const auto *n=local.normals.data()+px.tilePixel*3;
@@ -164,6 +169,14 @@ inline std::string S9xRemasterRoomHeightReport(const RemasterRoomHeightTrace::Tr
 		out<<']';
 	}
 	out<<']';
+	if(map1.authoredRoomOffsets || map2.authoredRoomOffsets) {
+		out<<",\"authoredRoomBases\":[";bool first=true;
+		for(int bg=0;bg<2;++bg)for(int i=0;i<4096;++i)if(maps[bg]->hasAuthoredRoomOffset(i)) {
+			if(!first)out<<',';first=false;
+			out<<'['<<bg<<','<<i%64<<','<<i/64<<','<<maps[bg]->offsets[i]<<']';
+		}
+		out<<']';
+	}
 	if(structure) {
 		// Additive BG/cell inventory; the legacy tiles are live publication.
 		// Each tuple is status, signed base or null, initial support owner.

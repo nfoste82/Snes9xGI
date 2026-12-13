@@ -9,7 +9,8 @@ assert hashlib.sha256((a.engine/'zelda3.sfc').read_bytes()).hexdigest()=='66871d
 flags=subprocess.check_output(['sdl2-config','--cflags'],text=True).split()
 libs=subprocess.check_output(['sdl2-config','--libs'],text=True).split()
 obj=a.output/'route-adapter.o';binary=a.output/'route-renderer'
-subprocess.run(['clang','-O2','-std=gnu11','-DSYSTEM_VOLUME_MIXER_AVAILABLE=0','-I',str(a.engine),*flags,'-c','remaster/tools/ALttP/alttp_room_preview_adapter.c','-o',str(obj)],check=True)
+adapter=Path(__file__).with_name('linked_room_preview_adapter.c').resolve()
+subprocess.run(['clang','-O2','-std=gnu11','-DSYSTEM_VOLUME_MIXER_AVAILABLE=0','-I',str(a.engine),*flags,'-c',str(adapter),'-o',str(obj)],check=True)
 objects=[v for v in (a.engine/'src').glob('*.o') if v.name!='main.o']+list((a.engine/'snes').glob('*.o'))+[a.engine/'third_party/gl_core/gl_core_3_1.o',a.engine/'third_party/opus-1.3.1-stripped/opus_decoder_amalgam.o',obj]
 subprocess.run(['clang',*map(str,objects),*libs,'-lm','-o',str(binary)],check=True)
 print(binary)

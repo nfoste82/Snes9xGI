@@ -160,7 +160,8 @@ def build(source: Path, rom: Path, output: Path, python: str, pythonpath: str | 
     subprocess.run(["clang", *cflags, "-c", "src/dungeon.c", "-o", "src/dungeon.o"],
                    cwd=output, check=True)
 
-    adapter = Path(__file__).with_name("alttp_room_preview_adapter.c").resolve()
+    # Repository source, not an ignored workstation-local adapter override.
+    adapter = Path(__file__).with_name("linked_room_preview_adapter.c").resolve()
     subprocess.run(["clang", *cflags, "-I", str(output), "-c", str(adapter),
                     "-o", str(output / "room_adapter.o")], cwd=output, check=True)
     objects = ([file for file in (output / "src").glob("*.o") if file.name != "main.o"] +

@@ -165,6 +165,13 @@
       "context_dependent": false,
       "note": ""
     },
+    "v1:4bpp:017ad4f2d2fb252b": {
+      "role": "floor",
+      "normals": [],
+      "context_dependent": false,
+      "note": "",
+      "water": false
+    },
     "v1:4bpp:017d04594c51ef9f": {
       "role": "obstacle",
       "normals": [],
@@ -311,6 +318,13 @@
       "note": "",
       "water": false
     },
+    "v1:4bpp:02cbc8a8776e0b94": {
+      "role": "floor",
+      "normals": [],
+      "context_dependent": false,
+      "note": "",
+      "water": false
+    },
     "v1:4bpp:02d84f11d7a3d427": {
       "role": "obstacle",
       "normals": [],
@@ -393,6 +407,14 @@
       "context_dependent": true,
       "note": "Kakariko experimental house: roof fastener cap, roof fastener rim, roof raised top. Geometry is location-bound; metadata is shared per tile ID. No automatic outdoor support solving is claimed."
     },
+    "v1:4bpp:038eef815b31cbd2": {
+      "role": "wall",
+      "normals": [
+        "east"
+      ],
+      "context_dependent": false,
+      "note": ""
+    },
     "v1:4bpp:03a018b84431313e": {
       "role": "obstacle",
       "normals": [],
@@ -411,6 +433,12 @@
       "normals": [
         "south"
       ],
+      "context_dependent": false,
+      "note": ""
+    },
+    "v1:4bpp:03c50e4b31f571ae": {
+      "role": "obstacle",
+      "normals": [],
       "context_dependent": false,
       "note": ""
     },
@@ -2408,12 +2436,26 @@
       "note": "",
       "water": false
     },
+    "v1:4bpp:1b400ea2cf44456e": {
+      "role": "obstacle",
+      "normals": [],
+      "context_dependent": false,
+      "note": ""
+    },
     "v1:4bpp:1b4156daf3e82665": {
       "role": "floor",
       "normals": [],
       "context_dependent": false,
       "note": "",
       "water": true
+    },
+    "v1:4bpp:1b4a2f274cce1e22": {
+      "role": "wall",
+      "normals": [
+        "east"
+      ],
+      "context_dependent": false,
+      "note": ""
     },
     "v1:4bpp:1b4c60783261403a": {
       "role": "wall",
@@ -2496,6 +2538,13 @@
       ],
       "context_dependent": false,
       "note": ""
+    },
+    "v1:4bpp:1bf61a84b8f8cfb3": {
+      "role": "floor",
+      "normals": [],
+      "context_dependent": false,
+      "note": "",
+      "water": false
     },
     "v1:4bpp:1bf7dc4b12c5cbad": {
       "role": "obstacle",
@@ -2875,6 +2924,14 @@
       "role": "wall",
       "normals": [
         "south"
+      ],
+      "context_dependent": false,
+      "note": ""
+    },
+    "v1:4bpp:2112d7ca4cc7ae7a": {
+      "role": "wall",
+      "normals": [
+        "east"
       ],
       "context_dependent": false,
       "note": ""
@@ -3534,6 +3591,12 @@
       "doorframe_mask": "ffffffffffffffff",
       "doorway_support": false
     },
+    "v1:4bpp:281aa0a02a621188": {
+      "role": "obstacle",
+      "normals": [],
+      "context_dependent": false,
+      "note": ""
+    },
     "v1:4bpp:285bf829e919cce3": {
       "role": "obstacle",
       "normals": [],
@@ -3852,6 +3915,12 @@
       "context_dependent": false,
       "note": ""
     },
+    "v1:4bpp:2c62b0af9c09e05f": {
+      "role": "obstacle",
+      "normals": [],
+      "context_dependent": false,
+      "note": ""
+    },
     "v1:4bpp:2c745639e08501f6": {
       "role": "wall_corner",
       "normals": [
@@ -4121,6 +4190,13 @@
       "context_dependent": false,
       "note": "",
       "doorway_support": false
+    },
+    "v1:4bpp:2f1867846602d7d5": {
+      "role": "floor",
+      "normals": [],
+      "context_dependent": false,
+      "note": "",
+      "water": false
     },
     "v1:4bpp:2f35350bdeb423a4": {
       "role": "other",
@@ -4563,7 +4639,9 @@
     },
     "v1:4bpp:340a4407d6533bc1": {
       "role": "doorway",
-      "normals": [],
+      "normals": [
+        "east"
+      ],
       "context_dependent": false,
       "note": "",
       "doorframe_mask": "0000ffffffffffff",
@@ -5333,6 +5411,13 @@
       "context_dependent": false,
       "note": ""
     },
+    "v1:4bpp:3cb85a820e19d0d4": {
+      "role": "floor",
+      "normals": [],
+      "context_dependent": false,
+      "note": "",
+      "water": false
+    },
     "v1:4bpp:3cd256bdd6c10500": {
       "role": "other",
       "normals": [],
@@ -5610,6 +5695,14 @@
       "role": "wall",
       "normals": [
         "west"
+      ],
+      "context_dependent": false,
+      "note": ""
+    },
+    "v1:4bpp:3fac7278edc213a8": {
+      "role": "wall",
+      "normals": [
+        "east"
       ],
       "context_dependent": false,
       "note": ""
@@ -6377,7 +6470,9 @@
     },
     "v1:4bpp:482a1674f4994ba7": {
       "role": "doorway",
-      "normals": [],
+      "normals": [
+        "south"
+      ],
       "context_dependent": false,
       "note": "",
       "doorframe_mask": "3f3f3f3f3f3f3f3f",
@@ -6419,6 +6514,15 @@
       ],
       "context_dependent": false,
       "note": ""
+    },
+    "v1:4bpp:48a605137c750fa3": {
+      "role": "doorway",
+      "normals": [
+        "south"
+      ],
+      "context_dependent": false,
+      "note": "",
+      "doorway_support": false
     },
     "v1:4bpp:48b5dbc6dc762015": {
       "role": "obstacle",
@@ -6707,6 +6811,15 @@
       "context_dependent": false,
       "note": ""
     },
+    "v1:4bpp:4bead096df9ca3c6": {
+      "role": "doorway",
+      "normals": [
+        "south"
+      ],
+      "context_dependent": false,
+      "note": "",
+      "doorway_support": false
+    },
     "v1:4bpp:4bff41902a8880f3": {
       "role": "obstacle",
       "normals": [],
@@ -6895,6 +7008,13 @@
       "context_dependent": false,
       "note": ""
     },
+    "v1:4bpp:4e6028ed5988c121": {
+      "role": "floor",
+      "normals": [],
+      "context_dependent": false,
+      "note": "",
+      "water": false
+    },
     "v1:4bpp:4e7609d3c1554219": {
       "role": "floor",
       "normals": [],
@@ -6984,6 +7104,12 @@
       "context_dependent": false,
       "note": ""
     },
+    "v1:4bpp:4fddb9e4f2b7e680": {
+      "role": "obstacle",
+      "normals": [],
+      "context_dependent": false,
+      "note": ""
+    },
     "v1:4bpp:4fe0c11ba159dd7f": {
       "role": "wall",
       "normals": [
@@ -7062,6 +7188,14 @@
       "context_dependent": false,
       "note": "",
       "doorway_support": false
+    },
+    "v1:4bpp:508b9fcf7769420b": {
+      "role": "wall",
+      "normals": [
+        "south"
+      ],
+      "context_dependent": false,
+      "note": ""
     },
     "v1:4bpp:50a82c6ea612ba7c": {
       "role": "obstacle",
@@ -7290,6 +7424,16 @@
       "normals": [],
       "context_dependent": false,
       "note": ""
+    },
+    "v1:4bpp:52f003b16d0292b5": {
+      "role": "doorway",
+      "normals": [
+        "south"
+      ],
+      "context_dependent": false,
+      "note": "",
+      "doorframe_mask": "ffffffffffffffff",
+      "doorway_support": false
     },
     "v1:4bpp:532f4488f94fcc5a": {
       "role": "wall",
@@ -7582,6 +7726,12 @@
       "note": ""
     },
     "v1:4bpp:565a09168986f93e": {
+      "role": "obstacle",
+      "normals": [],
+      "context_dependent": false,
+      "note": ""
+    },
+    "v1:4bpp:565a6a3f7f408e9a": {
       "role": "obstacle",
       "normals": [],
       "context_dependent": false,
@@ -8145,6 +8295,13 @@
       "note": "",
       "water": false
     },
+    "v1:4bpp:5e5924328ce2c54b": {
+      "role": "floor",
+      "normals": [],
+      "context_dependent": false,
+      "note": "",
+      "water": false
+    },
     "v1:4bpp:5e7fe6c5458ac9fa": {
       "role": "wall",
       "normals": [
@@ -8641,6 +8798,13 @@
       "context_dependent": false,
       "note": ""
     },
+    "v1:4bpp:64d20e0c575cc032": {
+      "role": "floor",
+      "normals": [],
+      "context_dependent": false,
+      "note": "",
+      "water": false
+    },
     "v1:4bpp:64daa9c9f0e46711": {
       "role": "wall",
       "normals": [
@@ -8926,6 +9090,15 @@
       "note": "",
       "water": false
     },
+    "v1:4bpp:687e7329646eb488": {
+      "role": "doorway",
+      "normals": [
+        "south"
+      ],
+      "context_dependent": false,
+      "note": "",
+      "doorway_support": false
+    },
     "v1:4bpp:688403e7266bdd5d": {
       "role": "obstacle",
       "normals": [],
@@ -9096,6 +9269,13 @@
       "context_dependent": false,
       "note": ""
     },
+    "v1:4bpp:6a74b67d4c46c043": {
+      "role": "floor",
+      "normals": [],
+      "context_dependent": false,
+      "note": "",
+      "water": false
+    },
     "v1:4bpp:6a7c202e65189180": {
       "role": "floor",
       "normals": [],
@@ -9214,6 +9394,13 @@
       ],
       "context_dependent": false,
       "note": ""
+    },
+    "v1:4bpp:6c3038796a787662": {
+      "role": "floor",
+      "normals": [],
+      "context_dependent": false,
+      "note": "",
+      "water": false
     },
     "v1:4bpp:6c334d79f787a52c": {
       "role": "wall",
@@ -9444,6 +9631,14 @@
     "v1:4bpp:6e93e9433a10b31a": {
       "role": "obstacle",
       "normals": [],
+      "context_dependent": false,
+      "note": ""
+    },
+    "v1:4bpp:6e9f2df0f186afc2": {
+      "role": "wall",
+      "normals": [
+        "east"
+      ],
       "context_dependent": false,
       "note": ""
     },
@@ -10118,6 +10313,15 @@
       "context_dependent": false,
       "note": ""
     },
+    "v1:4bpp:767e62cf074afc06": {
+      "role": "doorway",
+      "normals": [
+        "south"
+      ],
+      "context_dependent": false,
+      "note": "",
+      "doorway_support": false
+    },
     "v1:4bpp:76940dc18242efa3": {
       "role": "wall",
       "normals": [
@@ -10315,6 +10519,15 @@
       "normals": [],
       "context_dependent": false,
       "note": ""
+    },
+    "v1:4bpp:792d1f5cb6b6f3f3": {
+      "role": "doorway",
+      "normals": [
+        "south"
+      ],
+      "context_dependent": false,
+      "note": "",
+      "doorway_support": false
     },
     "v1:4bpp:794ee6bd5b6545a0": {
       "role": "obstacle",
@@ -10905,6 +11118,12 @@
       "note": "",
       "water": false
     },
+    "v1:4bpp:81068552b9b9983b": {
+      "role": "obstacle",
+      "normals": [],
+      "context_dependent": false,
+      "note": ""
+    },
     "v1:4bpp:810d672fdabc4677": {
       "role": "obstacle",
       "normals": [],
@@ -11067,6 +11286,13 @@
       "note": "",
       "water": true
     },
+    "v1:4bpp:82feee5afac2bc8d": {
+      "role": "floor",
+      "normals": [],
+      "context_dependent": false,
+      "note": "",
+      "water": false
+    },
     "v1:4bpp:830a582d91ee37b9": {
       "role": "obstacle",
       "normals": [],
@@ -11090,6 +11316,15 @@
       "normals": [],
       "context_dependent": false,
       "note": ""
+    },
+    "v1:4bpp:8333adb56a0d7188": {
+      "role": "doorway",
+      "normals": [
+        "south"
+      ],
+      "context_dependent": false,
+      "note": "",
+      "doorway_support": false
     },
     "v1:4bpp:833d6d68ba42b851": {
       "role": "floor",
@@ -11306,6 +11541,12 @@
       "context_dependent": false,
       "note": "",
       "water": false
+    },
+    "v1:4bpp:861009e625122be5": {
+      "role": "obstacle",
+      "normals": [],
+      "context_dependent": false,
+      "note": ""
     },
     "v1:4bpp:8631b9c75c5e94e5": {
       "role": "wall",
@@ -11770,6 +12011,14 @@
       "context_dependent": false,
       "note": ""
     },
+    "v1:4bpp:8b89a0b990e5292a": {
+      "role": "wall",
+      "normals": [
+        "east"
+      ],
+      "context_dependent": false,
+      "note": ""
+    },
     "v1:4bpp:8b94c94fc3fa83d0": {
       "role": "obstacle",
       "normals": [],
@@ -11859,6 +12108,13 @@
       "note": "",
       "water": false
     },
+    "v1:4bpp:8cbf28ee676c7feb": {
+      "role": "floor",
+      "normals": [],
+      "context_dependent": false,
+      "note": "",
+      "water": false
+    },
     "v1:4bpp:8cc25a713dcd436b": {
       "role": "floor",
       "normals": [],
@@ -11919,6 +12175,19 @@
       "context_dependent": false,
       "note": ""
     },
+    "v1:4bpp:8d7af605e594d24b": {
+      "role": "obstacle",
+      "normals": [],
+      "context_dependent": false,
+      "note": ""
+    },
+    "v1:4bpp:8d8cdeb98064dc41": {
+      "role": "floor",
+      "normals": [],
+      "context_dependent": false,
+      "note": "",
+      "water": false
+    },
     "v1:4bpp:8d9c1c9d632a88a1": {
       "role": "obstacle",
       "normals": [],
@@ -11946,6 +12215,13 @@
       "context_dependent": false,
       "note": ""
     },
+    "v1:4bpp:8ddfe212644ca624": {
+      "role": "floor",
+      "normals": [],
+      "context_dependent": false,
+      "note": "",
+      "water": false
+    },
     "v1:4bpp:8df5e951820018d5": {
       "role": "obstacle",
       "normals": [],
@@ -11961,6 +12237,13 @@
       "context_dependent": false,
       "note": "",
       "corner_type": "outside"
+    },
+    "v1:4bpp:8e1bc872dc118589": {
+      "role": "floor",
+      "normals": [],
+      "context_dependent": false,
+      "note": "",
+      "water": false
     },
     "v1:4bpp:8e24e0f0b1bd25f7": {
       "role": "floor",
@@ -12115,6 +12398,17 @@
       "note": "",
       "water": false
     },
+    "v1:4bpp:8fa90d267e5b2347": {
+      "role": "doorway",
+      "normals": [
+        "south"
+      ],
+      "context_dependent": false,
+      "note": "",
+      "doorframe_mask": "3f3f3f3f3f3f3f3f",
+      "doorway_support": true,
+      "doorway_support_direction": "south"
+    },
     "v1:4bpp:8fc3bdc80b8313b6": {
       "role": "obstacle",
       "normals": [],
@@ -12146,6 +12440,13 @@
       "normals": [],
       "context_dependent": false,
       "note": ""
+    },
+    "v1:4bpp:9009dfda36612af9": {
+      "role": "floor",
+      "normals": [],
+      "context_dependent": false,
+      "note": "",
+      "water": false
     },
     "v1:4bpp:902d1b322a68bb61": {
       "role": "floor",
@@ -12411,6 +12712,17 @@
       ],
       "context_dependent": false,
       "note": "Kakariko experimental house: front wall, window recessed opening, window trim. Geometry is location-bound; metadata is shared per tile ID. No automatic outdoor support solving is claimed."
+    },
+    "v1:4bpp:93500387089c75f1": {
+      "role": "doorway",
+      "normals": [
+        "east"
+      ],
+      "context_dependent": false,
+      "note": "",
+      "doorframe_mask": "0000ffffffffffff",
+      "doorway_support": true,
+      "doorway_support_direction": "east"
     },
     "v1:4bpp:93649a0edd76806f": {
       "role": "wall",
@@ -13323,7 +13635,9 @@
     },
     "v1:4bpp:9e757414854d83b5": {
       "role": "doorway",
-      "normals": [],
+      "normals": [
+        "south"
+      ],
       "context_dependent": false,
       "note": "",
       "doorframe_mask": "ffffffffffffffff",
@@ -13346,7 +13660,9 @@
     },
     "v1:4bpp:9eb947628ab00ab3": {
       "role": "doorway",
-      "normals": [],
+      "normals": [
+        "south"
+      ],
       "context_dependent": false,
       "note": "",
       "doorframe_mask": "3f3f3f3f3f3f3f3f",
@@ -13524,12 +13840,25 @@
       "context_dependent": false,
       "note": ""
     },
+    "v1:4bpp:a008bc1f5430a553": {
+      "role": "floor",
+      "normals": [],
+      "context_dependent": false,
+      "note": "",
+      "water": false
+    },
     "v1:4bpp:a021d39f7ea1cc33": {
       "role": "floor",
       "normals": [],
       "context_dependent": false,
       "note": "",
       "water": false
+    },
+    "v1:4bpp:a029f0b8b2a7f56e": {
+      "role": "obstacle",
+      "normals": [],
+      "context_dependent": false,
+      "note": ""
     },
     "v1:4bpp:a04364d9c8d40d6f": {
       "role": "obstacle",
@@ -15331,6 +15660,14 @@
       "context_dependent": false,
       "note": ""
     },
+    "v1:4bpp:b59bcf282061f4da": {
+      "role": "wall",
+      "normals": [
+        "east"
+      ],
+      "context_dependent": false,
+      "note": ""
+    },
     "v1:4bpp:b5ae27fa1d3cf791": {
       "role": "obstacle",
       "normals": [],
@@ -15984,6 +16321,13 @@
       ],
       "context_dependent": false,
       "note": ""
+    },
+    "v1:4bpp:bda5382c5d5cd267": {
+      "role": "floor",
+      "normals": [],
+      "context_dependent": false,
+      "note": "",
+      "water": false
     },
     "v1:4bpp:bdeb37e5a839fb97": {
       "role": "wall",
@@ -16768,6 +17112,16 @@
       "note": "",
       "water": false
     },
+    "v1:4bpp:c61a422e4eea5907": {
+      "role": "doorway",
+      "normals": [
+        "south"
+      ],
+      "context_dependent": false,
+      "note": "",
+      "doorframe_mask": "3f3f3f3f1f1f1f1f",
+      "doorway_support": false
+    },
     "v1:4bpp:c62325ad480c64f3": {
       "role": "obstacle",
       "normals": [],
@@ -16825,7 +17179,9 @@
     },
     "v1:4bpp:c6b1ff4ed0392e82": {
       "role": "doorway",
-      "normals": [],
+      "normals": [
+        "south"
+      ],
       "context_dependent": false,
       "note": "",
       "doorframe_mask": "ffffffffffffffff",
@@ -16943,7 +17299,9 @@
     },
     "v1:4bpp:c72c0d2c90678917": {
       "role": "doorway",
-      "normals": [],
+      "normals": [
+        "south"
+      ],
       "context_dependent": false,
       "note": "",
       "doorframe_mask": "3f3f3f3f1f1f1f1f",
@@ -17022,6 +17380,14 @@
       "context_dependent": false,
       "note": ""
     },
+    "v1:4bpp:c849f05f8fb73ea8": {
+      "role": "wall",
+      "normals": [
+        "east"
+      ],
+      "context_dependent": false,
+      "note": ""
+    },
     "v1:4bpp:c85d3d8e287cd2a8": {
       "role": "obstacle",
       "normals": [],
@@ -17033,6 +17399,15 @@
       "normals": [],
       "context_dependent": false,
       "note": ""
+    },
+    "v1:4bpp:c8a8d600552b642a": {
+      "role": "doorway",
+      "normals": [
+        "south"
+      ],
+      "context_dependent": false,
+      "note": "",
+      "doorway_support": false
     },
     "v1:4bpp:c8bd1b7cab0aa8d7": {
       "role": "obstacle",
@@ -17426,6 +17801,12 @@
       "note": ""
     },
     "v1:4bpp:cd0c2c0f682eb4c0": {
+      "role": "obstacle",
+      "normals": [],
+      "context_dependent": false,
+      "note": ""
+    },
+    "v1:4bpp:cd13a6ab82e11d48": {
       "role": "obstacle",
       "normals": [],
       "context_dependent": false,
@@ -18192,6 +18573,13 @@
       "context_dependent": false,
       "note": ""
     },
+    "v1:4bpp:d5e3f435ae5afb54": {
+      "role": "floor",
+      "normals": [],
+      "context_dependent": false,
+      "note": "",
+      "water": false
+    },
     "v1:4bpp:d5e6e49f22142237": {
       "role": "wall",
       "normals": [
@@ -18366,6 +18754,14 @@
     "v1:4bpp:d7af7d54e9e643ac": {
       "role": "obstacle",
       "normals": [],
+      "context_dependent": false,
+      "note": ""
+    },
+    "v1:4bpp:d7c71e27ed35f9e8": {
+      "role": "wall",
+      "normals": [
+        "east"
+      ],
       "context_dependent": false,
       "note": ""
     },
@@ -18917,6 +19313,15 @@
       "note": "",
       "water": false
     },
+    "v1:4bpp:de5a2a45cbd1548a": {
+      "role": "doorway",
+      "normals": [
+        "south"
+      ],
+      "context_dependent": false,
+      "note": "",
+      "doorway_support": false
+    },
     "v1:4bpp:de7762dc0a7ad335": {
       "role": "obstacle",
       "normals": [],
@@ -18924,6 +19329,12 @@
       "note": ""
     },
     "v1:4bpp:de7807d0b381b035": {
+      "role": "obstacle",
+      "normals": [],
+      "context_dependent": false,
+      "note": ""
+    },
+    "v1:4bpp:de91419abaab875e": {
       "role": "obstacle",
       "normals": [],
       "context_dependent": false,
@@ -18989,6 +19400,14 @@
     "v1:4bpp:df09ced213c7b88d": {
       "role": "obstacle",
       "normals": [],
+      "context_dependent": false,
+      "note": ""
+    },
+    "v1:4bpp:df20072b10f74f8a": {
+      "role": "wall",
+      "normals": [
+        "east"
+      ],
       "context_dependent": false,
       "note": ""
     },
@@ -19175,6 +19594,14 @@
       "role": "wall",
       "normals": [
         "south"
+      ],
+      "context_dependent": false,
+      "note": ""
+    },
+    "v1:4bpp:e18f8049a2b15102": {
+      "role": "wall",
+      "normals": [
+        "east"
       ],
       "context_dependent": false,
       "note": ""
@@ -20087,6 +20514,17 @@
       "note": "",
       "water": false
     },
+    "v1:4bpp:ecc51bcb22e2ba13": {
+      "role": "doorway",
+      "normals": [
+        "south"
+      ],
+      "context_dependent": false,
+      "note": "",
+      "doorframe_mask": "3f3f3f3f3f3f3f3f",
+      "doorway_support": true,
+      "doorway_support_direction": "south"
+    },
     "v1:4bpp:ecc821744a9270bf": {
       "role": "obstacle",
       "normals": [],
@@ -20283,6 +20721,16 @@
       "normals": [],
       "context_dependent": false,
       "note": "",
+      "doorway_support": false
+    },
+    "v1:4bpp:eed3bcc989c04042": {
+      "role": "doorway",
+      "normals": [
+        "south"
+      ],
+      "context_dependent": false,
+      "note": "",
+      "doorframe_mask": "ffffffffffffffff",
       "doorway_support": false
     },
     "v1:4bpp:eed87d90d0b18443": {
@@ -20620,6 +21068,12 @@
       "context_dependent": false,
       "note": "",
       "water": true
+    },
+    "v1:4bpp:f2b02abb9c3fd8d5": {
+      "role": "obstacle",
+      "normals": [],
+      "context_dependent": false,
+      "note": ""
     },
     "v1:4bpp:f2c10df6a75668f8": {
       "role": "doorway",
@@ -21115,6 +21569,14 @@
       "context_dependent": false,
       "note": ""
     },
+    "v1:4bpp:f8aa6ce82b5946bb": {
+      "role": "wall",
+      "normals": [
+        "south"
+      ],
+      "context_dependent": false,
+      "note": ""
+    },
     "v1:4bpp:f8ab6ab5d408d171": {
       "role": "other",
       "normals": [],
@@ -21181,6 +21643,14 @@
     "v1:4bpp:f9b4d5a0267346b1": {
       "role": "obstacle",
       "normals": [],
+      "context_dependent": false,
+      "note": ""
+    },
+    "v1:4bpp:f9b785209db85718": {
+      "role": "wall",
+      "normals": [
+        "east"
+      ],
       "context_dependent": false,
       "note": ""
     },

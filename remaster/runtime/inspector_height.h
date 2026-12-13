@@ -77,11 +77,11 @@ inline RemasterInspectorEffectiveHeight S9xRemasterInspectorEffectiveHeight (
 	const RemasterFrameTileInstance *instance, const std::array<int16_t, 64> *authored)
 {
 	RemasterInspectorEffectiveHeight result;
-	if (!instance) return result;
+	if (!instance || S9xRemasterInstanceGeometryUnresolved(*instance)) return result;
 	result.base = instance->heightOffset;
 	result.placementOverride = instance->hasPlacementHeight;
 	result.local = instance->hasPlacementHeight ? &instance->placementHeight : authored;
-	result.available = result.local || result.base != 0;
+	result.available = result.local || (instance->hasAuthoredRoomBase ? instance->supportedFloorBase!=255 : result.base!=0);
 	return result;
 }
 

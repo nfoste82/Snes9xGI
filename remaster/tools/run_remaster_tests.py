@@ -2,6 +2,7 @@
 """Sequential, fixture-free remaster correctness gate (Python standard library)."""
 
 import argparse
+import contextlib
 import datetime
 import hashlib
 import json
@@ -88,6 +89,7 @@ FULL_EXTRA = (
 	("dungeon_static_wall_order", "Default EndFrame signed two-wall competition, CPU/inspector and stock ownership"),
 	("dungeon_placed_floor_support", "Transformed ROM apron, independent support planes, transparent/overwritten/ambiguous contacts"),
 	("dungeon_ingress", "Closed cardinal door, actual plane, current Link and incomplete evidence"),
+	("dungeon_door_seed", "All actual door interiors in the physical solve: directions, closed/locked/shutter, split planes, exit alias, special trigger and no Link"),
 	("static_room_publication_parity", "Static raster publication across wrapped, partial and changing cameras, exact clone and channel parity"),
 	("dungeon_wall_band", "Complete-room wall bands, offscreen anchors and doorway-interior exclusion"),
 	("dungeon_clipped_fold", "Two ROM-owned clipped corner facings and independent support agreement"),
@@ -129,6 +131,7 @@ FULL_EXTRA = (
     ("paused_capture_lifecycle", "Production paused request/take/completion scheduling, replacement and cancellation interleavings"),
     ("dungeon_wall_obstacle_seam", "Exact authored wall tangent seams to supported assemblies, flips, overwrite and ambiguous/underpass rejection"),
     ("dungeon_wall_floor_contact", "Direct authored wall feet on occupied Floor, transformed relief and independent overlap/ownership rejection"),
+    ("dungeon_low_wall_support", "Signed LOW wall/floor bases, exact dual-BG landings, graphics/cache changes and active-plane/source rejection"),
     ("dungeon_wall_stack", "Complete ROM wall-stack ownership, sculpted tangent edges, special bands, transformations and ambiguity/plane conflicts"),
     ("tile_type_overlay", "Authored metadata colors, unknown tiles, OBJ/HUD ownership and GI view cycle"),
     ("dungeon_oriented_obstacle", "Horizontal footprint support direction and mirrored/V-symmetric ownership"),
@@ -182,6 +185,11 @@ def test_specs(args):
     if args.suite == "full":
         specs += [dict(name=n, source=f"remaster/tests/{n}_test.cpp", description=d,
                        flags=["-I."] if n == "tile_type_overlay" else [], arguments=[], kind="portable") for n, d in FULL_EXTRA]
+        specs.append(dict(name="alttp_room_editor_visual_guard",
+                          source="remaster/tests/alttp_room_editor_visual_guard_probe.cpp",
+                          description="Synthetic editor adapter: conditional masks, identity, doorway and mixed-floor pin guards",
+                          flags=[], arguments=[], kind="portable",
+                          source_inputs=["remaster/tools/ALttP/alttp_editor_room.cpp", "sha256.cpp", "sha256.h"]))
         # Exhaustive 1,536-case full-room classifier: O0 passes but exceeds the
         # 180s process limit (~245s). Keep every case/assertion, as with the
         # optimized small-stack variant below; this does not define NDEBUG or
@@ -252,6 +260,7 @@ def source_snapshot(spec):
     # production code. Include untracked/dirty headers, not just git's HEAD.
     paths = set(ROOT.joinpath("remaster").rglob("*.h"))
     paths.update((ROOT / spec["source"], Path(__file__).resolve()))
+    paths.update(ROOT / p for p in spec.get("source_inputs", ()))
     if spec["arguments"]:
         paths.add(ROOT / PROFILE)
     if spec["kind"] == "metal":
@@ -308,6 +317,114 @@ def write_report(path, report):
     temporary.replace(path)
 
 
+def dependency_snapshot(depfile):
+    """Clang/GCC -MD includes transitive local AND system headers."""
+    text = depfile.read_text().replace("\\\n", " ")
+    dependencies = shlex.split(text.split(":", 1)[1])
+    if not dependencies:
+        raise ValueError("empty compiler dependency file")
+    # Preserve symlink paths: retargeting a header link must invalidate reuse.
+    return {os.path.abspath(ROOT / p): sha256(ROOT / p) for p in dependencies}
+
+
+@contextlib.contextmanager
+def build_lock(path):
+    # Separate invocations may share a cache. Never replace a slot while another
+    # invocation is validating/copying it. Test execution stays outside the lock.
+    import fcntl
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def incremental_compile(command, binary, directory, slot, identity, timeout, env, rebuild=False):
+    start = time.monotonic()
+    manifest = slot / "manifest.json"
+    cached_binary = slot / "test"
+    with build_lock(slot / "build.lock"):
+        if not rebuild:
+            try:
+                saved = json.loads(manifest.read_text())
+                if (saved["identity"] == identity and saved["binary_sha256"] == sha256(cached_binary)
+                        and saved["dependencies"]
+                        and all(sha256(Path(p)) == digest for p, digest in saved["dependencies"].items())):
+                    shutil.copy2(cached_binary, binary)
+                    (directory / "compile.log").write_text(
+                        "Incremental build: reused verified executable\n$ " + shlex.join(command) + "\n")
+                    return {"command": command, "cwd": str(ROOT), "log": str(directory / "compile.log"),
+                            "status": "passed", "returncode": 0, "cache_hit": True,
+                            "seconds": round(time.monotonic() - start, 6)}
+            except (OSError, ValueError, KeyError, TypeError):
+                pass  # Missing, obsolete or corrupt cache: rebuild, never pass stale code.
+        depfile = directory / "dependencies.d"
+        command = command[:-3] + ["-MD", "-MF", str(depfile)] + command[-3:]
+        # Refuse reuse of the previous artifact even if this compilation fails.
+        manifest.unlink(missing_ok=True)
+        compile_started = time.time_ns()
+        result = command_to_log(command, directory / "compile.log", timeout, env)
+        result["cache_hit"] = False
+        if result["status"] == "passed":
+            try:
+                dependencies = dependency_snapshot(depfile)
+                # Headers modified while the compiler was reading them must not
+                # become an apparently valid cache entry. Conservatively reject
+                # files touched after compilation began, including system headers.
+                if any(Path(p).stat().st_mtime_ns >= compile_started for p in dependencies):
+                    raise ValueError("dependency changed during compilation")
+                shutil.copy2(binary, cached_binary.with_suffix(".tmp"))
+                cached_binary.with_suffix(".tmp").replace(cached_binary)
+                write_report(manifest, {"identity": identity, "dependencies": dependencies,
+                                        "binary_sha256": sha256(binary)})
+            except (OSError, ValueError, IndexError) as exc:
+                result["cache_note"] = f"Executable not cached: {exc}"
+        return result
+
+
+def timing_summary(report):
+    """Summarize process wall time, including failed/partial attempts."""
+    groups = {}
+    slowest = []
+    for test in report.get("tests", []):
+        group = groups.setdefault(test.get("kind", "unknown"),
+                                  {"tests": 0, "compile_seconds": 0.0, "run_seconds": 0.0})
+        group["tests"] += 1
+        phases = {phase: test.get(phase, {}).get("seconds", 0.0)
+                  for phase in ("compile", "run")}
+        for phase, seconds in phases.items():
+            group[f"{phase}_seconds"] += seconds
+        slowest.append({"name": test["name"], "status": test["status"],
+                        "compile_seconds": phases["compile"], "run_seconds": phases["run"],
+                        "total_seconds": sum(phases.values())})
+    compile_seconds = sum(g["compile_seconds"] for g in groups.values())
+    run_seconds = sum(g["run_seconds"] for g in groups.values())
+    wall = report.get("seconds")
+    return {"compile_seconds": compile_seconds, "run_seconds": run_seconds,
+            "reused_builds": sum(t.get("compile", {}).get("cache_hit", False) for t in report.get("tests", [])),
+            "overhead_seconds": None if wall is None else wall - compile_seconds - run_seconds,
+            "groups": groups,
+            "slowest": sorted(slowest, key=lambda t: (-t["total_seconds"], t["name"]))}
+
+
+def print_timings(report, top=10):
+    summary = timing_summary(report)
+    print("\nTiming breakdown (seconds; includes failed attempts)")
+    print(f"{'Portion':20} {'Tests':>6} {'Compile':>10} {'Run':>10} {'Total':>10}")
+    for kind, group in sorted(summary["groups"].items()):
+        compile_seconds, run_seconds = group["compile_seconds"], group["run_seconds"]
+        print(f"{kind:20} {group['tests']:6} {compile_seconds:10.2f} {run_seconds:10.2f} {compile_seconds + run_seconds:10.2f}")
+    print(f"Compile: {summary['compile_seconds']:.2f}s; test execution: {summary['run_seconds']:.2f}s")
+    print(f"Incremental executables reused: {summary['reused_builds']}")
+    if summary["overhead_seconds"] is not None:
+        print(f"Runner/setup/reporting overhead: {summary['overhead_seconds']:.2f}s; elapsed: {report['seconds']:.2f}s")
+    print(f"\nSlowest {min(top, len(summary['slowest']))} tests by compile + run time:")
+    print(f"{'Test':42} {'Compile':>10} {'Run':>10} {'Total':>10}  Status")
+    for test in summary["slowest"][:top]:
+        print(f"{test['name']:42} {test['compile_seconds']:10.2f} {test['run_seconds']:10.2f} {test['total_seconds']:10.2f}  {test['status']}")
+    if report.get("counts", {}).get("not_executed", 0) or report.get("status") == "running":
+        print("Partial report: timings cover executed phases only.")
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--suite", choices=("quick", "full"), default="quick")
@@ -320,7 +437,21 @@ def main(argv=None):
     parser.add_argument("--legacy-smoke", action="store_true", help="Also run known-stale remaster_test (not expected-pass)")
     parser.add_argument("--cxx", default=os.environ.get("CXX", "c++"), help="Compiler command (default CXX or c++)")
     parser.add_argument("--timeout", type=int, default=180, help="Seconds per compile or test process (default 180)")
+    parser.add_argument("--timings", type=Path, metavar="RESULTS_JSON",
+                        help="Summarize an existing report without compiling or running tests")
+    parser.add_argument("--top", type=int, default=10, help="Number of slowest tests to show (default 10)")
+    parser.add_argument("--rebuild", action="store_true", help="Force compilation instead of reusing incremental builds")
     args = parser.parse_args(argv)
+    if args.top <= 0:
+        parser.error("--top must be positive")
+    if args.timings:
+        try:
+            existing = json.loads(args.timings.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            parser.error(f"cannot read timing report: {exc}")
+        print(f"{existing.get('status', 'unknown')}: {args.timings}")
+        print_timings(existing, args.top)
+        return 0  # Inspection only; does not turn a failed report into a pass.
     global PROFILE
     if args.profile:
         pinned = args.profile.resolve()
@@ -353,6 +484,7 @@ def main(argv=None):
         for key in ("ASAN_OPTIONS", "UBSAN_OPTIONS"):
             env[key] = env.get(key, "") + ":halt_on_error=1:abort_on_error=1"
     report = {"schema_version": 1, "status": "running", "suite": args.suite,
+              "incremental": not args.rebuild,
               "metal": args.metal, "sanitize": args.sanitize, "legacy_smoke": args.legacy_smoke,
               "started_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
               "root": str(ROOT), "result_directory": str(run),
@@ -395,7 +527,20 @@ def main(argv=None):
             binary = directory / "test"
             flags = BASE_FLAGS + spec["flags"] + (SANITIZER_FLAGS if args.sanitize else [])
             compile_command = compiler + flags + [spec["source"], "-o", str(binary)]
-            result["compile"] = command_to_log(compile_command, directory / "compile.log", args.timeout, env)
+            identity = {"schema": 1, "compiler": compiler, "flags": flags,
+                        "runner_sha256": sha256(Path(__file__)),
+                        "source": spec["source"], "root": str(ROOT),
+                        "compiler_fingerprint": report["compiler"]["executable_sha256"],
+                        "compiler_version": report["compiler"]["version_sha256"],
+                        "platform": platform.platform(),
+                        "environment_sha256": hashlib.sha256(json.dumps(env, sort_keys=True).encode()).hexdigest()}
+            # One retained binary per test/flag variant, not an unbounded cache
+            # of historical source revisions. Unique run copies are disposable.
+            variant = hashlib.sha256(json.dumps([compiler, flags], sort_keys=True).encode()).hexdigest()[:16]
+            slot = args.output.resolve() / ".build-cache" / spec["name"] / variant
+            result["compile"] = incremental_compile(
+                compile_command, binary, directory, slot, identity, args.timeout, env,
+                rebuild=args.rebuild or version["status"] != "passed")
             result["status"] = "compile_failed"
             if result["compile"]["status"] == "passed":
                 result["binary_sha256"] = sha256(binary)
@@ -406,9 +551,14 @@ def main(argv=None):
                 result["source_fingerprint_after"] = after
                 result["status"] = "inputs_changed"
                 result["error"] = "Sources changed during compile/run; rerun on stable inputs"
+                with build_lock(slot / "build.lock"):
+                    (slot / "manifest.json").unlink(missing_ok=True)
         except (OSError, RuntimeError) as exc:
             result["error"] = str(exc)
             (directory / "runner.log").write_text(str(exc) + "\n")
+        finally:
+            # Keep reports/logs/hashes, not another historical executable copy.
+            (directory / "test").unlink(missing_ok=True)
         report["tests"].append(result)
         write_report(report_path, report)
         print(f"  {result['status']}", flush=True)
@@ -428,8 +578,10 @@ def main(argv=None):
     report["status"] = "passed" if (not report["errors"] and report["counts"]["passed"] == len(specs)) else "failed"
     report["seconds"] = round(time.monotonic() - start, 6)
     report["git_status_after"] = git_text("status", "--short")
+    report["timing_summary"] = timing_summary(report)
     write_report(report_path, report)
     print(f"{report['status']}: {report['counts']['passed']}/{len(specs)} tests, {report['seconds']:.2f}s\n{report_path}")
+    print_timings(report, args.top)
     return 0 if report["status"] == "passed" else 1
 
 

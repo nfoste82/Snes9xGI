@@ -20,6 +20,9 @@ struct RemasterLightingFieldCache
 	// including semantic geometry). Separate provenance prevents inventory tools
 	// from counting a proved geometric +Z as human-authored metadata.
 	std::vector<uint8_t> semanticNormals;
+	// Normals view only: original artwork (0), missing local layer (1),
+	// authored effective local layer (255). Not the lighting donor's presence.
+	std::vector<uint8_t> visibleNormalDebug;
 	std::vector<float> height, surface, reflectance, depths, omnidirectional;
 	std::vector<RemasterSurfaceMesh::Sample> samples;
 	// Runtime diagnostics: exact observed per-channel donors, including absence.
@@ -64,7 +67,7 @@ struct RemasterLightingFieldCache
 	static bool instanceEqual(const RemasterFrameTileInstance &a, const RemasterFrameTileInstance &b)
 	{
 		return a.terrainOffset == b.terrainOffset && a.visualClaim == b.visualClaim && a.tileId == b.tileId && a.source == b.source && a.sourceIndex == b.sourceIndex &&
-			a.heightOffset == b.heightOffset && a.supportedFloorBase==b.supportedFloorBase && a.savedPlacementOffsetStatus == b.savedPlacementOffsetStatus &&
+			a.heightOffset == b.heightOffset && a.diagonalBandPhase==b.diagonalBandPhase && a.hasAuthoredRoomBase==b.hasAuthoredRoomBase && a.supportedFloorBase==b.supportedFloorBase && a.savedPlacementOffsetStatus == b.savedPlacementOffsetStatus &&
 			a.savedPlacementOffset == b.savedPlacementOffset && a.hasPlacementHeight == b.hasPlacementHeight &&
 			a.placementHeight == b.placementHeight && a.hFlip == b.hFlip && a.vFlip == b.vFlip &&
 			a.geometryStatus == b.geometryStatus && a.placementTileRole == b.placementTileRole &&
@@ -126,6 +129,7 @@ struct RemasterLightingFieldCache
 			participation.resize(count*2); opposite.resize(count); authoredNormals.resize(count);
 			height.resize(count*2); surface.resize(count*4); reflectance.resize(count*4);
 			semanticNormals.resize(count);
+			visibleNormalDebug.resize(count);
 			depths.resize(count); omnidirectional.resize(count); samples.resize(count); channelSources.resize(count);
 			visualClaims.resize(count);
 		}
@@ -402,12 +406,14 @@ struct RemasterLightingFieldCache
 			mix(h,normalMasks[n]);
 			mix(h,in.visualClaim.mask);mix(h,in.visualClaim.cell);mix(h,in.visualClaim.component);mix(h,in.visualClaim.published);mix(h,unsigned(in.visualClaim.status));
 			mix(h,in.supportedFloorBase);
+			if(in.hasAuthoredRoomBase)mix(h,1);
 			for(char c:in.material)mix(h,c);for(char c:in.assetGroup)mix(h,c);
 			if(in.hasPaletteArtwork)bytesHash(h,in.paletteRgb555);
 			mix(h,in.hasPaletteArtwork);
 			if(const auto *m=instanceMetadata[n]) {
 				mix(h,m->hasHeight);if(m->hasHeight)bytesHash(h,m->height);
 				mix(h,m->hasNormals);if(m->hasNormals)bytesHash(h,m->normalXyz);
+				mix(h,m->normalIsGenerated);
 				mix(h,m->hasOcclusion);if(m->hasOcclusion)bytesHash(h,m->occlusion);
 				mix(h,m->hasEmission);if(m->hasEmission) {bytesHash(h,m->emissionRgba);bytesHash(h,m->emissionColorMask);bytesHash(h,m->emissionDepth);mix(h,m->emissionOmnidirectional);}
 				mix(h,unsigned(m->tileRole));mix(h,m->directLightingOppositeFacing);mix(h,m->normalIgnoreTileTransform);
@@ -435,6 +441,7 @@ struct RemasterLightingFieldCache
 			if(shifting) {
 				#define SF_SWAP(name) oldFields_.name.swap(name); name.resize(oldFields_.name.size())
 				SF_SWAP(occlusion);SF_SWAP(emission);SF_SWAP(participation);SF_SWAP(opposite);SF_SWAP(authoredNormals);SF_SWAP(semanticNormals);
+				SF_SWAP(visibleNormalDebug);
 				SF_SWAP(height);SF_SWAP(surface);SF_SWAP(reflectance);SF_SWAP(depths);SF_SWAP(omnidirectional);SF_SWAP(samples);SF_SWAP(channelSources);SF_SWAP(visualClaims);
 				#undef SF_SWAP
 				oldKeys_.swap(keys_);keys_.resize(count);
@@ -480,6 +487,7 @@ struct RemasterLightingFieldCache
 				if(same && !backdropCandidate) {
 					#define SF_COPY(name,n) std::copy_n(oldFields_.name.begin()+j*(n),n,name.begin()+i*(n))
 					SF_COPY(occlusion,2);SF_COPY(emission,4);SF_COPY(participation,2);SF_COPY(opposite,1);SF_COPY(authoredNormals,1);SF_COPY(semanticNormals,1);
+					SF_COPY(visibleNormalDebug,1);
 					SF_COPY(height,2);SF_COPY(surface,4);SF_COPY(reflectance,4);SF_COPY(depths,1);SF_COPY(omnidirectional,1);SF_COPY(samples,1);SF_COPY(channelSources,1);SF_COPY(visualClaims,1);
 					#undef SF_COPY
 					// Remap diagnostic donors into the current transient instance table.
@@ -556,6 +564,23 @@ struct RemasterLightingFieldCache
 			}
 			channelSources[i]=selection;
 			for(size_t c=0;c<selection.donors.size();c++)visualClaims[i][c]=S9xRemasterPixelVisualClaim(frame,selection.donors[c]);
+			// Even when every lighting donor is unchanged, edits to the visible
+			// occurrence can change its local coverage (e.g. a context clear).
+			visibleNormalDebug[i]=0;
+			const auto &visible=selection.visible;
+			if (!hud && visible.instanceId && visible.instanceId<=frame.tileInstances.size() && visible.tilePixel<64) {
+				const size_t n=visible.instanceId-1;
+				const auto &ink=frame.tileInstances[n];
+				if ((ink.source==RemasterSourceType::Background || ink.source==RemasterSourceType::Object) &&
+					(visible.owner>>16)==((uint32_t(ink.source)<<8)|ink.sourceIndex)) {
+					const auto *vm=instanceMetadata[n];
+					const auto *material=instanceMaterials[n];
+					if (instanceSelectors[n] && !vm->materialSelectors[visible.tilePixel].empty())
+						material=(*instanceSelectors[n])[visible.tilePixel];
+					if (!material || material->surfaceClass!=RemasterSurfaceClass::UserInterface)
+						visibleNormalDebug[i]=vm && vm->hasNormals && !vm->normalIsGenerated ? 255 : 1;
+				}
+			}
 			if (!shifting && !full && !channelsDirty && key == keys_[i] && (!valid || !dirty[pixel.instanceId-1])) continue;
 			keys_[i] = key; updatedCounts[worker]++;
 			occlusion[i*2] = occlusion[i*2+1] = 0;
@@ -607,11 +632,11 @@ struct RemasterLightingFieldCache
 			}
 			const bool unresolved = S9xRemasterInstanceGeometryUnresolved(instance);
 			const bool terminalUnknown = m && m->tileRole==RemasterTileRole::OutOfBounds &&
-				!S9xRemasterPixelVisualClaim(frame,pixel).published;
+				!instance.hasAuthoredRoomBase && !S9xRemasterPixelVisualClaim(frame,pixel).published;
 			// Provisional visible BG ground, never a claim of solved/authored geometry.
 			// Explicit unresolved placements and UI remain absent. A placement base
 			// alone is not relief: use a flat sheet there rather than a prop shell.
-			const bool fallbackGround = !solvedFloor && !unresolved && !terminalUnknown && instance.source == RemasterSourceType::Background &&
+			const bool fallbackGround = !solvedFloor && !instance.hasAuthoredRoomBase && !unresolved && !terminalUnknown && instance.source == RemasterSourceType::Background &&
 				(participation[i*2] != 0 || worldBehindHud) && !(m && m->hasHeight);
 			if (fallbackGround)
 			{
@@ -629,7 +654,8 @@ struct RemasterLightingFieldCache
 			const bool missingSpriteRelief = instance.source == RemasterSourceType::Object &&
 				instance.geometryStatus == RemasterOccurrenceGeometryStatus::Resolved &&
 				instance.placementTileRole == RemasterTileRole::Obstacle && !(m && m->hasHeight);
-			if (!unresolved && !terminalUnknown && !missingSpriteRelief && ((m && m->hasHeight) || instance.heightOffset || instance.terrainOffset.hasHeight || fallbackGround || solvedFloor))
+			const bool missingPinnedRelief=instance.hasAuthoredRoomBase && !solvedFloor && !(m && m->hasHeight);
+			if (!unresolved && !terminalUnknown && !missingSpriteRelief && !missingPinnedRelief && ((m && m->hasHeight) || instance.heightOffset || instance.terrainOffset.hasHeight || fallbackGround || solvedFloor))
 			{
 				const int local = m && m->hasHeight ? m->height[pixel.tilePixel] : 0;
 				height[i*2] = S9xRemasterSignedHeightField(instance.heightOffset, static_cast<int16_t>(local)); height[i*2+1] = 1;
@@ -642,7 +668,7 @@ struct RemasterLightingFieldCache
 				const auto *nm=instanceMetadata[np.instanceId-1];
 				const auto &ni=frame.tileInstances[np.instanceId-1];
 				authoredNormals[i] = 1;
-				semanticNormals[i] = nm->tileRole==RemasterTileRole::OutOfBounds && ni.visualClaim.published && ni.hasPlacementNormals;
+				semanticNormals[i] = nm->normalIsGenerated;
 				float nx = nm->normalXyz[np.tilePixel*3]/127.5f-1, ny = nm->normalXyz[np.tilePixel*3+1]/127.5f-1, nz = nm->normalXyz[np.tilePixel*3+2]/127.5f-1;
 				if (normalMasks[np.instanceId-1] & (UINT64_C(1) << np.tilePixel)) nx = ny = nz = 1;
 				S9xRemasterTransformNormalForTileInstance(ni, nx, ny, nz, nm->normalIgnoreTileTransform);
@@ -653,7 +679,8 @@ struct RemasterLightingFieldCache
 				surface[i*4+2] = length > 0.0001f ? ny/length : 0;
 				surface[i*4+3] = length > 0.0001f ? nz/length : 1;
 			}
-			else if((instance.terrainOffset.hasPixelNormals || instance.terrainOffset.normal!=std::array<float,3>{{0,0,1}}) && !unresolved) {
+			else if(instance.source!=RemasterSourceType::Object &&
+				(instance.terrainOffset.hasPixelNormals || instance.terrainOffset.normal!=std::array<float,3>{{0,0,1}}) && !unresolved) {
 				// Missing local detail uses the ordinary flat support normal, rotated
 				// by terrain; this is not evidence of authored local normal coverage.
 				const auto n=instance.terrainOffset.normalAt(S9xRemasterTerrainPixel(pixel.tilePixel,instance.hFlip,instance.vFlip));
@@ -715,6 +742,7 @@ private:
 	uint64_t stableSerial_=0,stableFrame_=0;
 	struct Fields {
 		std::vector<uint8_t> occlusion,emission,participation,opposite,authoredNormals,semanticNormals;
+		std::vector<uint8_t> visibleNormalDebug;
 		std::vector<float> height,surface,reflectance,depths,omnidirectional;
 		std::vector<RemasterSurfaceMesh::Sample> samples;
 		std::vector<RemasterVisibleChannelSelection> channelSources;

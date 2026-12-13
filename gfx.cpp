@@ -756,6 +756,8 @@ void S9xEndScreenRefresh (void)
 				0xcb, 0x36, 0x1f, 0x73, 0x16, 0x00, 0x9c, 0xfb
 			};
 			RemasterDungeonFloorContext dungeonFloor;
+			RemasterDungeonDepartureInventory departureInventory;
+			const RemasterDungeonDepartureInventory *departureSource=nullptr;
 			static std::unique_ptr<std::array<uint8_t,8192>> completedTransitionAttributes;
 			static uint16_t completedTransitionRoom=0xffff;
 			static uint64_t completedTransitionSession=0;
@@ -867,10 +869,25 @@ void S9xEndScreenRefresh (void)
 						dungeonFloor.hasCompletedTransitionAttributes=true;
 					}
 				}
-				const bool completedDestination=preparingRoom && dungeonFloor.constructionPhase>=loadedPhase &&
+					const bool completedDestination=preparingRoom && dungeonFloor.constructionPhase>=loadedPhase &&
 					(dungeonFloor.hasCompletedTransitionAttributes || dungeonFloor.attributeConstructionState==5);
+				// Both the physical solve and cardinal report need the completed
+				// door inventory (including closed slots), not the last traversal.
 				dungeonFloor.ingress=S9xRemasterExtractDungeonIngress(Memory.RAM,0x20000,dungeonFloor.roomIndex,completedDestination || shutterHandler);
 				S9xRemasterDungeonStairsFromAttributes(dungeonFloor);
+				const auto &transition=S9xRemasterState().transitionSupport;
+				if(dungeonFloor.indoors && dungeonFloor.module==7 && dungeonFloor.submodule==2 &&
+					dungeonFloor.constructionPhase<loadedPhase && transition.valid && !transition.pending) {
+					// A0 may already name the next room, but phase 01 has not
+					// run LoadNextRoom. Read the actual current source inventory;
+					// do not hand these source values to the destination solver.
+					departureInventory.ingress=S9xRemasterExtractDungeonIngress(Memory.RAM,0x20000,dungeonFloor.roomIndex,true);
+					departureInventory.replacements=S9xRemasterExtractDungeonReplacementEvidence(
+						Memory.RAM,0x20000,Memory.ROM,Memory.CalculatedSize,
+						std::any_of(S9xRemasterState().activeProfile.obstacleGroups.begin(),S9xRemasterState().activeProfile.obstacleGroups.end(),
+							[](const auto &g){return g.movable && !g.spriteAssembly;}),transition.room);
+					departureSource=&departureInventory;
+				}
 			}
 			RemasterHeldLampState heldLamp;
 			heldLamp.verifiedRom = dungeonFloor.verifiedAlttpRom && dungeonFloor.indoors &&
@@ -1044,7 +1061,7 @@ void S9xEndScreenRefresh (void)
 				dungeonFloor.verifiedAlttpRom && !dungeonFloor.indoors ? worldLineX.data() : nullptr,
 				dungeonFloor.verifiedAlttpRom && !dungeonFloor.indoors ? worldLineY.data() : nullptr,
 				std::min<unsigned>(240,IPPU.RenderedScreenHeight),canProjectRoom?&roomComposition:nullptr,wallOrderAligned,
-				wallOrderAligned && remasterWallOrderScreens==screens?remasterWallSplitMain:int8_t(-1));
+				wallOrderAligned && remasterWallOrderScreens==screens?remasterWallSplitMain:int8_t(-1),departureSource);
 			{
 				auto &f=S9xRemasterState().completedFrame;
 				f.shiftFieldsValid=dungeonFloor.verifiedAlttpRom && dungeonFloor.indoors && dungeonFloor.module==7 &&

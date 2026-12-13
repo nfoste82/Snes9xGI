@@ -3,8 +3,10 @@
 
 from __future__ import annotations
 
+from contextlib import closing
 import json
 import hashlib
+import os
 from pathlib import Path
 import sqlite3
 import shutil
@@ -56,6 +58,177 @@ def make_database(path: Path) -> None:
 
 
 class TileSemanticAtlasTests(unittest.TestCase):
+    def test_batch_precommit_failure_leaves_both_files_and_memory_unchanged(self):
+        for with_profile in (True, False):
+            with self.subTest(with_profile=with_profile), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                profile, sidecar = root/'profile.toml', root/'annotations.json'
+                profile.write_text(f'schema_version = 39\n[game]\nrom_sha256 = "{ROM_SHA256}"\n')
+                store = AnnotationStore(sidecar, ROM_SHA256, profile=profile if with_profile else None)
+                store.save_group(['first', 'second'], {'role':'floor'}, store.refresh())
+                revision = store.refresh()
+                snapshot = lambda: (profile.read_bytes(), sidecar.read_bytes(), store.revision())
+                before = snapshot()
+                for target in ('stage', 'replace'):
+                    inject = mock.patch.object(store, '_stage', side_effect=OSError('injected staging error')) if target == 'stage' else \
+                             mock.patch('os.replace', side_effect=OSError('injected authoritative rename error'))
+                    with inject, self.assertRaises(OSError):
+                        store.save_batch({'first':{'role':'other'},'second':{'role':'obstacle'}}, revision)
+                    self.assertEqual(snapshot(), before)
+
+    def test_batch_sidecar_publish_failure_keeps_committed_profile_and_repairs_mirror(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            profile, path = root/'profile.toml', root/'annotations.json'
+            profile.write_text(f'schema_version = 39\n[game]\nrom_sha256 = "{ROM_SHA256}"\n')
+            store = AnnotationStore(path, ROM_SHA256, profile=profile)
+            store.save_group(['first', 'second'], {'role':'floor'}, store.refresh())
+            revision = store.refresh()
+            before = profile.read_bytes(), path.read_bytes()
+            replace = os.replace
+            def fail_mirror(src, dest):
+                if Path(dest) == path:
+                    raise OSError('injected sidecar publication failure')
+                return replace(src, dest)
+            with mock.patch('os.replace', side_effect=fail_mirror):
+                result = store.save_batch({'first':{'role':'wall','normals':['east']},
+                                           'second':{'role':'other'}}, revision)
+                self.assertEqual(path.read_bytes(), before[1])
+                self.assertIn('sidecar sync pending', store.sidecar_warning)
+                self.assertEqual(store.refresh(), store.revision())
+            self.assertNotEqual(profile.read_bytes(), before[0])
+            self.assertEqual(store.tiles, result)
+            self.assertEqual(store.refresh(), store.revision())
+            self.assertIsNone(store.sidecar_warning)
+            self.assertEqual(json.loads(path.read_bytes())['tiles'], result)
+            self.assertEqual(AnnotationStore(path, ROM_SHA256, profile=profile).refresh(), store.revision())
+
+    def test_batch_mirror_recovery_remerges_concurrent_sidecar_changes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            profile, path = root/'profile.toml', root/'annotations.json'
+            profile.write_text(f'schema_version = 39\n[game]\nrom_sha256 = "{ROM_SHA256}"\n')
+            store = AnnotationStore(path, ROM_SHA256, profile=profile)
+            store.save('first', {'role':'floor'})
+            revision = store.refresh()
+            replace = os.replace
+            def external_write(src, dest):
+                replace(src, dest)
+                if Path(dest) == profile.resolve():
+                    document = json.loads(path.read_bytes())
+                    document['tiles']['independent'] = validate_annotation({'role':'floor','note':'external sidecar edit'})
+                    path.write_text(json.dumps(document))
+            with mock.patch('os.replace', side_effect=external_write):
+                store.save_batch({'first':{'role':'unknown'}}, revision)
+            self.assertIn('sidecar sync pending', store.sidecar_warning)
+            self.assertEqual(json.loads(path.read_bytes())['tiles']['first']['role'], 'floor')
+            # A restarted process reconstructs committed resets as well as
+            # independent sidecar-only values, without replaying a stale image.
+            reopened = AnnotationStore(path, ROM_SHA256, profile=profile)
+            reopened.refresh()
+            self.assertEqual(reopened.tiles['first']['role'], 'unknown')
+            self.assertEqual(reopened.tiles['independent']['note'], 'external sidecar edit')
+            self.assertEqual(store.refresh(), reopened.revision())
+            self.assertIsNone(store.sidecar_warning)
+
+    def test_batch_never_rolls_back_external_profile_update_after_commit(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            profile, path = root/'profile.toml', root/'annotations.json'
+            profile.write_text(f'schema_version = 39\n[game]\nrom_sha256 = "{ROM_SHA256}"\n')
+            store = AnnotationStore(path, ROM_SHA256, profile=profile)
+            store.save('first', {'role':'floor'})
+            first_sidecar = path.read_bytes()
+            replace = os.replace
+            def external_write(src, dest):
+                replace(src, dest)
+                if Path(dest) == profile.resolve():
+                    profile.write_text(profile.read_text().replace('tile_role = "other"', 'tile_role = "obstacle"'))
+            with mock.patch('os.replace', side_effect=external_write):
+                result = store.save_batch({'first':{'role':'other'}}, store.refresh())
+            self.assertEqual(result['first']['role'], 'other')
+            self.assertIn('sync pending', store.sidecar_warning)
+            self.assertEqual(path.read_bytes(), first_sidecar)
+            self.assertIn('tile_role = "obstacle"', profile.read_text())
+            store.refresh()
+            self.assertEqual(store.tiles['first']['role'], 'obstacle')
+            self.assertIsNone(store.sidecar_warning)
+
+    def test_shared_metadata_patch_http_is_scoped_and_rejects_invalid_batches(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            database = root / 'atlas.sqlite'
+            make_database(database)
+            with closing(sqlite3.connect(database)) as conn, conn:
+                conn.executemany('INSERT INTO decoded_tile VALUES (?, 4, ?)',
+                                 [(key, bytes(64)) for key in ('door-a', 'door-a-alias', 'door-b')])
+                conn.executemany("INSERT INTO graphics_source VALUES ('background', 3, ?, ?, 0, ?)",
+                                 [(1, 'high', 'door-a'), (1, 'low', 'door-a-alias'), (2, 'high', 'door-b')])
+            profile = root / 'profile.toml'
+            profile.write_text(f'schema_version = 39\n[game]\nrom_sha256 = "{ROM_SHA256}"\n'
+                               '[[assets]]\ntile_hash = "door-a"\nheight = [0]\nnormal_xyz = [128, 128, 255]\n'
+                               'tile_semantic_custom = "opaque future field"\n')
+            store = AnnotationStore(root / 'annotations.json', ROM_SHA256, profile=profile)
+            store.refresh()
+            a = dict(role='doorway', normals=['north'], note='a', doorframe_mask='0000000000000000')
+            b = dict(role='doorway', normals=['east'], note='b', context_dependent=True,
+                     doorway_support=True, doorway_support_direction='south')
+            store.save_batch({'door-a': a, 'door-b': b, 'bg': {'role':'floor'}})
+            server = ThreadingHTTPServer(('127.0.0.1', 0), make_handler(TileCatalog(database), store, None, root))
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            url = f'http://127.0.0.1:{server.server_port}/api/annotations'
+
+            def put(ids, edits, revision):
+                request = urllib.request.Request(url, method='PUT', headers={'If-Match': revision},
+                                                 data=json.dumps(dict(content_ids=ids, edits=edits)).encode())
+                try:
+                    with urllib.request.urlopen(request) as response:
+                        return response.status, json.load(response)
+                except urllib.error.HTTPError as error:
+                    with error:
+                        return error.code, json.load(error)
+
+            def snapshot():
+                return profile.read_bytes(), store.path.read_bytes()
+
+            try:
+                revision = store.refresh()
+                ids = ['door-a', 'door-b', 'door-a-alias', 'door-a']
+                before = snapshot()
+                for targets, edits, expected_status in [
+                    (ids + ['bg'], {'water': True}, 400),
+                    (ids, {'normals': []}, 400),
+                    (ids, {'role': 'other'}, 400),
+                    (ids, {'doorframe_mask': 'ffffffffffffffff'}, 400),
+                    (ids + ['missing'], {'note': 'not accepted'}, 400),
+                    (ids, {'note': 'not accepted'}, 409),
+                ]:
+                    self.assertEqual(put(targets, edits, revision if expected_status != 409 else 'stale')[0], expected_status)
+                    self.assertEqual(snapshot(), before)
+                status, result = put(ids, {'doorway_support_direction': 'west'}, revision)
+                self.assertEqual(status, 200, result)
+                self.assertEqual(set(result['annotations']), {'door-a', 'door-a-alias', 'door-b'})
+                self.assertEqual(result['annotations']['door-a'], validate_annotation(dict(a, doorway_support=True, doorway_support_direction='west')))
+                self.assertEqual(result['annotations']['door-b'], validate_annotation(dict(b, doorway_support_direction='west')))
+                self.assertNotIn('doorframe_mask', result['annotations']['door-a-alias'])
+                profile_rows = {row['tile_hash']: row for row in tomllib.loads(profile.read_text())['assets']}
+                self.assertEqual(profile_rows['door-a']['height'], [0])
+                self.assertEqual(profile_rows['door-a']['normal_xyz'], [128, 128, 255])
+                self.assertEqual(profile_rows['door-a']['tile_semantic_custom'], 'opaque future field')
+                self.assertEqual(profile_rows['bg']['tile_role'], 'floor')
+                store.save('door-a-alias', dict(role='doorway', normals=['south'], note='alias diverged'))
+                revision = store.refresh()
+                before = snapshot()
+                status, result = put(['door-b', 'door-a'], {'note': 'would overwrite an alias facing'}, revision)
+                self.assertEqual(status, 400)
+                self.assertIn('Conflicting metadata for artwork aliases', result['error'])
+                self.assertEqual(snapshot(), before)
+            finally:
+                server.shutdown()
+                server.server_close()
+                thread.join()
+
     def test_distinct_metadata_batch_saves_profile_and_sidecar_once(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -70,8 +243,8 @@ class TileSemanticAtlasTests(unittest.TestCase):
             with self.assertRaises(AtlasError):
                 store.save_batch(dict(values, third=dict(role='wall', normals=[])), revision)
             self.assertEqual(profile.read_bytes(), before)
-            with mock.patch.object(store, '_save_profile_batch', wraps=store._save_profile_batch) as save_profile, \
-                 mock.patch.object(store, '_write', wraps=store._write) as write:
+            with mock.patch.object(store, '_prepare_profile_batch', wraps=store._prepare_profile_batch) as save_profile, \
+                 mock.patch.object(store, '_publish_sidecar', wraps=store._publish_sidecar) as write:
                 store.save_batch(values, revision)
                 self.assertEqual(save_profile.call_count, 1)
                 self.assertEqual(write.call_count, 1)

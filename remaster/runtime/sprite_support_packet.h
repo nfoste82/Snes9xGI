@@ -7,6 +7,7 @@ namespace RemasterSpriteSupportPacket {
 using namespace RemasterFrameSerialization;
 inline constexpr char suffix[]=".actor-support.bin";
 inline constexpr uint8_t magic[]={'S','9','X','A','C','T','1',0};
+inline constexpr uint8_t datumMagic[]={'S','9','X','A','C','T','2',0};
 inline constexpr size_t maxBytes=300*1024;
 inline constexpr char rom[]="66871d66be19ad2c34c927d6b14cd8eb6fc3181965b6e517cb361f7316009cfb";
 
@@ -28,6 +29,9 @@ inline bool write(const std::string &path,const std::vector<uint8_t> &packet,
 		s->hiddenChildren.size()>512 || (s->restoredProfilePin && s->restoredProfilePin!=profilePin) ||
 		(s->hasOverrideProducerProfilePin && s->overrideProducerProfilePin!=profilePin))return false;
 	std::vector<uint8_t> b(std::begin(magic),std::end(magic));
+	for(const auto *d:{&s->residentDatums->floor,&s->residentDatums->threshold})
+		for(const auto &plane:*d)for(const auto &v:plane)
+			if(v.status==RemasterDungeonDatumStatus::UnresolvedRoomDatum)b[6]='2';
 	U64(b,packet.size());U64(b,S9xRemasterSpriteSupportDigest(packet.data(),packet.size()));U64(b,profilePin);
 	U64(b,c.romIdentity);
 	for(uint16_t v:{c.roomIndex,c.previousRoomIndex,c.backgroundScrollX,c.backgroundScrollY,c.actorScrollX,c.actorScrollY})U16(b,v);
@@ -78,7 +82,9 @@ inline Status restore(const std::string &path,const std::vector<uint8_t> &packet
 	std::vector<uint8_t> b(maxBytes+1);
 	const size_t size=std::fread(b.data(),1,b.size(),file);
 	const bool read=!std::ferror(file);std::fclose(file);
-	if(!read || size<8+5*8 || size>maxBytes || std::memcmp(b.data(),magic,8))return Status::Invalid;
+	if(!read || size<8+5*8 || size>maxBytes)return Status::Invalid;
+	const bool datumVersion=!std::memcmp(b.data(),datumMagic,8);
+	if(!datumVersion && std::memcmp(b.data(),magic,8))return Status::Invalid;
 	b.resize(size);
 	Reader in(b);in.offset=size-8;uint64_t checksum;
 	if(!in.ReadU64(checksum) || checksum!=S9xRemasterSpriteSupportDigest(b.data(),size-8))return Status::Invalid;
@@ -109,7 +115,8 @@ inline Status restore(const std::string &path,const std::vector<uint8_t> &packet
 		v=bits<=INT32_MAX?int32_t(bits):int32_t(int64_t(bits)-INT64_C(4294967296));return true;};
 	s->residentDatums=std::make_unique<RemasterDungeonActorDatums>();
 	for(auto *d:{&s->residentDatums->floor,&s->residentDatums->threshold})for(auto &plane:*d)for(auto &v:plane) {
-		if(!i32(v.base) || !i32(v.owner) || !in.ReadU8(flags) || flags>3)return Status::Invalid;
+		if(!i32(v.base) || !i32(v.owner) || !in.ReadU8(flags) ||
+			flags>uint8_t(datumVersion?RemasterDungeonDatumStatus::UnresolvedRoomDatum:RemasterDungeonDatumStatus::NonGeometric))return Status::Invalid;
 		v.status=RemasterDungeonDatumStatus(flags);
 		if((v.status==RemasterDungeonDatumStatus::Solved)!=(v.base!=255))return Status::Invalid;
 	}
